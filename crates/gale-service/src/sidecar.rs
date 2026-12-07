@@ -15,17 +15,45 @@ pub fn resolve_core(root: &Path, channel: CoreChannel, custom: Option<&Path>) ->
         CoreChannel::Release => "mihomo",
         CoreChannel::Alpha => "mihomo-alpha",
     };
-    root.join("bin").join(if cfg!(windows) {
+    let filename = if cfg!(windows) {
         format!("{name}.exe")
     } else {
         name.into()
-    })
+    };
+    let installed = root.join("bin").join(&filename);
+    if installed.is_file() || channel == CoreChannel::Alpha {
+        return installed;
+    }
+    let Some(executable) = std::env::current_exe().ok() else {
+        return installed;
+    };
+    let Some(directory) = executable.parent() else {
+        return installed;
+    };
+    let bundled = if cfg!(target_os = "macos") {
+        directory.join("../Resources").join(filename)
+    } else {
+        directory.join(filename)
+    };
+    if bundled.is_file() {
+        bundled
+    } else {
+        installed
+    }
+}
+
+fn core_command(executable: &Path) -> Command {
+    let mut command = Command::new(executable);
+    command.kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    command
 }
 
 pub async fn core_version(executable: &Path) -> Result<String, GaleError> {
     let result = tokio::time::timeout(
         Duration::from_secs(5),
-        Command::new(executable)
+        core_command(executable)
             .arg("-v")
             .kill_on_drop(true)
             .output(),
@@ -48,7 +76,7 @@ pub async fn core_version(executable: &Path) -> Result<String, GaleError> {
 pub async fn validate(executable: &Path, root: &Path, candidate: &Path) -> Result<(), GaleError> {
     let status = tokio::time::timeout(
         Duration::from_secs(15),
-        Command::new(executable)
+        core_command(executable)
             .arg("-t")
             .arg("-d")
             .arg(root)
@@ -99,12 +127,17 @@ impl Sidecar {
     pub fn executable(&self) -> &Path {
         &self.executable
     }
+    pub fn is_running(&mut self) -> Result<bool, GaleError> {
+        match &mut self.child {
+            Some(child) => child
+                .try_wait()
+                .map(|status| status.is_none())
+                .map_err(|error| GaleError::Io(error.kind().to_string())),
+            None => Ok(false),
+        }
+    }
     pub async fn start(&mut self) -> Result<(), GaleError> {
-        if self
-            .child
-            .as_mut()
-            .is_some_and(|c| c.try_wait().is_ok_and(|s| s.is_none()))
-        {
+        if self.is_running()? {
             return Ok(());
         }
         validate(&self.executable, &self.root, &self.config).await?;
@@ -114,7 +147,7 @@ impl Sidecar {
         Ok(())
     }
     fn spawn(&mut self) -> Result<(), GaleError> {
-        let mut command = Command::new(&self.executable);
+        let mut command = core_command(&self.executable);
         command
             .arg("-d")
             .arg(&self.root)
@@ -124,8 +157,6 @@ impl Sidecar {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        #[cfg(windows)]
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         self.child = Some(
             command
                 .spawn()

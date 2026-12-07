@@ -470,6 +470,7 @@ struct PageView {
     selected_request: Option<String>,
     show_history: bool,
     profile_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
+    profile_rename: Option<(String, Entity<InputState>)>,
     _subscriptions: Vec<Subscription>,
 }
 impl PageView {
@@ -495,6 +496,7 @@ impl PageView {
             selected_request: None,
             show_history: false,
             profile_inputs: None,
+            profile_rename: None,
             _subscriptions: subscriptions,
         }
     }
@@ -854,7 +856,7 @@ impl Render for PageView {
                                 }),
                         ),
                 );
-                let profiles = &self.stores.profiles.read(cx).0;
+                let profiles = self.stores.profiles.read(cx).0.clone();
                 for (index, profile) in profiles.profiles.iter().enumerate() {
                     let selected = profiles.selected.as_ref() == Some(&profile.id);
                     let stores = self.stores.clone();
@@ -895,6 +897,100 @@ impl Render for PageView {
                                 ),
                                 cx,
                             )),
+                        );
+                    }
+                    let stores = self.stores.clone();
+                    let refresh_id = profile.id.clone();
+                    let remove_id = profile.id.clone();
+                    let rename_id = profile.id.clone();
+                    let profile_name = profile.name.clone();
+                    let mut actions = row().child(
+                        Button::new(("rename", index))
+                            .ghost()
+                            .small()
+                            .label(t(locale, Text::Rename))
+                            .disabled(state.mock || state.busy)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let input = cx.new(|cx| {
+                                    InputState::new(window, cx).default_value(profile_name.clone())
+                                });
+                                this.profile_rename = Some((rename_id.clone(), input));
+                                cx.notify();
+                            })),
+                    );
+                    if profile.refreshable {
+                        let stores = stores.clone();
+                        actions = actions.child(
+                            Button::new(("refresh-profile", index))
+                                .ghost()
+                                .small()
+                                .label(t(locale, Text::Refresh))
+                                .disabled(state.busy)
+                                .on_click(move |_, _, cx| {
+                                    stores.send(
+                                        AppCommand::RefreshProfile {
+                                            id: refresh_id.clone(),
+                                        },
+                                        cx,
+                                    )
+                                }),
+                        );
+                    }
+                    if !selected && !state.mock {
+                        actions = actions.child(
+                            Button::new(("remove-profile", index))
+                                .ghost()
+                                .small()
+                                .label(t(locale, Text::Remove))
+                                .disabled(state.busy)
+                                .on_click(move |_, _, cx| {
+                                    stores.send(
+                                        AppCommand::RemoveProfile {
+                                            id: remove_id.clone(),
+                                        },
+                                        cx,
+                                    )
+                                }),
+                        );
+                    }
+                    profile_card = profile_card.child(actions);
+                    if let Some((id, input)) = self
+                        .profile_rename
+                        .clone()
+                        .filter(|(id, _)| *id == profile.id)
+                    {
+                        let entry = input.clone();
+                        profile_card = profile_card.child(
+                            row()
+                                .child(div().flex_1().child(Input::new(&input)))
+                                .child(
+                                    Button::new(("save-profile-name", index))
+                                        .small()
+                                        .label(t(locale, Text::Save))
+                                        .disabled(state.busy)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let name = entry.read(cx).value().to_string();
+                                            this.stores.send(
+                                                AppCommand::RenameProfile {
+                                                    id: id.clone(),
+                                                    name,
+                                                },
+                                                cx,
+                                            );
+                                            this.profile_rename = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new(("cancel-rename", index))
+                                        .ghost()
+                                        .small()
+                                        .label(t(locale, Text::Cancel))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.profile_rename = None;
+                                            cx.notify();
+                                        })),
+                                ),
                         );
                     }
                     content = content.child(profile_card);

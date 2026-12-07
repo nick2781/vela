@@ -231,6 +231,7 @@ async fn run_mock(
                 name: "Gale Demo".into(),
                 source: "mock".into(),
                 subscription: None,
+                refreshable: false,
             }],
             selected: Some("demo".into()),
         }));
@@ -303,6 +304,8 @@ async fn run_mock(
                         tx.proxies.send_replace(Arc::new(proxies.clone()));
                     }
                     AppCommand::ImportProfile { .. } | AppCommand::ActivateProfile { .. }
+                        | AppCommand::RefreshProfile { .. } | AppCommand::RenameProfile { .. }
+                        | AppCommand::RemoveProfile { .. }
                         | AppCommand::StartCore | AppCommand::StopCore => {
                         settings.error = Some("unavailable_in_mock".into());
                         tx.settings.send_replace(Arc::new(settings.clone()));

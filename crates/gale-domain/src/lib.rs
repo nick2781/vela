@@ -110,6 +110,7 @@ pub struct Profile {
     pub name: String,
     pub source: String,
     pub subscription: Option<SubscriptionUsage>,
+    pub refreshable: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -178,6 +179,9 @@ pub enum AppCommand {
     TestAllDelays,
     ImportProfile { source: String, name: String },
     ActivateProfile { id: String },
+    RefreshProfile { id: String },
+    RenameProfile { id: String, name: String },
+    RemoveProfile { id: String },
     StartCore,
     StopCore,
     Disconnect { id: String },

@@ -49,6 +49,7 @@ struct Live {
     tx: Publishers,
     events: mpsc::Sender<Event>,
     sensitive: String,
+    _data_lock: std::fs::File,
 }
 
 pub(super) async fn run(
@@ -135,7 +136,8 @@ async fn initialize(
     let root = options.data_home.map_or_else(data_directory, Ok)?;
     let repo = disk(move || ProfileRepository::open(root)).await?;
     let r = repo.clone();
-    let (snapshot, secret) = disk(move || {
+    let (snapshot, secret, data_lock) = disk(move || {
+        let lock = r.acquire_lock()?;
         if r.snapshot()?.profiles.is_empty() {
             let id = r.import(
                 "Direct".into(),
@@ -147,11 +149,11 @@ async fn initialize(
             )?;
             r.select(&id)?;
         }
-        Ok((r.snapshot()?, r.controller_secret()?))
+        Ok((r.snapshot()?, r.controller_secret()?, lock))
     })
     .await?;
     tx.profiles.send_replace(Arc::new(snapshot));
-    let auto_start = options.core_path.is_some();
+    let explicit_core = options.core_path.is_some();
     let (endpoint, injections, core) = if let Some(controller) = options.controller {
         (ControllerEndpoint::parse(&controller)?, json!({}), None)
     } else {
@@ -168,8 +170,11 @@ async fn initialize(
         let endpoint = ControllerEndpoint::NamedPipe(r"\\.\pipe\gale-mihomo".into());
         #[cfg(not(windows))]
         let endpoint = ControllerEndpoint::Unix(repo.root().join("mihomo.sock"));
-        let mut injections =
-            json!({"external-controller":"", "secret":secret, "tun":{"enable":false}});
+        let mut injections = json!({
+            "external-controller": "", "external-controller-tls": "",
+            "external-controller-unix": "", "external-controller-pipe": "",
+            "secret": secret, "tun": {"enable": false}
+        });
         match &endpoint {
             ControllerEndpoint::Unix(path) => {
                 injections["external-controller-unix"] = path.to_string_lossy().as_ref().into()
@@ -189,10 +194,15 @@ async fn initialize(
             )),
         )
     };
-    let controller_secret = options
-        .secret
-        .as_deref()
-        .or_else(|| core.as_ref().map(|_| secret.as_str()));
+    let auto_start = core
+        .as_ref()
+        .is_some_and(|core| core.executable().is_file())
+        || explicit_core;
+    let controller_secret = if core.is_some() {
+        Some(secret.as_str())
+    } else {
+        options.secret.as_deref()
+    };
     let client = MihomoClient::new(endpoint, controller_secret)?;
     let mut live = Live {
         client,
@@ -202,12 +212,16 @@ async fn initialize(
         tx,
         events,
         sensitive: controller_secret.unwrap_or_default().to_string(),
+        _data_lock: data_lock,
         proxy: Arc::new(PlatformSystemProxy::default()),
         settings: SettingsSnapshot::default(),
         proxies: ProxySnapshot::default(),
     };
-    if auto_start && let Err(error) = live.start_core().await {
-        live.settings.error = Some(error.to_string());
+    if auto_start {
+        live.settings.busy = true;
+        live.publish_settings();
+        live.settings.error = live.start_core().await.err().map(|error| error.to_string());
+        live.settings.busy = false;
         live.publish_settings();
     }
     Ok(live)
@@ -248,10 +262,11 @@ impl Live {
     }
 
     async fn start_core(&mut self) -> Result<(), GaleError> {
-        if self.core.is_none() {
-            return Err(GaleError::Unavailable(
-                "external controllers are not owned by Gale".into(),
-            ));
+        let core = self.core.as_mut().ok_or_else(|| {
+            GaleError::Unavailable("external controllers are not owned by Gale".into())
+        })?;
+        if core.is_running()? {
+            return self.refresh().await;
         }
         let r = self.repo.clone();
         let injections = self.injections.clone();
@@ -265,14 +280,12 @@ impl Live {
             Ok((payload, candidate))
         })
         .await?;
-        if let Some(core) = &mut self.core {
-            validate(core.executable(), self.repo.root(), &candidate).await?;
-            let r = self.repo.clone();
-            disk(move || r.commit_runtime(&payload)).await?;
-            core.start().await?;
-        }
+        validate(core.executable(), self.repo.root(), &candidate).await?;
+        let r = self.repo.clone();
+        disk(move || r.commit_runtime(&payload)).await?;
+        core.start().await?;
         // Retry readiness without occupying a GPUI thread.
-        tokio::time::timeout(Duration::from_secs(6), async {
+        let readiness = tokio::time::timeout(Duration::from_secs(6), async {
             loop {
                 if self.refresh().await.is_ok() {
                     self.publish_settings();
@@ -284,7 +297,13 @@ impl Live {
         .await
         .map_err(|_| {
             GaleError::Unavailable("Mihomo started but its controller is not ready".into())
-        })
+        });
+        if readiness.is_err()
+            && let Some(core) = &mut self.core
+        {
+            core.stop().await?;
+        }
+        readiness
     }
 
     async fn activate(&mut self, id: String) -> Result<(), GaleError> {
@@ -294,38 +313,107 @@ impl Live {
         let r = self.repo.clone();
         let injections = self.injections.clone();
         let profile_id = id.clone();
-        let (payload, candidate, old) = disk(move || {
-            let payload = r.effective(&profile_id, injections)?;
+        let payload = disk(move || r.effective(&profile_id, injections)).await?;
+        let old = self.apply_payload(&payload).await?;
+        let r = self.repo.clone();
+        let selected = disk(move || {
+            r.select(&id)?;
+            r.snapshot()
+        })
+        .await;
+        match selected {
+            Ok(snapshot) => {
+                self.tx.profiles.send_replace(Arc::new(snapshot));
+            }
+            Err(error) => {
+                self.restore_payload(old.as_deref(), true).await?;
+                return Err(error);
+            }
+        }
+        if self.settings.connected {
+            self.refresh().await?;
+        }
+        Ok(())
+    }
+
+    async fn restore_payload(&self, old: Option<&str>, reload: bool) -> Result<(), GaleError> {
+        if reload
+            && self.settings.connected
+            && let Some(old) = old
+        {
+            self.client.reload(old).await?;
+        }
+        let r = self.repo.clone();
+        let old = old.map(str::to_owned);
+        disk(move || r.restore_runtime(old.as_deref())).await
+    }
+
+    async fn apply_payload(&mut self, payload: &str) -> Result<Option<String>, GaleError> {
+        let repo = self.repo.clone();
+        let staged = payload.to_owned();
+        let (candidate, old, port) = disk(move || {
             Ok((
-                payload.clone(),
-                r.write_candidate(&payload)?,
-                r.runtime_payload()?,
+                repo.write_candidate(&staged)?,
+                repo.runtime_payload()?,
+                gale_config::mixed_port(&staged)?,
             ))
         })
         .await?;
         if let Some(core) = &self.core {
             validate(core.executable(), self.repo.root(), &candidate).await?;
         }
-        let r = self.repo.clone();
-        let staged = payload.clone();
-        disk(move || r.commit_runtime(&staged)).await?;
-        if self.settings.connected
-            && let Err(error) = self.client.reload(&payload).await
-        {
-            if let Some(old) = old {
-                let r = self.repo.clone();
-                disk(move || r.commit_runtime(&old)).await?;
-            }
-            return Err(error);
+        if self.settings.system_proxy && port != Some(self.settings.mixed_port) {
+            let proxy = self.proxy.clone();
+            disk(move || proxy.restore()).await?;
+            self.settings.system_proxy = false;
         }
         let r = self.repo.clone();
-        let snapshot = disk(move || {
-            r.select(&id)?;
-            r.snapshot()
+        let staged = payload.to_owned();
+        disk(move || r.commit_runtime(&staged)).await?;
+        if self.settings.connected
+            && let Err(error) = self.client.reload(payload).await
+        {
+            self.restore_payload(old.as_deref(), false).await?;
+            return Err(error);
+        }
+        Ok(old)
+    }
+
+    async fn refresh_profile(&mut self, id: String) -> Result<(), GaleError> {
+        let repo = self.repo.clone();
+        let profile_id = id.clone();
+        let (url, active) = disk(move || {
+            Ok((
+                repo.subscription_url(&profile_id)?,
+                repo.snapshot()?.selected.as_deref() == Some(&profile_id),
+            ))
         })
         .await?;
-        self.tx.profiles.send_replace(Arc::new(snapshot));
-        if self.settings.connected {
+        let download = download_profile(&url).await?;
+        let old = if active {
+            let repo = self.repo.clone();
+            let profile_id = id.clone();
+            let base = download.yaml.clone();
+            let injections = self.injections.clone();
+            let payload =
+                disk(move || repo.effective_with_base(&profile_id, &base, injections)).await?;
+            self.apply_payload(&payload).await?
+        } else {
+            None
+        };
+        let repo = self.repo.clone();
+        match disk(move || repo.replace_subscription(&id, download)).await {
+            Ok(snapshot) => {
+                self.tx.profiles.send_replace(Arc::new(snapshot));
+            }
+            Err(error) => {
+                if active {
+                    self.restore_payload(old.as_deref(), true).await?;
+                }
+                return Err(error);
+            }
+        }
+        if active && self.settings.connected {
             self.refresh().await?;
         }
         Ok(())
@@ -399,6 +487,17 @@ impl Live {
                 self.tx.profiles.send_replace(Arc::new(snapshot));
             }
             AppCommand::ActivateProfile { id } => self.activate(id).await?,
+            AppCommand::RefreshProfile { id } => self.refresh_profile(id).await?,
+            AppCommand::RenameProfile { id, name } => {
+                let repo = self.repo.clone();
+                let snapshot = disk(move || repo.rename(&id, &name)).await?;
+                self.tx.profiles.send_replace(Arc::new(snapshot));
+            }
+            AppCommand::RemoveProfile { id } => {
+                let repo = self.repo.clone();
+                let snapshot = disk(move || repo.remove_inactive(&id)).await?;
+                self.tx.profiles.send_replace(Arc::new(snapshot));
+            }
             AppCommand::StartCore => self.start_core().await?,
             AppCommand::StopCore => {
                 let proxy = self.proxy.clone();

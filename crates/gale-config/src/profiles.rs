@@ -91,6 +91,13 @@ fn yaml(source: &str) -> Result<Value, GaleError> {
     Ok(value)
 }
 
+pub fn mixed_port(source: &str) -> Result<Option<u16>, GaleError> {
+    Ok(yaml(source)?
+        .get("mixed-port")
+        .and_then(Value::as_u64)
+        .and_then(|port| u16::try_from(port).ok()))
+}
+
 pub fn merge(base: &mut Value, overlay: Value) {
     match (base, overlay) {
         (Value::Object(base), Value::Object(overlay)) => {
@@ -158,8 +165,20 @@ pub async fn download_profile(source: &str) -> Result<DownloadedProfile, GaleErr
         if metadata.len() > LIMIT as u64 {
             return Err(invalid("profile is too large"));
         }
+        let mut bytes = Vec::new();
+        use tokio::io::AsyncReadExt as _;
+        tokio::fs::File::open(path)
+            .await
+            .map_err(io)?
+            .take(LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(io)?;
+        if bytes.len() > LIMIT {
+            return Err(invalid("profile is too large"));
+        }
         return Ok(DownloadedProfile {
-            yaml: tokio::fs::read_to_string(path).await.map_err(io)?,
+            yaml: String::from_utf8(bytes).map_err(|_| invalid("profile must be UTF-8"))?,
             subscription: None,
         });
     }
@@ -239,6 +258,24 @@ impl ProfileRepository {
     pub fn root(&self) -> &Path {
         &self.root
     }
+    pub fn acquire_lock(&self) -> Result<fs::File, GaleError> {
+        let path = self.root.join("instance.lock");
+        ensure_destination(&path)?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(io)?;
+        file.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => {
+                GaleError::Unavailable("Gale is already using this data folder".into())
+            }
+            fs::TryLockError::Error(error) => io(error),
+        })?;
+        Ok(file)
+    }
     pub fn controller_secret(&self) -> Result<String, GaleError> {
         let path = self.root.join("controller-secret");
         match fs::read_to_string(&path) {
@@ -288,6 +325,8 @@ impl ProfileRepository {
                     id: p.id,
                     name: p.name,
                     subscription: p.subscription,
+                    refreshable: reqwest::Url::parse(&p.source)
+                        .is_ok_and(|url| matches!(url.scheme(), "http" | "https")),
                     source: reqwest::Url::parse(&p.source)
                         .ok()
                         .and_then(|u| u.host_str().map(String::from))
@@ -321,6 +360,14 @@ impl ProfileRepository {
     }
     pub fn effective(&self, id: &str, injections: Value) -> Result<String, GaleError> {
         let base = fs::read_to_string(self.profile_path(id, "yaml")?).map_err(io)?;
+        self.effective_with_base(id, &base, injections)
+    }
+    pub fn effective_with_base(
+        &self,
+        id: &str,
+        base: &str,
+        injections: Value,
+    ) -> Result<String, GaleError> {
         let read_optional = |path: PathBuf| match fs::read_to_string(path) {
             Ok(source) => Ok(source),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
@@ -333,7 +380,7 @@ impl ProfileRepository {
             ));
         }
         compose(
-            &base,
+            base,
             &read_optional(self.root.join("global-merge.yaml"))?,
             &read_optional(self.profile_path(id, "merge.yaml")?)?,
             injections,
@@ -347,6 +394,67 @@ impl ProfileRepository {
         index.selected = Some(id.into());
         self.save(&index)
     }
+    pub fn subscription_url(&self, id: &str) -> Result<String, GaleError> {
+        let record = self
+            .index()?
+            .profiles
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .ok_or_else(|| invalid("unknown profile"))?;
+        if !reqwest::Url::parse(&record.source)
+            .is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+        {
+            return Err(invalid("profile has no subscription URL"));
+        }
+        Ok(record.source)
+    }
+    pub fn replace_subscription(
+        &self,
+        id: &str,
+        data: DownloadedProfile,
+    ) -> Result<ProfileSnapshot, GaleError> {
+        yaml(&data.yaml)?;
+        let mut index = self.index()?;
+        let profile = index
+            .profiles
+            .iter_mut()
+            .find(|profile| profile.id == id)
+            .ok_or_else(|| invalid("unknown profile"))?;
+        let path = self.profile_path(id, "yaml")?;
+        let previous = fs::read(&path).map_err(io)?;
+        write_atomic(&path, data.yaml.as_bytes())?;
+        profile.subscription = data.subscription;
+        if let Err(error) = self.save(&index) {
+            replace(&path, &previous)?;
+            return Err(error);
+        }
+        self.snapshot()
+    }
+    pub fn rename(&self, id: &str, name: &str) -> Result<ProfileSnapshot, GaleError> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 100 {
+            return Err(invalid("profile name must have 1 to 100 characters"));
+        }
+        let mut index = self.index()?;
+        let profile = index
+            .profiles
+            .iter_mut()
+            .find(|profile| profile.id == id)
+            .ok_or_else(|| invalid("unknown profile"))?;
+        profile.name = name.into();
+        self.save(&index)?;
+        self.snapshot()
+    }
+    pub fn remove_inactive(&self, id: &str) -> Result<ProfileSnapshot, GaleError> {
+        let mut index = self.index()?;
+        if index.selected.as_deref() == Some(id) {
+            return Err(invalid("activate another profile before removing this one"));
+        }
+        index.profiles.retain(|profile| profile.id != id);
+        // Source files remain recoverable through the previous index backup.
+        self.save(&index)?;
+        self.snapshot()
+    }
     pub fn write_candidate(&self, payload: &str) -> Result<PathBuf, GaleError> {
         let path = self.root.join("candidate-config.yaml");
         write_atomic(&path, payload.as_bytes())?;
@@ -354,6 +462,18 @@ impl ProfileRepository {
     }
     pub fn commit_runtime(&self, payload: &str) -> Result<(), GaleError> {
         write_atomic(&self.root.join("runtime-config.yaml"), payload.as_bytes())
+    }
+    pub fn restore_runtime(&self, payload: Option<&str>) -> Result<(), GaleError> {
+        let path = self.root.join("runtime-config.yaml");
+        ensure_destination(&path)?;
+        if let Some(payload) = payload {
+            return replace(&path, payload.as_bytes());
+        }
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io(error)),
+        }
     }
 }
 
