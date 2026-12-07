@@ -44,6 +44,11 @@ actions!(gale, [Quit, Dashboard]);
 struct QuitState(bool);
 impl Global for QuitState {}
 
+struct RuntimeOwner {
+    _engine: RuntimeEngine,
+}
+impl Global for RuntimeOwner {}
+
 fn request_quit(cx: &mut App) {
     if cx.global::<QuitState>().0 {
         return;
@@ -82,6 +87,7 @@ fn main() -> Result<()> {
         cx.set_global(QuitState::default());
         let stores = AppStores::install(engine.handle.clone(), locale, cx);
         let emergency_shutdown = engine.handle.clone();
+        cx.set_global(RuntimeOwner { _engine: engine });
         cx.on_app_quit(move |_| { let runtime = emergency_shutdown.clone(); async move { runtime.shutdown().await; } }).detach();
         cx.on_action(|_: &Quit, cx| request_quit(cx));
         cx.on_action(|_: &Dashboard, cx| open_dashboard(cx));
@@ -132,9 +138,6 @@ fn main() -> Result<()> {
                     request_quit(cx);
                 });
             }
-            // Keep the Tokio owner alive until GPUI shuts down; Drop is nonblocking.
-            let _engine = engine;
-            std::future::pending::<()>().await;
         }).detach();
         cx.activate(true);
     });

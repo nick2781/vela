@@ -50,6 +50,8 @@ struct Live {
     events: mpsc::Sender<Event>,
     sensitive: String,
     _data_lock: std::fs::File,
+    #[cfg(unix)]
+    _socket_directory: Option<tempfile::TempDir>,
 }
 
 pub(super) async fn run(
@@ -154,6 +156,8 @@ async fn initialize(
     .await?;
     tx.profiles.send_replace(Arc::new(snapshot));
     let explicit_core = options.core_path.is_some();
+    #[cfg(unix)]
+    let mut socket_directory = None;
     let (endpoint, injections, core) = if let Some(controller) = options.controller {
         (ControllerEndpoint::parse(&controller)?, json!({}), None)
     } else {
@@ -168,8 +172,27 @@ async fn initialize(
         );
         #[cfg(windows)]
         let endpoint = ControllerEndpoint::NamedPipe(r"\\.\pipe\gale-mihomo".into());
-        #[cfg(not(windows))]
-        let endpoint = ControllerEndpoint::Unix(repo.root().join("mihomo.sock"));
+        #[cfg(unix)]
+        let endpoint = {
+            let directory = disk(|| {
+                tempfile::Builder::new()
+                    .prefix("gale-ipc-")
+                    .permissions({
+                        use std::os::unix::fs::PermissionsExt as _;
+                        std::fs::Permissions::from_mode(0o700)
+                    })
+                    .tempdir_in("/tmp")
+                    .map_err(|error| GaleError::Io(error.kind().to_string()))
+            })
+            .await?;
+            // Mihomo does not authenticate UDS clients and gives the socket mode 0666.
+            // The enclosing directory limits access to the current user.
+            let endpoint = ControllerEndpoint::Unix(directory.path().join("control.sock"));
+            socket_directory = Some(directory);
+            endpoint
+        };
+        #[cfg(not(any(unix, windows)))]
+        let endpoint = ControllerEndpoint::parse("http://127.0.0.1:9090")?;
         let mut injections = json!({
             "external-controller": "", "external-controller-tls": "",
             "external-controller-unix": "", "external-controller-pipe": "",
@@ -215,6 +238,8 @@ async fn initialize(
         events,
         sensitive: controller_secret.unwrap_or_default().to_string(),
         _data_lock: data_lock,
+        #[cfg(unix)]
+        _socket_directory: socket_directory,
         proxy: Arc::new(PlatformSystemProxy::default()),
         settings: SettingsSnapshot::default(),
         proxies: ProxySnapshot::default(),
@@ -223,6 +248,9 @@ async fn initialize(
         live.settings.busy = true;
         live.publish_settings();
         live.settings.error = live.start_core().await.err().map(|error| error.to_string());
+        if let Some(error) = &live.settings.error {
+            tracing::warn!(%error, "managed core startup failed");
+        }
         live.settings.busy = false;
         live.publish_settings();
     }

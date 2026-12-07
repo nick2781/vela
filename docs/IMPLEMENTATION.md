@@ -215,6 +215,12 @@ application was also opened with a fresh temporary home and no core path
 argument. Both windows opened, the bundled core connected, and Gale closed its
 proxy port on exit.
 
+The ordinary Finder launch was verified separately with the default Gale data
+folder. GPUI owns the runtime for the app's lifetime. The Mihomo control socket
+has a private enclosing directory because the upstream Unix listener does not
+require a bearer token. The Finder run retained both the live controller and
+the local proxy listener while the system proxy switch remained off.
+
 `scripts/package-macos.sh` currently generates an ad hoc signed DMG. A
 Developer ID identity, notarization and native testing on an Intel Mac are
 separate distribution acceptance steps.
