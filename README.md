@@ -9,7 +9,20 @@ A native, Surge-inspired desktop proxy and network observability client for **Mi
 
 ## Repository Status
 
-This repository is initialized with the architecture specification, engineering guardrails, and Rust toolchain baseline so autonomous coding agents (e.g. Codex) can implement the workspace cleanly from **Phase 0 → Phase 4**.
+Phase 0 implements the eight-crate workspace, bilingual Surge-style shell,
+seven state stores, independent Dashboard, and an offline live-data demo.
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+cargo run -p gale-app -- --mock
+```
+
+Use `--mock --smoke-test` for a bounded native smoke run. `Cmd/Ctrl+Shift+D`
+opens the Dashboard; `Cmd/Ctrl+Q` quits. Mock proxy and TUN switches are simulated.
+Without `--mock`, the shell starts disconnected.
+
+See [implementation and verification](docs/IMPLEMENTATION.md) for API receipts,
+acceptance commands, and the remaining platform and feature work.
 
 ## Key Documents
 

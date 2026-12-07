@@ -1,0 +1,8 @@
+//! Presentation only. All commands cross RuntimeHandle; this crate performs no I/O.
+extern crate gpui_kit as gpui;
+
+pub mod i18n;
+pub mod stores;
+mod windows;
+
+pub use windows::{MainWindow, open_dashboard, window_options};

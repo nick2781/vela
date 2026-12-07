@@ -1,0 +1,54 @@
+//! Mihomo transports and deterministic offline source.
+use gale_domain::{Connection, ProxyGroup, ProxyNode, ProxySnapshot, TrafficSample};
+
+#[derive(Default)]
+pub struct MockSource {
+    tick: u64,
+}
+
+impl MockSource {
+    pub fn sample(&mut self) -> (TrafficSample, Vec<Connection>) {
+        self.tick += 1;
+        let wave = (self.tick % 24) as f64 / 24.0 * std::f64::consts::TAU;
+        let traffic = TrafficSample {
+            upload: 40_000 + (wave.sin().abs() * 180_000.0) as u64,
+            download: 400_000 + (wave.cos().abs() * 2_000_000.0) as u64,
+        };
+        let hosts = ["github.com", "docs.rs", "crates.io", "www.rust-lang.org"];
+        let connections = hosts
+            .iter()
+            .enumerate()
+            .map(|(i, host)| Connection {
+                id: format!("mock-{i}"),
+                host: (*host).into(),
+                port: 443,
+                network: "TCP".into(),
+                process: "Gale Demo".into(),
+                rule: "DomainSuffix".into(),
+                chains: vec!["Proxy".into(), "HK-01".into()],
+                upload: self.tick * 1024 * (i as u64 + 1),
+                download: self.tick * 16_384 * (i as u64 + 1),
+                search_index: format!("{host} gale demo domainsuffix proxy hk-01"),
+            })
+            .collect();
+        (traffic, connections)
+    }
+
+    pub fn proxies() -> ProxySnapshot {
+        ProxySnapshot {
+            groups: vec![ProxyGroup {
+                name: "Proxy".into(),
+                kind: "Selector".into(),
+                selected: "HK-01".into(),
+                nodes: [("HK-01", 42), ("JP-01", 86), ("SG-01", 165), ("US-01", 246)]
+                    .into_iter()
+                    .map(|(name, delay)| ProxyNode {
+                        name: name.into(),
+                        protocol: "Shadowsocks".into(),
+                        delay_ms: Some(delay),
+                    })
+                    .collect(),
+            }],
+        }
+    }
+}

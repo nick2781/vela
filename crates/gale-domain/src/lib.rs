@@ -1,0 +1,164 @@
+//! Pure contracts shared by the async engine and the desktop. No OS or UI types.
+use serde::{Deserialize, Serialize};
+
+pub const TELEMETRY_CAPACITY: usize = 300;
+pub const CONNECTION_CAPACITY: usize = 2_000;
+pub const LOG_CAPACITY: usize = 5_000;
+
+#[derive(Debug, thiserror::Error)]
+pub enum GaleError {
+    #[error("command queue is full or closed")]
+    CommandUnavailable,
+    #[error("invalid configuration: {0}")]
+    Configuration(String),
+    #[error("operation unavailable: {0}")]
+    Unavailable(String),
+    #[error("I/O operation failed: {0}")]
+    Io(String),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutboundMode {
+    Direct,
+    #[default]
+    Rule,
+    Global,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrafficSample {
+    pub upload: u64,
+    pub download: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TelemetrySnapshot {
+    pub revision: u64,
+    pub traffic: TrafficSample,
+    pub upload_total: u64,
+    pub download_total: u64,
+    pub memory: u64,
+    pub active_connections: usize,
+    pub history: Vec<TrafficSample>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProxyNode {
+    pub name: String,
+    pub protocol: String,
+    pub delay_ms: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProxyGroup {
+    pub name: String,
+    pub kind: String,
+    pub selected: String,
+    pub nodes: Vec<ProxyNode>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProxySnapshot {
+    pub groups: Vec<ProxyGroup>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Connection {
+    pub id: String,
+    pub host: String,
+    pub port: u16,
+    pub network: String,
+    pub process: String,
+    pub rule: String,
+    pub chains: Vec<String>,
+    pub upload: u64,
+    pub download: u64,
+    /// Prepared on Tokio workers, never rebuilt for each UI row.
+    pub search_index: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConnectionSnapshot {
+    pub revision: u64,
+    pub active: Vec<Connection>,
+    pub history: Vec<Connection>,
+    pub by_domain: Vec<(String, u64)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rule {
+    pub kind: String,
+    pub payload: String,
+    pub policy: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RuleSnapshot {
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileSnapshot {
+    pub profiles: Vec<Profile>,
+    pub selected: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LogEntry {
+    pub sequence: u64,
+    pub level: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LogSnapshot {
+    pub entries: Vec<LogEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingsSnapshot {
+    pub mock: bool,
+    pub connected: bool,
+    pub mode: OutboundMode,
+    pub system_proxy: bool,
+    pub tun: bool,
+    pub core_version: String,
+    /// An error code or diagnostic; presentation is localized by the UI.
+    pub error: Option<String>,
+}
+
+impl Default for SettingsSnapshot {
+    fn default() -> Self {
+        Self {
+            mock: false,
+            connected: false,
+            mode: OutboundMode::Rule,
+            system_proxy: false,
+            tun: false,
+            core_version: String::new(),
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum AppCommand {
+    SetMode(OutboundMode),
+    SetSystemProxy(bool),
+    SetTun(bool),
+    SelectProxy { group: String, node: String },
+    TestDelay { name: String },
+    Disconnect { id: String },
+    DisconnectAll,
+    ClearHistory,
+    ClearLogs,
+    Refresh,
+}

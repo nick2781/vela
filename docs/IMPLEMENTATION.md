@@ -1,0 +1,91 @@
+# Implementation and verification
+
+## Phase 0
+
+The eight-crate workspace uses Rust 1.100.1 and inherited workspace lints.
+The Tokio owner lives in `gale-app`; shutdown uses `shutdown_background`, so
+dropping the engine never joins workers on GPUI's foreground thread.
+
+`RuntimeHandle` has a bounded 64-command queue and seven independent `watch`
+receivers containing immutable `Arc` snapshots. UI bridges await `changed()`
+without a polling timer or `block_on`. Page subscriptions follow their rendered
+slice. The header and charts are separate entities, so telemetry does not
+invalidate unrelated pages. A Dashboard reuses the same stores and runtime;
+reopening the Dashboard activates its existing window.
+
+Mock mode is deterministic, entirely offline, and does not spawn Mihomo, touch
+data directories, or change host proxy settings. Its telemetry retains 300
+samples, connection history 2,000 records, and logs 5,000 records. Connections
+are diffed and aggregated on Tokio; logs are flushed at most every 100ms.
+Requests, rules, and logs use `uniform_list`.
+
+The seven pages provide the Phase 0 shell. Unimplemented tools and the editor
+are marked as planned. Theme and locale switches affect both windows. The
+default locale is read before the UI starts, with Chinese locales mapped to
+`zh-CN` and other locales to English. Preferences are not yet persisted.
+
+### APIs checked in downloaded Cargo sources (0.13.0)
+
+- `gpui_kit::application().with_assets(gpui_kit::assets::AllAssets)` registers
+  the complete Lucide catalog; use `assets::IconName` with `component::Icon`
+  and `Button::icon`. The component-level `IconName` is the smaller legacy set.
+- Call `gpui_kit::init(cx)` before building windows.
+- `gpui_kit::open_window(options, cx, builder)` returns
+  `Task<Result<(AnyWindowHandle, Entity<V>)>>`. Await the task, or detach it;
+  dropping it cancels the request. It installs the Base Root itself, so return
+  application content from the builder.
+- `component::TitleBar::new()` and `TitleBar::title_bar_options()` provide the
+  compatible title bar. `TitleBar::window_options()` additionally sets
+  `app_owns_titlebar_drag`, preventing AppKit from delaying toolbar clicks.
+- `component::theme::Theme::change(mode, window, cx)` accepts `ThemeMode::Light`
+  or `Dark`. `ThemeMode` has no `System` variant; system following needs an
+  appearance observer rather than an invented enum variant.
+- `uniform_list(id, count, render_range)` renders only visible rows.
+- `component::chart::LineChart` supports typed `x`/`y` accessors, explicit IDs,
+  and `appear(false)` for continuously updated charts.
+- Static `KeyBinding::new` accepts explicit `cmd-` / `ctrl-` modifiers.
+  The `secondary-` alias requires fallible `KeyBinding::load` with an App.
+- The facade's default backend is the matching `gpui-pre 0.3.16` family.
+  Application manifests declare only `gpui-kit`, never a separate GPUI crate.
+
+### Reproduce on macOS
+
+Ensure rustup's bin directory precedes a Homebrew Rust installation:
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+rustc --version
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+python3 scripts/check-boundaries.py
+cargo run -p gale-app -- --mock
+cargo run -p gale-app -- --mock --smoke-test
+```
+
+The optional smoke run opens both native windows, cycles all seven pages,
+alternates sidebar widths, themes, and languages, verifies live telemetry and
+two windows, then exits. It does not substitute for a Windows native run or a
+manual check of every pointer and keyboard interaction.
+
+### Deferred acceptance
+
+Windows native build and UI execution remain unverified until run on Windows.
+The Phase 0 platform controller returns an explicit unavailable error; the
+mock's proxy/TUN controls simulate state only. Real transports, subscriptions,
+sidecar management, OS proxy changes, and a tray belong to Phase 1; privileged
+service/TUN integration belongs to Phase 3.
+
+### Local receipt (2026-12-07, Apple Silicon macOS)
+
+Rust `1.100.1 (20ddd0171 2026-11-25)`: format, Clippy with warnings denied,
+workspace tests (3 tests), and resolved dependency audit passed. Both the exact
+`cargo run -p gale-app -- --mock` command and the bounded native smoke run opened
+native windows. The latter exited successfully after checking two windows and
+live telemetry while cycling pages, languages and themes.
+
+Native startup emits a warning from GPUI Kit's intentional nonexistent-font
+probe (`gpui-kit-font-that-is-not-installed`, in `theme/mono_font.rs`); it falls
+back to the installed font and is not an application startup error. GUI runs
+need the desktop session outside the execution sandbox. Window screenshot
+capture was unavailable on this host, so no visual screenshot is claimed.

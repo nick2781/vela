@@ -1,0 +1,15 @@
+[package]
+name = "gale-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gale-domain.workspace = true
+gale-runtime.workspace = true
+gpui-kit.workspace = true

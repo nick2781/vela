@@ -1,0 +1,334 @@
+//! Owns Tokio, bounded commands, coalesced snapshots and all background work.
+use gale_domain::*;
+use gale_mihomo::MockSource;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::sync::{mpsc, watch};
+
+#[derive(Clone)]
+pub struct RuntimeHandle {
+    commands: mpsc::Sender<AppCommand>,
+    pub telemetry: watch::Receiver<Arc<TelemetrySnapshot>>,
+    pub proxies: watch::Receiver<Arc<ProxySnapshot>>,
+    pub connections: watch::Receiver<Arc<ConnectionSnapshot>>,
+    pub rules: watch::Receiver<Arc<RuleSnapshot>>,
+    pub profiles: watch::Receiver<Arc<ProfileSnapshot>>,
+    pub logs: watch::Receiver<Arc<LogSnapshot>>,
+    pub settings: watch::Receiver<Arc<SettingsSnapshot>>,
+}
+
+impl RuntimeHandle {
+    /// Never blocks the foreground thread; saturation is an explicit error.
+    pub fn send(&self, command: AppCommand) -> Result<(), GaleError> {
+        self.commands
+            .try_send(command)
+            .map_err(|_| GaleError::CommandUnavailable)
+    }
+}
+
+pub struct RuntimeEngine {
+    runtime: Option<tokio::runtime::Runtime>,
+    pub handle: RuntimeHandle,
+}
+
+impl RuntimeEngine {
+    pub fn start(mock: bool) -> Result<Self, GaleError> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name("gale-worker")
+            .build()
+            .map_err(|e| GaleError::Io(e.to_string()))?;
+        let (senders, handle, commands) = channels();
+        runtime.spawn(run_mock(mock, senders, commands));
+        Ok(Self {
+            runtime: Some(runtime),
+            handle,
+        })
+    }
+}
+
+impl Drop for RuntimeEngine {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            // Dropping a Tokio Runtime waits for workers. Never do that on GPUI.
+            runtime.shutdown_background();
+        }
+    }
+}
+
+struct Publishers {
+    telemetry: watch::Sender<Arc<TelemetrySnapshot>>,
+    proxies: watch::Sender<Arc<ProxySnapshot>>,
+    connections: watch::Sender<Arc<ConnectionSnapshot>>,
+    rules: watch::Sender<Arc<RuleSnapshot>>,
+    profiles: watch::Sender<Arc<ProfileSnapshot>>,
+    logs: watch::Sender<Arc<LogSnapshot>>,
+    settings: watch::Sender<Arc<SettingsSnapshot>>,
+}
+
+fn channels() -> (Publishers, RuntimeHandle, mpsc::Receiver<AppCommand>) {
+    let (commands, receiver) = mpsc::channel(64);
+    let (telemetry_tx, telemetry) = watch::channel(Arc::default());
+    let (proxies_tx, proxies) = watch::channel(Arc::default());
+    let (connections_tx, connections) = watch::channel(Arc::default());
+    let (rules_tx, rules) = watch::channel(Arc::default());
+    let (profiles_tx, profiles) = watch::channel(Arc::default());
+    let (logs_tx, logs) = watch::channel(Arc::default());
+    let (settings_tx, settings) = watch::channel(Arc::default());
+    (
+        Publishers {
+            telemetry: telemetry_tx,
+            proxies: proxies_tx,
+            connections: connections_tx,
+            rules: rules_tx,
+            profiles: profiles_tx,
+            logs: logs_tx,
+            settings: settings_tx,
+        },
+        RuntimeHandle {
+            commands,
+            telemetry,
+            proxies,
+            connections,
+            rules,
+            profiles,
+            logs,
+            settings,
+        },
+        receiver,
+    )
+}
+
+#[derive(Default)]
+struct Aggregator {
+    telemetry: TelemetrySnapshot,
+    samples: VecDeque<TrafficSample>,
+    connections: ConnectionSnapshot,
+    logs: VecDeque<LogEntry>,
+}
+
+impl Aggregator {
+    fn ingest(&mut self, traffic: TrafficSample, active: Vec<Connection>) {
+        self.telemetry.revision += 1;
+        self.telemetry.upload_total += traffic.upload;
+        self.telemetry.download_total += traffic.download;
+        self.telemetry.traffic = traffic.clone();
+        self.telemetry.active_connections = active.len();
+        self.samples.push_back(traffic);
+        while self.samples.len() > TELEMETRY_CAPACITY {
+            self.samples.pop_front();
+        }
+        self.telemetry.history = self.samples.iter().cloned().collect();
+        if self.connections.active != active {
+            let ids: std::collections::HashSet<_> = active.iter().map(|c| c.id.as_str()).collect();
+            for old in &self.connections.active {
+                if !ids.contains(old.id.as_str()) {
+                    self.connections.history.push(old.clone());
+                }
+            }
+            if self.connections.history.len() > CONNECTION_CAPACITY {
+                let excess = self.connections.history.len() - CONNECTION_CAPACITY;
+                self.connections.history.drain(..excess);
+            }
+            let mut domains = BTreeMap::<String, u64>::new();
+            for c in &active {
+                *domains.entry(c.host.clone()).or_default() += c.download + c.upload;
+            }
+            let mut ranked: Vec<_> = domains.into_iter().collect();
+            ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
+            self.connections.by_domain = ranked;
+            self.connections.active = active;
+            self.connections.revision += 1;
+        }
+    }
+
+    fn log(&mut self, message: String) {
+        let sequence = self.logs.back().map_or(1, |e| e.sequence + 1);
+        self.logs.push_back(LogEntry {
+            sequence,
+            level: "info".into(),
+            message,
+        });
+        while self.logs.len() > LOG_CAPACITY {
+            self.logs.pop_front();
+        }
+    }
+}
+
+async fn run_mock(mock: bool, tx: Publishers, mut commands: mpsc::Receiver<AppCommand>) {
+    let mut settings = SettingsSnapshot {
+        mock,
+        connected: mock,
+        core_version: if mock {
+            "Mihomo · Mock".into()
+        } else {
+            String::new()
+        },
+        ..Default::default()
+    };
+    tx.settings.send_replace(Arc::new(settings.clone()));
+    let mut proxies = if mock {
+        MockSource::proxies()
+    } else {
+        ProxySnapshot::default()
+    };
+    tx.proxies.send_replace(Arc::new(proxies.clone()));
+    if mock {
+        tx.profiles.send_replace(Arc::new(ProfileSnapshot {
+            profiles: vec![Profile {
+                id: "demo".into(),
+                name: "Gale Demo".into(),
+                source: "mock".into(),
+            }],
+            selected: Some("demo".into()),
+        }));
+        tx.rules.send_replace(Arc::new(RuleSnapshot {
+            rules: vec![
+                Rule {
+                    kind: "DOMAIN-SUFFIX".into(),
+                    payload: "github.com".into(),
+                    policy: "Proxy".into(),
+                },
+                Rule {
+                    kind: "MATCH".into(),
+                    payload: String::new(),
+                    policy: "Proxy".into(),
+                },
+            ],
+        }));
+    }
+    let mut source = MockSource::default();
+    let mut state = Aggregator::default();
+    let mut telemetry_tick = tokio::time::interval(Duration::from_secs(1));
+    let mut log_tick = tokio::time::interval(Duration::from_millis(100));
+    telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    log_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut logs_dirty = false;
+    loop {
+        tokio::select! {
+            _ = telemetry_tick.tick(), if mock => {
+                let (traffic, connections) = source.sample();
+                let previous_revision = state.connections.revision;
+                state.ingest(traffic, connections);
+                state.telemetry.memory = 48 * 1024 * 1024;
+                tx.telemetry.send_replace(Arc::new(state.telemetry.clone()));
+                if previous_revision != state.connections.revision {
+                    tx.connections.send_replace(Arc::new(state.connections.clone()));
+                }
+                state.log(format!("mock sample {}", state.telemetry.revision));
+                logs_dirty = true;
+            }
+            _ = log_tick.tick(), if logs_dirty => {
+                tx.logs.send_replace(Arc::new(LogSnapshot { entries: state.logs.iter().cloned().collect() }));
+                logs_dirty = false;
+            }
+            command = commands.recv() => {
+                let Some(command) = command else { break };
+                if !mock {
+                    settings.error = Some("controller_unavailable".into());
+                    tx.settings.send_replace(Arc::new(settings.clone()));
+                    continue;
+                }
+                match command {
+                    AppCommand::SetMode(mode) => settings.mode = mode,
+                    AppCommand::SetSystemProxy(enabled) => settings.system_proxy = enabled,
+                    AppCommand::SetTun(enabled) => settings.tun = enabled,
+                    AppCommand::SelectProxy { group, node } => {
+                        if let Some(g) = proxies.groups.iter_mut().find(|g| g.name == group)
+                            && g.nodes.iter().any(|n| n.name == node) { g.selected = node; }
+                        tx.proxies.send_replace(Arc::new(proxies.clone()));
+                    }
+                    AppCommand::TestDelay { name } => {
+                        for g in &mut proxies.groups {
+                            for n in &mut g.nodes {
+                                if n.name == name { n.delay_ms = Some(42); }
+                            }
+                        }
+                        tx.proxies.send_replace(Arc::new(proxies.clone()));
+                    }
+                    AppCommand::ClearLogs => { state.logs.clear(); logs_dirty = true; }
+                    AppCommand::ClearHistory => {
+                        state.connections.history.clear();
+                        state.connections.revision += 1;
+                        tx.connections.send_replace(Arc::new(state.connections.clone()));
+                    }
+                    AppCommand::Disconnect { id } => {
+                        state.connections.active.retain(|c| c.id != id);
+                        state.connections.revision += 1;
+                        tx.connections.send_replace(Arc::new(state.connections.clone()));
+                    }
+                    AppCommand::DisconnectAll => {
+                        state.connections.active.clear();
+                        state.connections.revision += 1;
+                        tx.connections.send_replace(Arc::new(state.connections.clone()));
+                    }
+                    AppCommand::Refresh => {}
+                }
+                settings.error = None;
+                tx.settings.send_if_modified(|value| {
+                    if **value == settings { false } else { *value = Arc::new(settings.clone()); true }
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aggregation_bounds_memory_and_only_revises_changed_connections() {
+        let mut state = Aggregator::default();
+        let c = Connection {
+            id: "one".into(),
+            host: "example.com".into(),
+            download: 12,
+            ..Default::default()
+        };
+        state.ingest(TrafficSample::default(), vec![c.clone()]);
+        state.ingest(TrafficSample::default(), vec![c]);
+        assert_eq!(state.connections.revision, 1);
+        assert_eq!(state.connections.by_domain, [("example.com".into(), 12)]);
+        for _ in 0..350 {
+            state.ingest(TrafficSample::default(), vec![]);
+        }
+        assert_eq!(state.telemetry.history.len(), TELEMETRY_CAPACITY);
+        assert_eq!(state.connections.history.len(), 1);
+        for _ in 0..5_010 {
+            state.log("sample".into());
+        }
+        assert_eq!(state.logs.len(), LOG_CAPACITY);
+    }
+
+    #[test]
+    fn mock_is_offline_and_commands_return_updated_snapshots() -> Result<(), GaleError> {
+        let engine = RuntimeEngine::start(true)?;
+        let mut settings = engine.handle.settings.clone();
+        engine
+            .handle
+            .send(AppCommand::SetMode(OutboundMode::Global))?;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| GaleError::Io(e.to_string()))?;
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while settings.borrow().mode != OutboundMode::Global {
+                    settings.changed().await?;
+                }
+                Ok::<_, watch::error::RecvError>(())
+            })
+            .await
+            .map_err(|e| GaleError::Io(e.to_string()))?
+            .map_err(|e| GaleError::Io(e.to_string()))
+        })?;
+        assert!(settings.borrow().mock);
+        assert!(settings.borrow().connected);
+        assert!(!settings.borrow().system_proxy);
+        Ok(())
+    }
+}

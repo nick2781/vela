@@ -1,0 +1,24 @@
+[package]
+name = "gale-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "gale"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+gale-runtime.workspace = true
+gale-ui.workspace = true
+gpui-kit.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+sys-locale.workspace = true

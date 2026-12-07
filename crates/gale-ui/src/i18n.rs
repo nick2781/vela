@@ -1,0 +1,114 @@
+//! Exhaustive bilingual keys: adding a label requires both translations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Locale {
+    #[default]
+    En,
+    ZhCn,
+}
+
+impl Locale {
+    pub fn from_system(locale: &str) -> Self {
+        if locale.to_ascii_lowercase().starts_with("zh") {
+            Self::ZhCn
+        } else {
+            Self::En
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::En => Self::ZhCn,
+            Self::ZhCn => Self::En,
+        }
+    }
+}
+
+macro_rules! labels {
+    ($($key:ident => ($en:literal, $zh:literal)),+ $(,)?) => {
+        #[derive(Clone, Copy)]
+        pub enum Text { $($key),+ }
+        pub fn t(locale: Locale, text: Text) -> &'static str {
+            match (locale, text) {
+                $((Locale::En, Text::$key) => $en, (Locale::ZhCn, Text::$key) => $zh),+
+            }
+        }
+    };
+}
+
+labels! {
+    Overview => ("Overview", "总览"),
+    Policy => ("Policy", "策略"),
+    Requests => ("Requests", "请求"),
+    Rules => ("Rules", "规则"),
+    Profiles => ("Profiles", "配置"),
+    LogsTools => ("Logs & Tools", "日志与工具"),
+    Settings => ("Settings", "设置"),
+    Dashboard => ("Dashboard", "监控面板"),
+    Direct => ("Direct", "直连"),
+    RuleMode => ("Rule", "规则"),
+    Global => ("Global", "全局"),
+    SystemProxy => ("System Proxy", "系统代理"),
+    Tun => ("Enhanced", "增强模式"),
+    Upload => ("Upload", "上传"),
+    Download => ("Download", "下载"),
+    Memory => ("Core memory", "内核内存"),
+    Connections => ("Active requests", "活跃请求"),
+    Throughput => ("Traffic · last 5 minutes", "实时流量 · 最近 5 分钟"),
+    Network => ("Network activity", "网络活动"),
+    DemoNotice => ("Offline demo · simulated traffic and controls", "离线演示 · 流量与控制均为模拟"),
+    Connected => ("Connected", "已连接"),
+    Disconnected => ("Not connected", "未连接"),
+    Collapse => ("Toggle sidebar", "折叠或展开侧边栏"),
+    Theme => ("Switch light / dark", "切换浅色 / 深色"),
+    Language => ("Switch language", "切换语言"),
+    Profile => ("Profile", "配置"),
+    NoProfile => ("No profile", "无配置"),
+    Egress => ("Public IP & unlock checks", "出口 IP 与解锁检测"),
+    EgressHint => ("IP, ASN, streaming and AI availability", "IP、ASN、流媒体与 AI 服务可用性"),
+    Lan => ("LAN sharing", "局域网共享"),
+    LanHint => ("Proxy address and QR code", "代理地址与二维码"),
+    Wifi => ("Wi-Fi automation", "Wi-Fi 自动联动"),
+    WifiHint => ("SSID rules and network transitions", "SSID 规则与网络切换"),
+    Planned => ("Planned", "待实现"),
+    PolicyHint => ("Choose an outbound node for each policy group.", "为每个策略组选择出站节点。"),
+    TestDelay => ("Test latency", "测试延迟"),
+    Host => ("Host", "目标主机"),
+    Process => ("Process", "进程"),
+    Chain => ("Policy chain", "代理链"),
+    Inspector => ("Request Inspector", "请求详情"),
+    SelectRequest => ("Select a request to inspect its details.", "选择请求以查看详情。"),
+    Disconnect => ("Disconnect", "断开连接"),
+    DisconnectAll => ("Disconnect all", "断开全部"),
+    Active => ("Active", "活跃"),
+    History => ("History", "历史"),
+    Clear => ("Clear", "清空"),
+    RuleType => ("Type", "类型"),
+    Payload => ("Payload", "匹配内容"),
+    RulesHint => ("Rules from the effective runtime configuration.", "当前运行配置中的规则。"),
+    ProfilesHint => ("Local and subscription profiles, isolated from Clash Verge Rev.", "本地与订阅配置，独立于 Clash Verge Rev 数据。"),
+    EditorHint => ("YAML / Merge / JavaScript editor", "YAML / Merge / JavaScript 编辑器"),
+    LogsHint => ("Runtime logs · batched every 100 ms", "运行日志 · 每 100 毫秒批量更新"),
+    Empty => ("No data yet", "暂无数据"),
+    Appearance => ("Appearance", "外观"),
+    Core => ("Core & Service", "内核与服务"),
+    Data => ("Data & Migration", "数据与迁移"),
+    DataHint => ("Independent Gale storage · GALE_HOME supported", "独立 Gale 数据目录 · 支持 GALE_HOME"),
+    SidecarHint => ("Sidecar / Service · Release / Alpha", "Sidecar / Service · Release / Alpha"),
+    LiveHint => ("Shared live stream · no additional controller connection", "共享实时数据流 · 不新增控制器连接"),
+    ByDomain => ("By domain", "按域名汇总"),
+    Error => ("Operation failed", "操作失败"),
+    Waiting => ("Connect a controller to begin", "连接控制器后开始使用"),
+    On => ("On", "开"),
+    Off => ("Off", "关"),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn normalizes_system_locales() {
+        assert_eq!(Locale::from_system("zh-Hans-CN"), Locale::ZhCn);
+        assert_eq!(Locale::from_system("en-US"), Locale::En);
+        assert_eq!(Locale::En.toggle().toggle(), Locale::En);
+    }
+}

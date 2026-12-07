@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Audit Cargo's actual resolved graph, including target-specific dependencies."""
+import json
+import subprocess
+
+metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1"]))
+packages = {p["id"]: p for p in metadata["packages"]}
+edges = {n["id"]: n["dependencies"] for n in metadata["resolve"]["nodes"]}
+core = {f"gale-{name}" for name in ("domain", "mihomo", "service", "config", "platform", "runtime")}
+for package in packages.values():
+    if package["name"] not in core:
+        continue
+    pending, seen = [package["id"]], set()
+    while pending:
+        node = pending.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        name = packages[node]["name"]
+        if name.startswith("gpui"):
+            raise SystemExit(f"UI dependency in {package['name']}: {name}")
+        pending.extend(edges.get(node, []))
+
+ui = next(p for p in packages.values() if p["name"] == "gale-ui")
+assert {d["name"] for d in ui["dependencies"]} <= {"gale-domain", "gale-runtime", "gpui-kit"}
+kit = [p for p in packages.values() if p["name"] == "gpui-kit"]
+assert len(kit) == 1 and kit[0]["version"] == "0.13.0", kit
+print("Architecture boundaries passed: six UI-free core crates, I/O-free UI dependencies, one gpui-kit 0.13.0")

@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/nick2781/gale"
+
+[workspace.dependencies]
+gale-domain = { path = "crates/gale-domain" }
+gale-mihomo = { path = "crates/gale-mihomo" }
+gale-runtime = { path = "crates/gale-runtime" }
+gale-ui = { path = "crates/gale-ui" }
+gpui-kit = { version = "0.13.0", features = ["tree-sitter-yaml", "tree-sitter-javascript"] }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "process", "io-util", "fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive"] }
+sys-locale = "0.3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+[profile.dev]
+debug = 1

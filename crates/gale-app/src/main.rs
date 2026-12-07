@@ -1,0 +1,101 @@
+extern crate gpui_kit as gpui;
+
+use anyhow::{Context as _, Result};
+use clap::Parser;
+use gale_runtime::RuntimeEngine;
+use gale_ui::{MainWindow, i18n::Locale, open_dashboard, stores::AppStores, window_options};
+use gpui_kit::*;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+#[derive(Parser)]
+#[command(name = "gale", version, about = "Native Mihomo desktop client")]
+struct Cli {
+    /// Simulated offline data. Never changes the host proxy or starts a core.
+    #[arg(long, conflicts_with = "controller")]
+    mock: bool,
+    /// External Mihomo controller (Phase 1 transport).
+    #[arg(long)]
+    controller: Option<String>,
+    /// Open and exercise both windows, then exit. Requires --mock.
+    #[arg(long, requires = "mock")]
+    smoke_test: bool,
+}
+
+actions!(gale, [Quit, Dashboard]);
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "gale=info,warn".into()),
+        )
+        .init();
+    if cli.controller.is_some() {
+        anyhow::bail!("Controller transport is not available until Phase 1");
+    }
+    let engine = RuntimeEngine::start(cli.mock).context("start Gale runtime")?;
+    let locale = Locale::from_system(&sys_locale::get_locale().unwrap_or_default());
+    let smoke_ok = Arc::new(AtomicBool::new(false));
+    let result = smoke_ok.clone();
+    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
+        gpui_kit::init(cx);
+        let stores = AppStores::install(engine.handle.clone(), locale, cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Dashboard, cx| open_dashboard(cx));
+        cx.bind_keys([
+            KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None),
+            KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-d" } else { "ctrl-shift-d" }, Dashboard, None),
+        ]);
+        cx.on_window_closed(|cx, _| { if cx.windows().is_empty() { cx.quit(); } }).detach();
+        let task = gpui_kit::open_window(window_options(false, cx), cx, move |window, cx| {
+            window.set_window_title("Gale");
+            cx.new(|cx| MainWindow::new(stores, cx))
+        });
+        cx.spawn(async move |cx| {
+            let main = match task.await {
+                Ok((_, entity)) => entity,
+                Err(error) => { tracing::error!(%error, "main window failed"); cx.update(|cx| cx.quit()); return; }
+            };
+            tracing::info!("main window opened");
+            if !cli.smoke_test { result.store(true, Ordering::Relaxed); }
+            if cli.smoke_test {
+                cx.update(open_dashboard);
+                for step in 0..7 {
+                    cx.background_executor().timer(Duration::from_millis(450)).await;
+                    main.update(cx, |view, cx| view.smoke_step(step, cx));
+                    cx.update(|cx| {
+                        let mode = if step % 2 == 0 { gpui_kit::component::theme::ThemeMode::Dark }
+                            else { gpui_kit::component::theme::ThemeMode::Light };
+                        gpui_kit::component::theme::Theme::change(mode, None, cx);
+                        let settings = cx.global::<AppStores>().settings.clone();
+                        settings.update(cx, |store, cx| { store.locale = store.locale.toggle(); cx.notify(); });
+                    });
+                }
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                cx.update(|cx| {
+                    let stores = cx.global::<AppStores>();
+                    let revision = stores.telemetry.read(cx).0.revision;
+                    let windows = cx.windows().len();
+                    if revision >= 3 && windows == 2 {
+                        result.store(true, Ordering::Relaxed);
+                        tracing::info!(revision, windows, "native smoke passed: seven pages, themes, locales, shared telemetry");
+                    } else { tracing::error!(revision, windows, "native smoke failed"); }
+                    cx.quit();
+                });
+            }
+            // Keep the Tokio owner alive until GPUI shuts down; Drop is nonblocking.
+            let _engine = engine;
+            std::future::pending::<()>().await;
+        }).detach();
+        cx.activate(true);
+    });
+    anyhow::ensure!(smoke_ok.load(Ordering::Relaxed), "native smoke failed");
+    Ok(())
+}
