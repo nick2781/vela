@@ -1,6 +1,10 @@
 use crate::{ProxyAddress, SystemProxy};
 use gale_domain::GaleError;
-use std::{process::Command, sync::Mutex};
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+    sync::Mutex,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 struct SavedProxy {
@@ -25,6 +29,56 @@ fn run(args: &[&str]) -> Result<String, GaleError> {
         return Err(GaleError::Unavailable("system proxy update failed".into()));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn dynamic_store(path: &str) -> Result<String, GaleError> {
+    let mut child = Command::new("/usr/sbin/scutil")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| GaleError::Unavailable("cannot access system network state".into()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        writeln!(stdin, "show {path}").map_err(|error| GaleError::Io(error.kind().to_string()))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| GaleError::Io(error.kind().to_string()))?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn dictionary_string<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.trim() == key)
+        .map(|(_, value)| value.trim())
+        .filter(|value| !value.is_empty())
+}
+
+fn active_services() -> Result<Vec<String>, GaleError> {
+    let mut services = Vec::new();
+    for family in ["IPv4", "IPv6"] {
+        let state = dynamic_store(&format!("State:/Network/Global/{family}"))?;
+        if let Some(id) = dictionary_string(&state, "PrimaryService")
+            && id.len() == 36
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+        {
+            let setup = dynamic_store(&format!("Setup:/Network/Service/{id}"))?;
+            if let Some(name) = dictionary_string(&setup, "UserDefinedName")
+                && !services.iter().any(|service| service == name)
+            {
+                services.push(name.to_owned());
+            }
+        }
+    }
+    if services.is_empty() {
+        return Err(GaleError::Unavailable(
+            "no active macOS network service".into(),
+        ));
+    }
+    Ok(services)
 }
 
 fn parse(service: &str, kind: &'static str, source: &str) -> Result<SavedProxy, GaleError> {
@@ -56,20 +110,20 @@ fn restore(saved: &[SavedProxy]) -> Result<(), GaleError> {
     let mut error = None;
     for proxy in saved {
         let result = (|| {
-            // Restore the previous server even when that proxy was disabled.
-            if !proxy.host.is_empty() && proxy.port != "0" {
-                run(&[
-                    &format!("-set{}proxy", proxy.kind),
-                    &proxy.service,
-                    &proxy.host,
-                    &proxy.port,
-                ])?;
-            }
+            // networksetup accepts an empty server and port zero for an unset proxy.
+            let server = run(&[
+                &format!("-set{}proxy", proxy.kind),
+                &proxy.service,
+                &proxy.host,
+                &proxy.port,
+            ]);
+            // Restore enabled state even if the previous server could not be written.
             run(&[
                 &format!("-set{}proxystate", proxy.kind),
                 &proxy.service,
                 if proxy.enabled { "on" } else { "off" },
             ])?;
+            server?;
             Ok::<_, GaleError>(())
         })();
         if let Err(e) = result {
@@ -91,24 +145,15 @@ impl SystemProxy for PlatformSystemProxy {
         if owned.is_some() {
             return Ok(());
         }
-        let services = run(&["-listallnetworkservices"])?;
         let mut saved = Vec::new();
-        for service in services
-            .lines()
-            .skip(1)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.starts_with('*'))
-        {
+        for service in active_services()? {
             for kind in ["web", "secureweb", "socksfirewall"] {
                 saved.push(parse(
-                    service,
+                    &service,
                     kind,
-                    &run(&[&format!("-get{kind}proxy"), service])?,
+                    &run(&[&format!("-get{kind}proxy"), &service])?,
                 )?);
             }
-        }
-        if saved.is_empty() {
-            return Err(GaleError::Unavailable("no enabled network service".into()));
         }
         // Record ownership before writes so a failed update can still be restored.
         *owned = Some(saved.clone());

@@ -15,6 +15,21 @@ Phase 1 now has a working managed-core/controller foundation: HTTP/WS + local
 IPC, profile import/merge/validation/reload, proxy selection, latency tests,
 native tray, and platform system-proxy controllers.
 
+### macOS quick start
+
+Open the matching Gale DMG and drag Gale into Applications. The bundle includes
+Mihomo and starts it automatically. Wait for the connected status. To verify the
+local setup, use the built-in Direct profile and turn on System Proxy.
+
+For a subscription, open Profiles, paste its URL or an absolute YAML path, then
+choose Import and Activate. Open Policy to select a node and run a latency test.
+The System Proxy switch routes apps that follow macOS proxy settings. Use
+Cmd+Q to quit and restore the prior system proxy configuration.
+
+Build a local development DMG with `bash scripts/package-macos.sh arm64` or
+`bash scripts/package-macos.sh x86_64`. The default package is ad hoc signed.
+Developer ID signing and notarization are separate release steps.
+
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo run -p gale-app -- --mock
@@ -22,7 +37,7 @@ cargo run -p gale-app -- --mock
 
 Use `--mock --smoke-test` for a bounded native smoke run. `Cmd/Ctrl+Shift+D`
 opens the Dashboard; `Cmd/Ctrl+Q` quits. Mock proxy and TUN switches are simulated.
-Without `--mock`, the shell starts disconnected.
+Builds without a bundled or locally installed core start disconnected.
 
 ```sh
 # Start and own a Mihomo sidecar (download the executable separately).
@@ -40,9 +55,8 @@ profile to validate and reload it. Managed cores use `bin/mihomo` (or
 `bin/mihomo-alpha` with `--alpha`) under Gale's data directory unless `--core`
 supplies a custom executable. Managed TUN awaits privileged Service integration.
 
-macOS native mock and real-core smoke runs pass. Six core crates also pass a
-Windows MSVC target check; native Windows UI and real OS proxy-change acceptance
-are still pending. Phase 1 is not marked complete.
+Apple Silicon macOS packaging, native startup, and real system proxy forwarding
+and restoration passed. Windows native acceptance remains pending.
 
 See [implementation and verification](docs/IMPLEMENTATION.md) for API receipts,
 acceptance commands, and the remaining platform and feature work.

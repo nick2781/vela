@@ -54,7 +54,10 @@ async fn sidecar_import_validate_reload_switch_and_forward()
     assert_eq!(handle.settings.borrow().mixed_port, port);
     let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = origin.local_addr()?;
-    let subscription = DIRECT_PROFILE.replace("7890", &port.to_string());
+    let subscription = DIRECT_PROFILE.replace("7890", &port.to_string()).replace(
+        "  - MATCH,Proxy",
+        &format!("  - DST-PORT,{},Proxy\n  - MATCH,DIRECT", address.port()),
+    );
     let server = tokio::spawn(async move {
         while let Ok((mut stream, _)) = origin.accept().await {
             let subscription = subscription.clone();
@@ -212,7 +215,15 @@ async fn sidecar_import_validate_reload_switch_and_forward()
         client.get(&url).send().await?.text().await?,
         "gale-proxy-ok"
     );
+    #[cfg(target_os = "macos")]
+    let system_proxy_result = if std::env::var_os("GALE_VERIFY_MACOS_SYSTEM_PROXY").is_some() {
+        verify_macos_system_proxy(&handle, &url).await
+    } else {
+        Ok(())
+    };
     tokio::time::timeout(Duration::from_secs(5), handle.shutdown()).await?;
+    #[cfg(target_os = "macos")]
+    system_proxy_result?;
     assert!(
         tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
@@ -221,6 +232,95 @@ async fn sidecar_import_validate_reload_switch_and_forward()
     server.abort();
     eprintln!(
         "real Mihomo passed: UDS, owned sidecar, DIRECT/REJECT forwarding, mode, HTTP subscription, usage header, hot reload, native validation, rollback and shutdown"
+    );
+    Ok(())
+}
+
+/// Explicit native acceptance. The default suite never changes OS proxy settings.
+#[cfg(target_os = "macos")]
+async fn verify_macos_system_proxy(
+    handle: &RuntimeHandle,
+    url: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    fn effective() -> Result<String, Box<dyn std::error::Error>> {
+        let output = std::process::Command::new("/usr/sbin/scutil")
+            .arg("--proxy")
+            .output()?;
+        if !output.status.success() {
+            return Err("cannot read effective macOS proxy".into());
+        }
+        Ok(String::from_utf8(output.stdout)?)
+    }
+    fn enabled(config: &str) -> bool {
+        config
+            .lines()
+            .any(|line| line.contains("Enable") && line.trim_end().ends_with(": 1"))
+    }
+    async fn select(handle: &RuntimeHandle, node: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let mut proxies = handle.proxies.clone();
+        handle.send(AppCommand::SelectProxy {
+            group: "Proxy".into(),
+            node: node.into(),
+        })?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while proxies
+                .borrow_and_update()
+                .groups
+                .iter()
+                .find(|g| g.name == "Proxy")
+                .is_none_or(|g| g.selected != node)
+            {
+                proxies.changed().await?;
+            }
+            Ok::<_, tokio::sync::watch::error::RecvError>(())
+        })
+        .await??;
+        Ok(())
+    }
+
+    if enabled(&effective()?) {
+        return Err("macOS system proxy acceptance requires a host with no enabled proxy".into());
+    }
+    select(handle, "DIRECT").await?;
+    handle.send(AppCommand::SetSystemProxy(true))?;
+    ready(handle, |s| !s.busy && (s.system_proxy || s.error.is_some())).await?;
+    if let Some(error) = handle.settings.borrow().error.clone() {
+        return Err(error.into());
+    }
+    let port = handle.settings.borrow().mixed_port;
+    let config = effective()?;
+    if !config.contains("HTTPProxy : 127.0.0.1") || !config.contains(&format!("HTTPPort : {port}"))
+    {
+        return Err("macOS did not apply Gale's proxy endpoint".into());
+    }
+    let system_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()?;
+    if system_client.get(url).send().await?.text().await? != "gale-proxy-ok" {
+        return Err("the system proxy client did not forward through DIRECT".into());
+    }
+    select(handle, "REJECT").await?;
+    let blocked = match system_client.get(url).send().await {
+        Ok(response) => !response.status().is_success(),
+        Err(_) => true,
+    };
+    if !blocked {
+        return Err("the system proxy client bypassed the REJECT policy".into());
+    }
+    select(handle, "DIRECT").await?;
+    handle.send(AppCommand::SetSystemProxy(false))?;
+    ready(handle, |s| {
+        !s.busy && (!s.system_proxy || s.error.is_some())
+    })
+    .await?;
+    if let Some(error) = handle.settings.borrow().error.clone() {
+        return Err(error.into());
+    }
+    if enabled(&effective()?) {
+        return Err("macOS system proxy settings remained enabled".into());
+    }
+    eprintln!(
+        "macOS system proxy passed: applied endpoint, DIRECT/REJECT forwarding through system settings, restored off state"
     );
     Ok(())
 }

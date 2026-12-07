@@ -173,7 +173,9 @@ async fn initialize(
         let mut injections = json!({
             "external-controller": "", "external-controller-tls": "",
             "external-controller-unix": "", "external-controller-pipe": "",
-            "secret": secret, "tun": {"enable": false}
+            "secret": secret, "tun": {"enable": false},
+            "allow-lan": false, "port": 0, "socks-port": 0,
+            "redir-port": 0, "tproxy-port": 0
         });
         match &endpoint {
             ControllerEndpoint::Unix(path) => {
@@ -270,12 +272,33 @@ impl Live {
         }
         let r = self.repo.clone();
         let injections = self.injections.clone();
-        let (payload, candidate) = disk(move || {
+        let (profile_id, preferred_port) = disk(move || {
             let snapshot = r.snapshot()?;
             let id = snapshot
                 .selected
                 .ok_or_else(|| GaleError::Configuration("select a profile first".into()))?;
             let payload = r.effective(&id, injections)?;
+            Ok((id, gale_config::mixed_port(&payload)?.unwrap_or(17_890)))
+        })
+        .await?;
+        let listener = match tokio::net::TcpListener::bind(("127.0.0.1", preferred_port)).await {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                    .await
+                    .map_err(|error| GaleError::Io(error.kind().to_string()))?
+            }
+            Err(error) => return Err(GaleError::Io(error.kind().to_string())),
+        };
+        let port = listener
+            .local_addr()
+            .map_err(|error| GaleError::Io(error.kind().to_string()))?
+            .port();
+        self.injections["mixed-port"] = port.into();
+        let r = self.repo.clone();
+        let injections = self.injections.clone();
+        let (payload, candidate) = disk(move || {
+            let payload = r.effective(&profile_id, injections)?;
             let candidate = r.write_candidate(&payload)?;
             Ok((payload, candidate))
         })
@@ -283,6 +306,7 @@ impl Live {
         validate(core.executable(), self.repo.root(), &candidate).await?;
         let r = self.repo.clone();
         disk(move || r.commit_runtime(&payload)).await?;
+        drop(listener);
         core.start().await?;
         // Retry readiness without occupying a GPUI thread.
         let readiness = tokio::time::timeout(Duration::from_secs(6), async {

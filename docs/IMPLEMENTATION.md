@@ -179,11 +179,9 @@ Protocol decisions were checked against the [Mihomo API documentation](https://w
 
 ### Work remaining before Phase 1 completion
 
-- Native Windows build/run, Named Pipe server integration, tray interactions,
-  and real macOS/Windows system-proxy enable/restore acceptance. The Windows core
-  type check is not a native runtime receipt. macOS proxy restoration restores
-  on/off state and previous configured servers; empty disabled endpoints may
-  retain the inactive Gale address.
+- Native Windows build/run, Named Pipe server integration, Windows tray
+  interactions and system proxy enable/restore acceptance. The Windows core
+  type check is not a native runtime receipt.
 - Complete the protocol mock's mutable lifecycle/provider/error/reconnect cases;
   the current protocol server is an acceptance fixture, while `--mock` uses the
   deterministic source directly. Run broader reconnect and crash-restart tests.
@@ -198,3 +196,25 @@ Protocol decisions were checked against the [Mihomo API documentation](https://w
   minimize/resume and idle CPU measurements still need performance acceptance.
 
 Phase 1 remains in progress; Phase 2–4 features have not been marked complete.
+
+### Apple Silicon macOS usability checkpoint
+
+The DMG includes the verified Mihomo v1.19.34 binary and an Applications
+shortcut. A managed Release executable auto-starts when discovered in Gale's
+data directory or in the app bundle. A managed session keeps a loopback mixed
+port across profile reloads, falls back to an available port when the preferred
+one is occupied, and disables LAN and legacy profile listeners by default.
+Profiles supports subscription refresh, rename and removal of inactive profiles.
+
+The real Mihomo acceptance on macOS 27.0.1 exercised HTTP subscription import,
+config validation and reload, control of the primary Wi-Fi service, and
+DIRECT/REJECT behavior from a client that reads OS proxy settings. HTTP, HTTPS,
+and SOCKS proxy values compared equal before and after the run. Other
+destinations remained DIRECT during the routing assertion. The installed
+application was also opened with a fresh temporary home and no core path
+argument. Both windows opened, the bundled core connected, and Gale closed its
+proxy port on exit.
+
+`scripts/package-macos.sh` currently generates an ad hoc signed DMG. A
+Developer ID identity, notarization and native testing on an Intel Mac are
+separate distribution acceptance steps.
