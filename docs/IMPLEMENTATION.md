@@ -185,9 +185,9 @@ Protocol decisions were checked against the [Mihomo API documentation](https://w
 - Complete the protocol mock's mutable lifecycle/provider/error/reconnect cases;
   the current protocol server is an acceptance fixture, while `--mock` uses the
   deterministic source directly. Run broader reconnect and crash-restart tests.
-- Subscription refresh/remove/rename and richer connection metadata, filters,
-  latency/error presentation and profile diagnostics. The Phase 0 tools/editor
-  placeholders remain for Phase 2. Theme/locale preferences are not persisted.
+- Richer connection metadata, filters, latency/error presentation and profile
+  diagnostics. The tools/editor placeholders remain for Phase 2. Theme and
+  locale preferences are not persisted.
 - Validate real subscription authentication/proxy protocols and WAN traffic on
   both platforms. Current forwarding receipt is controlled loopback HTTP.
 - Harden forced/native OS termination and crash recovery of proxy ownership.
@@ -225,7 +225,7 @@ the local proxy listener while the system proxy switch remained off.
 Developer ID identity, notarization and native testing on an Intel Mac are
 separate distribution acceptance steps.
 
-### macOS Dashboard update
+### macOS Dashboard and shortcuts
 
 The main window and Dashboard show upload and download on a shared scale.
 The Dashboard has a compact chart, a live request list with the same Inspector
@@ -237,9 +237,15 @@ floating-window kind. Position, size and pin state are saved to Gale's data
 directory on close or normal quit. If the saved position no longer exists on
 a connected display, the window opens in its default position.
 
+The main window's search button and Cmd/Ctrl+K open the built-in command
+palette. The hotkey also works from Dashboard. Search handles both interface
+languages and abbreviations. The palette can navigate, switch mode, profile
+or policy node, refresh subscriptions, and run the proxy and TUN controls.
+Cmd/Ctrl+1 through 7 switch the main window page.
+
 Remaining macOS work includes the profile editor and JS overrides, read-only
-Clash Verge Rev import, rule and DNS tools, public-IP and service availability
-checks, LAN sharing and QR, and the command palette. The privileged Service,
-TUN, Wi-Fi automation, system proxy guard, full tray and login startup are
-future milestones. So are sustained performance acceptance and signed
+Clash Verge Rev import, request and log filters, rule and DNS tools, public-IP
+and service availability checks, and LAN sharing and QR. The privileged
+Service, TUN, Wi-Fi automation, system proxy guard, full tray and login startup
+are future milestones, along with sustained performance testing and notarized
 distribution on Apple Silicon and Intel.

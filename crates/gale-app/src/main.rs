@@ -8,7 +8,9 @@ mod tray;
 use anyhow::{Context as _, Result};
 use clap::Parser;
 use gale_runtime::{RuntimeEngine, RuntimeOptions};
-use gale_ui::{MainWindow, i18n::Locale, open_dashboard, stores::AppStores, window_options};
+use gale_ui::{
+    MainWindow, i18n::Locale, install_shortcuts, open_dashboard, stores::AppStores, window_options,
+};
 use gpui_kit::*;
 use std::{
     sync::{
@@ -109,6 +111,7 @@ fn main() -> Result<()> {
         cx.spawn(async move |cx| {
             let main = match task.await {
                 Ok((handle, entity)) => {
+                    cx.update(|cx| install_shortcuts(handle, &entity, cx));
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
                     cx.update(|cx| tray::install(handle, cx));
                     entity

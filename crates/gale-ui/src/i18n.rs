@@ -126,6 +126,10 @@ labels! {
     Expires => ("Expiry (Unix time)", "到期时间（Unix）"),
     Quit => ("Quit Gale", "退出 Gale"),
     OpenMain => ("Open Gale", "打开 Gale"),
+    CommandPalette => ("Command palette", "命令面板"),
+    SearchCommands => ("Search pages, actions, and nodes", "搜索页面、操作和节点"),
+    NoMatchingCommands => ("No matching commands", "没有匹配的命令"),
+    OutboundMode => ("Outbound mode", "出站模式"),
 }
 
 #[cfg(test)]

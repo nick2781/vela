@@ -1,5 +1,7 @@
 mod dashboard;
+mod palette;
 pub use dashboard::{open_dashboard, save_dashboard_placement};
+pub use palette::install_shortcuts;
 
 use crate::{
     i18n::{Locale, Text, t},
@@ -362,6 +364,14 @@ impl Render for Header {
                             .font_family(cx.theme().mono_font_family.clone())
                             .tooltip(t(locale, Text::Dashboard))
                             .on_click(|_, _, cx| open_dashboard(cx)),
+                    )
+                    .child(
+                        Button::new("command-palette")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Search)
+                            .tooltip(t(locale, Text::CommandPalette))
+                            .on_click(|_, window, cx| palette::open(window, cx)),
                     )
                     .child(
                         Button::new("theme")
