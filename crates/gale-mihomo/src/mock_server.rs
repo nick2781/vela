@@ -278,7 +278,9 @@ mod tests {
                 serde_json::from_str(message.to_text().map_err(|_| GaleError::Response)?)
                     .map_err(|_| GaleError::Response)?;
             if matches!(kind, StreamKind::Connections) {
-                assert_eq!(decode_connections(&value)?[0].host, "example.com");
+                let connections = decode_connections(&value)?;
+                assert_eq!(connections[0].host, "example.com");
+                assert_eq!(connections[0].chains, ["Proxy", "HK-01"]);
             }
         }
         let unauthorized = MihomoClient::new(server.endpoint.clone(), Some("wrong"))?;

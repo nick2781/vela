@@ -438,12 +438,14 @@ pub fn decode_connections(value: &Value) -> Result<Vec<Connection>, GaleError> {
                 .as_array()
                 .map(|v| {
                     v.iter()
+                        .rev()
                         .filter_map(Value::as_str)
                         .map(String::from)
                         .collect()
                 })
                 .unwrap_or_default();
             let rule = entry["rule"].as_str().unwrap_or_default().to_owned();
+            let rule_payload = entry["rulePayload"].as_str().unwrap_or_default().to_owned();
             let port = m["destinationPort"]
                 .as_str()
                 .and_then(|s| s.parse::<u16>().ok())
@@ -453,13 +455,17 @@ pub fn decode_connections(value: &Value) -> Result<Vec<Connection>, GaleError> {
                         .and_then(|v| u16::try_from(v).ok())
                 })
                 .unwrap_or_default();
-            let search_index =
-                format!("{host} {process} {rule} {}", chains.join(" ")).to_lowercase();
+            let search_index = format!(
+                "{host} {process} {rule} {rule_payload} {}",
+                chains.join(" ")
+            )
+            .to_lowercase();
             Ok(Connection {
                 id,
                 host,
                 process,
                 rule,
+                rule_payload,
                 chains,
                 port,
                 search_index,

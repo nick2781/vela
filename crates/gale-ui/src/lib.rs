@@ -5,4 +5,4 @@ pub mod i18n;
 pub mod stores;
 mod windows;
 
-pub use windows::{MainWindow, open_dashboard, window_options};
+pub use windows::{MainWindow, open_dashboard, save_dashboard_placement, window_options};

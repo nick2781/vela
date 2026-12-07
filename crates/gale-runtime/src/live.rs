@@ -92,6 +92,12 @@ pub(super) async fn run(
             _ = stop.requested.changed() => break,
             command = commands.recv() => {
                 let Some(command) = command else { break };
+                if let AppCommand::RememberDashboard(placement) = command {
+                    if let Err(error) = live.remember_dashboard(placement).await {
+                        tracing::warn!(%error, "dashboard placement could not be saved");
+                    }
+                    continue;
+                }
                 live.settings.busy = true; live.publish_settings();
                 let result = live.execute(command).await;
                 live.settings.busy = false;
@@ -113,6 +119,17 @@ pub(super) async fn run(
                 live.publish_settings();
             }
         }
+    }
+    let mut pending_placement = None;
+    while let Ok(command) = commands.try_recv() {
+        if let AppCommand::RememberDashboard(placement) = command {
+            pending_placement = Some(placement);
+        }
+    }
+    if let Some(placement) = pending_placement
+        && let Err(error) = live.remember_dashboard(placement).await
+    {
+        tracing::warn!(%error, "dashboard placement could not be saved at shutdown");
     }
     for task in streams {
         task.abort();
@@ -138,7 +155,7 @@ async fn initialize(
     let root = options.data_home.map_or_else(data_directory, Ok)?;
     let repo = disk(move || ProfileRepository::open(root)).await?;
     let r = repo.clone();
-    let (snapshot, secret, data_lock) = disk(move || {
+    let (snapshot, secret, data_lock, dashboard) = disk(move || {
         let lock = r.acquire_lock()?;
         if r.snapshot()?.profiles.is_empty() {
             let id = r.import(
@@ -151,7 +168,12 @@ async fn initialize(
             )?;
             r.select(&id)?;
         }
-        Ok((r.snapshot()?, r.controller_secret()?, lock))
+        Ok((
+            r.snapshot()?,
+            r.controller_secret()?,
+            lock,
+            r.dashboard_placement(),
+        ))
     })
     .await?;
     tx.profiles.send_replace(Arc::new(snapshot));
@@ -241,9 +263,13 @@ async fn initialize(
         #[cfg(unix)]
         _socket_directory: socket_directory,
         proxy: Arc::new(PlatformSystemProxy::default()),
-        settings: SettingsSnapshot::default(),
+        settings: SettingsSnapshot {
+            dashboard,
+            ..Default::default()
+        },
         proxies: ProxySnapshot::default(),
     };
+    live.publish_settings();
     if auto_start {
         live.settings.busy = true;
         live.publish_settings();
@@ -258,6 +284,16 @@ async fn initialize(
 }
 
 impl Live {
+    async fn remember_dashboard(&mut self, placement: DashboardPlacement) -> Result<(), GaleError> {
+        if self.settings.dashboard == Some(placement) {
+            return Ok(());
+        }
+        let repo = self.repo.clone();
+        disk(move || repo.remember_dashboard(placement)).await?;
+        self.settings.dashboard = Some(placement);
+        self.publish_settings();
+        Ok(())
+    }
     fn publish_settings(&self) {
         self.tx.settings.send_if_modified(|value| {
             if **value == self.settings {
@@ -565,6 +601,7 @@ impl Live {
                 self.settings.connected = false;
             }
             AppCommand::Refresh => self.refresh().await?,
+            AppCommand::RememberDashboard(placement) => self.remember_dashboard(placement).await?,
         }
         Ok(())
     }
@@ -800,7 +837,17 @@ mod tests {
         .await??;
         assert_eq!(handle.profiles.borrow().selected, before);
         assert!(!root.join("runtime-config.yaml").exists());
+        let placement = DashboardPlacement {
+            origin: [98.0, 112.5],
+            size: [980.0, 720.0],
+            pinned: true,
+        };
+        handle.send(AppCommand::RememberDashboard(placement))?;
         tokio::time::timeout(Duration::from_secs(3), handle.shutdown()).await?;
+        assert_eq!(
+            ProfileRepository::open(root)?.dashboard_placement(),
+            Some(placement)
+        );
         Ok(())
     }
 }

@@ -77,6 +77,8 @@ pub struct Connection {
     pub network: String,
     pub process: String,
     pub rule: String,
+    pub rule_payload: String,
+    /// Policy group first, final outbound last.
     pub chains: Vec<String>,
     pub upload: u64,
     pub download: u64,
@@ -89,7 +91,23 @@ pub struct ConnectionSnapshot {
     pub revision: u64,
     pub active: Vec<Connection>,
     pub history: Vec<Connection>,
-    pub by_domain: Vec<(String, u64)>,
+    pub by_process: Vec<TrafficRank>,
+    pub by_domain: Vec<TrafficRank>,
+    pub by_policy: Vec<TrafficRank>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrafficRank {
+    pub name: String,
+    pub connections: usize,
+    pub upload: u64,
+    pub download: u64,
+}
+
+impl TrafficRank {
+    pub fn total(&self) -> u64 {
+        self.upload.saturating_add(self.download)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -149,6 +167,7 @@ pub struct SettingsSnapshot {
     pub core_version: String,
     pub mixed_port: u16,
     pub busy: bool,
+    pub dashboard: Option<DashboardPlacement>,
     /// An error code or diagnostic; presentation is localized by the UI.
     pub error: Option<String>,
 }
@@ -164,8 +183,26 @@ impl Default for SettingsSnapshot {
             core_version: String::new(),
             mixed_port: 7890,
             busy: false,
+            dashboard: None,
             error: None,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DashboardPlacement {
+    pub origin: [f32; 2],
+    pub size: [f32; 2],
+    pub pinned: bool,
+}
+
+impl DashboardPlacement {
+    pub fn valid(self) -> bool {
+        self.origin
+            .iter()
+            .all(|value| value.is_finite() && value.abs() <= 32_768.0)
+            && (760.0..=8192.0).contains(&self.size[0])
+            && (620.0..=8192.0).contains(&self.size[1])
     }
 }
 
@@ -188,5 +225,6 @@ pub enum AppCommand {
     DisconnectAll,
     ClearHistory,
     ClearLogs,
+    RememberDashboard(DashboardPlacement),
     Refresh,
 }

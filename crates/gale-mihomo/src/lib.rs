@@ -17,21 +17,35 @@ impl MockSource {
             upload: 40_000 + (wave.sin().abs() * 180_000.0) as u64,
             download: 400_000 + (wave.cos().abs() * 2_000_000.0) as u64,
         };
-        let hosts = ["github.com", "docs.rs", "crates.io", "www.rust-lang.org"];
-        let connections = hosts
+        let activity = [
+            ("github.com", "Safari", "Development", "HK-01"),
+            ("docs.rs", "Safari", "Development", "HK-01"),
+            ("crates.io", "cargo", "Development", "HK-01"),
+            ("www.rust-lang.org", "Safari", "DIRECT", ""),
+        ];
+        let connections = activity
             .iter()
             .enumerate()
-            .map(|(i, host)| Connection {
-                id: format!("mock-{i}"),
-                host: (*host).into(),
-                port: 443,
-                network: "TCP".into(),
-                process: "Gale Demo".into(),
-                rule: "DomainSuffix".into(),
-                chains: vec!["Proxy".into(), "HK-01".into()],
-                upload: self.tick * 1024 * (i as u64 + 1),
-                download: self.tick * 16_384 * (i as u64 + 1),
-                search_index: format!("{host} gale demo domainsuffix proxy hk-01"),
+            .map(|(i, &(host, process, policy, outbound))| {
+                let chains = [policy, outbound]
+                    .into_iter()
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                Connection {
+                    id: format!("mock-{i}"),
+                    host: host.into(),
+                    port: 443,
+                    network: "TCP".into(),
+                    process: process.into(),
+                    rule: "DomainSuffix".into(),
+                    rule_payload: host.into(),
+                    chains,
+                    upload: self.tick * 1024 * (i as u64 + 1),
+                    download: self.tick * 16_384 * (i as u64 + 1),
+                    search_index: format!("{host} {process} domainsuffix {policy} {outbound}")
+                        .to_lowercase(),
+                }
             })
             .collect();
         (traffic, connections)

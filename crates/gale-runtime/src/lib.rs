@@ -159,33 +159,50 @@ impl Aggregator {
         self.telemetry.upload_total += traffic.upload;
         self.telemetry.download_total += traffic.download;
         self.telemetry.traffic = traffic.clone();
-        self.telemetry.active_connections = active.len();
         self.samples.push_back(traffic);
         while self.samples.len() > TELEMETRY_CAPACITY {
             self.samples.pop_front();
         }
         self.telemetry.history = self.samples.iter().cloned().collect();
-        if self.connections.active != active {
-            let ids: std::collections::HashSet<_> = active.iter().map(|c| c.id.as_str()).collect();
-            for old in &self.connections.active {
-                if !ids.contains(old.id.as_str()) {
-                    self.connections.history.push(old.clone());
-                }
-            }
-            if self.connections.history.len() > CONNECTION_CAPACITY {
-                let excess = self.connections.history.len() - CONNECTION_CAPACITY;
-                self.connections.history.drain(..excess);
-            }
-            let mut domains = BTreeMap::<String, u64>::new();
-            for c in &active {
-                *domains.entry(c.host.clone()).or_default() += c.download + c.upload;
-            }
-            let mut ranked: Vec<_> = domains.into_iter().collect();
-            ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
-            self.connections.by_domain = ranked;
-            self.connections.active = active;
-            self.connections.revision += 1;
+        self.set_connections(active);
+    }
+
+    fn set_connections(&mut self, active: Vec<Connection>) {
+        self.telemetry.active_connections = active.len();
+        if self.connections.active == active {
+            return;
         }
+        let ids: std::collections::HashSet<_> = active.iter().map(|c| c.id.as_str()).collect();
+        self.connections.history.extend(
+            self.connections
+                .active
+                .iter()
+                .filter(|old| !ids.contains(old.id.as_str()))
+                .cloned(),
+        );
+        let excess = self
+            .connections
+            .history
+            .len()
+            .saturating_sub(CONNECTION_CAPACITY);
+        self.connections.history.drain(..excess);
+        let [by_process, by_domain, by_policy] = rank_connections(&active);
+        self.connections.by_process = by_process;
+        self.connections.by_domain = by_domain;
+        self.connections.by_policy = by_policy;
+        self.connections.active = active;
+        self.connections.revision += 1;
+    }
+
+    fn disconnect(&mut self, id: Option<&str>) {
+        let active = self
+            .connections
+            .active
+            .iter()
+            .filter(|c| id.is_some_and(|id| c.id != id))
+            .cloned()
+            .collect();
+        self.set_connections(active);
     }
 
     fn log(&mut self, message: String) {
@@ -199,6 +216,31 @@ impl Aggregator {
             self.logs.pop_front();
         }
     }
+}
+
+fn rank_connections(active: &[Connection]) -> [Vec<TrafficRank>; 3] {
+    let mut groups: [BTreeMap<&str, TrafficRank>; 3] = Default::default();
+    for connection in active {
+        let policy = connection.chains.first().map_or("", String::as_str);
+        let categories = [&*connection.process, &*connection.host, policy];
+        for (ranking, key) in groups.iter_mut().zip(categories) {
+            let item = ranking.entry(key).or_default();
+            item.connections += 1;
+            item.upload = item.upload.saturating_add(connection.upload);
+            item.download = item.download.saturating_add(connection.download);
+        }
+    }
+    groups.map(|group| {
+        let mut entries: Vec<_> = group
+            .into_iter()
+            .map(|(name, mut entry)| {
+                entry.name = name.to_owned();
+                entry
+            })
+            .collect();
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.total()));
+        entries
+    })
 }
 
 async fn run_mock(
@@ -318,16 +360,15 @@ async fn run_mock(
                         tx.connections.send_replace(Arc::new(state.connections.clone()));
                     }
                     AppCommand::Disconnect { id } => {
-                        state.connections.active.retain(|c| c.id != id);
-                        state.connections.revision += 1;
+                        state.disconnect(Some(&id));
                         tx.connections.send_replace(Arc::new(state.connections.clone()));
                     }
                     AppCommand::DisconnectAll => {
-                        state.connections.active.clear();
-                        state.connections.revision += 1;
+                        state.disconnect(None);
                         tx.connections.send_replace(Arc::new(state.connections.clone()));
                     }
                     AppCommand::Refresh => {}
+                    AppCommand::RememberDashboard(_) => {}
                 }
                 settings.error = None;
                 tx.settings.send_if_modified(|value| {
@@ -354,7 +395,8 @@ mod tests {
         state.ingest(TrafficSample::default(), vec![c.clone()]);
         state.ingest(TrafficSample::default(), vec![c]);
         assert_eq!(state.connections.revision, 1);
-        assert_eq!(state.connections.by_domain, [("example.com".into(), 12)]);
+        assert_eq!(state.connections.by_domain[0].name, "example.com");
+        assert_eq!(state.connections.by_domain[0].total(), 12);
         for _ in 0..350 {
             state.ingest(TrafficSample::default(), vec![]);
         }

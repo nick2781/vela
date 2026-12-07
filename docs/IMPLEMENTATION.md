@@ -224,3 +224,22 @@ the local proxy listener while the system proxy switch remained off.
 `scripts/package-macos.sh` currently generates an ad hoc signed DMG. A
 Developer ID identity, notarization and native testing on an Intel Mac are
 separate distribution acceptance steps.
+
+### macOS Dashboard update
+
+The main window and Dashboard show upload and download on a shared scale.
+The Dashboard has a compact chart, a live request list with the same Inspector
+as the Requests page, and rankings by process, domain and policy. The rankings
+count active requests and sum their bytes on Tokio. Both windows still use
+the existing controller streams. The Inspector shows the matched rule payload
+and offers address copying. Pinning replaces the window using GPUI's native
+floating-window kind. Position, size and pin state are saved to Gale's data
+directory on close or normal quit. If the saved position no longer exists on
+a connected display, the window opens in its default position.
+
+Remaining macOS work includes the profile editor and JS overrides, read-only
+Clash Verge Rev import, rule and DNS tools, public-IP and service availability
+checks, LAN sharing and QR, and the command palette. The privileged Service,
+TUN, Wi-Fi automation, system proxy guard, full tray and login startup are
+future milestones. So are sustained performance acceptance and signed
+distribution on Apple Silicon and Intel.

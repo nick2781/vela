@@ -1,4 +1,4 @@
-use gale_domain::{GaleError, Profile, ProfileSnapshot, SubscriptionUsage};
+use gale_domain::{DashboardPlacement, GaleError, Profile, ProfileSnapshot, SubscriptionUsage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -257,6 +257,21 @@ impl ProfileRepository {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+    pub fn dashboard_placement(&self) -> Option<DashboardPlacement> {
+        let bytes = fs::read(self.root.join("dashboard.json")).ok()?;
+        serde_json::from_slice::<DashboardPlacement>(&bytes)
+            .ok()
+            .filter(|placement| placement.valid())
+    }
+
+    pub fn remember_dashboard(&self, placement: DashboardPlacement) -> Result<(), GaleError> {
+        if !placement.valid() {
+            return Err(invalid("invalid dashboard placement"));
+        }
+        let data = serde_json::to_vec(&placement)
+            .map_err(|_| invalid("cannot save dashboard placement"))?;
+        write_atomic(&self.root.join("dashboard.json"), &data)
     }
     pub fn acquire_lock(&self) -> Result<fs::File, GaleError> {
         let path = self.root.join("instance.lock");

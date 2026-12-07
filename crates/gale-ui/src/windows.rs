@@ -1,3 +1,6 @@
+mod dashboard;
+pub use dashboard::{open_dashboard, save_dashboard_placement};
+
 use crate::{
     i18n::{Locale, Text, t},
     stores::AppStores,
@@ -110,6 +113,32 @@ fn bytes(value: u64) -> String {
     } else {
         format!("{:.1} KiB", value as f64 / 1024.)
     }
+}
+fn connection_address(connection: &Connection) -> String {
+    let host = &connection.host;
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{}", connection.port)
+    } else {
+        format!("{host}:{}", connection.port)
+    }
+}
+
+fn inspector_field(label: Text, value: String, locale: Locale, cx: &App) -> Div {
+    row()
+        .flex_shrink_0()
+        .text_sm()
+        .child(muted(t(locale, label), cx).w(px(58.)).truncate())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(if value.is_empty() {
+                    "—".into()
+                } else {
+                    value
+                }),
+        )
 }
 fn theme_toggle(window: &mut Window, cx: &mut App) {
     let mode = if cx.theme().mode.is_dark() {
@@ -356,16 +385,18 @@ impl Render for Header {
 
 struct TelemetryPanel {
     stores: AppStores,
+    compact: bool,
     _subscriptions: Vec<Subscription>,
 }
 impl TelemetryPanel {
-    fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
+    fn new(stores: AppStores, compact: bool, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe(&stores.telemetry, |_, _, cx| cx.notify()),
             cx.observe(&stores.settings, |_, _, cx| cx.notify()),
         ];
         Self {
             stores,
+            compact,
             _subscriptions: subscriptions,
         }
     }
@@ -374,6 +405,8 @@ impl Render for TelemetryPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.stores.locale(cx);
         let data = &self.stores.telemetry.read(cx).0;
+        let download_color = cx.theme().info;
+        let upload_color = cx.theme().success;
         let mut metrics = row().w_full().gap_3();
         for (label, value, icon) in [
             (
@@ -395,6 +428,7 @@ impl Render for TelemetryPanel {
         ] {
             metrics = metrics.child(
                 card(cx)
+                    .p(if self.compact { px(10.) } else { px(16.) })
                     .flex_1()
                     .gap_2()
                     .child(
@@ -417,6 +451,33 @@ impl Render for TelemetryPanel {
                 )
             })
             .collect();
+        let maximum = points
+            .iter()
+            .map(|(_, up, down)| up.max(*down))
+            .fold(1.0, f64::max);
+        let download = LineChart::new(points.clone())
+            .id("download-chart")
+            .x(|p| p.0.clone())
+            .y(|p| p.2)
+            .stroke(download_color)
+            .x_axis(false)
+            .y_axis(false)
+            .y_domain(0.0, maximum)
+            .interactive(false)
+            .appear(false)
+            .accessibility_label(t(locale, Text::Download));
+        let upload = LineChart::new(points)
+            .id("upload-chart")
+            .x(|p| p.0.clone())
+            .y(|p| p.1)
+            .stroke(upload_color)
+            .x_axis(false)
+            .y_axis(false)
+            .y_domain(0.0, maximum)
+            .grid(false)
+            .interactive(false)
+            .appear(false)
+            .accessibility_label(t(locale, Text::Upload));
         column().w_full().child(metrics).child(
             card(cx)
                 .child(
@@ -424,40 +485,27 @@ impl Render for TelemetryPanel {
                         .justify_between()
                         .child(t(locale, Text::Throughput))
                         .child(
-                            mono(
-                                format!(
-                                    "↑ {}  ↓ {}",
-                                    bytes(data.upload_total),
-                                    bytes(data.download_total)
+                            row()
+                                .gap_3()
+                                .child(
+                                    mono(format!("↑ {}", bytes(data.upload_total)), cx)
+                                        .text_color(upload_color)
+                                        .text_sm(),
+                                )
+                                .child(
+                                    mono(format!("↓ {}", bytes(data.download_total)), cx)
+                                        .text_color(download_color)
+                                        .text_sm(),
                                 ),
-                                cx,
-                            )
-                            .text_sm(),
                         ),
                 )
                 .child(
-                    div().h(px(170.)).w_full().child(
-                        LineChart::new(points.clone())
-                            .id("download-chart")
-                            .x(|p| p.0.clone())
-                            .y(|p| p.2)
-                            .stroke(cx.theme().primary)
-                            .x_axis(false)
-                            .appear(false)
-                            .accessibility_label(t(locale, Text::Download)),
-                    ),
-                )
-                .child(
-                    div().h(px(75.)).w_full().child(
-                        LineChart::new(points)
-                            .id("upload-chart")
-                            .x(|p| p.0.clone())
-                            .y(|p| p.1)
-                            .stroke(cx.theme().success)
-                            .x_axis(false)
-                            .appear(false)
-                            .accessibility_label(t(locale, Text::Upload)),
-                    ),
+                    div()
+                        .relative()
+                        .h(px(if self.compact { 124. } else { 218. }))
+                        .w_full()
+                        .child(div().absolute().inset_0().child(download))
+                        .child(div().absolute().inset_0().child(upload)),
                 ),
         )
     }
@@ -471,6 +519,7 @@ struct PageView {
     show_history: bool,
     profile_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
     profile_rename: Option<(String, Entity<InputState>)>,
+    dashboard_requests: bool,
     _subscriptions: Vec<Subscription>,
 }
 impl PageView {
@@ -491,12 +540,13 @@ impl PageView {
         Self {
             page,
             telemetry: (page == Page::Overview)
-                .then(|| cx.new(|cx| TelemetryPanel::new(stores.clone(), cx))),
+                .then(|| cx.new(|cx| TelemetryPanel::new(stores.clone(), false, cx))),
             stores,
             selected_request: None,
             show_history: false,
             profile_inputs: None,
             profile_rename: None,
+            dashboard_requests: false,
             _subscriptions: subscriptions,
         }
     }
@@ -518,29 +568,73 @@ impl PageView {
             .cloned();
         let stores = self.stores.clone();
         let mut inspector = card(cx)
+            .id("request-inspector")
             .w(px(240.))
             .h_full()
-            .child(t(locale, Text::Inspector));
+            .flex_shrink_0()
+            .overflow_y_scroll()
+            .p_3()
+            .gap_2()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t(locale, Text::Inspector)),
+            );
         if let Some(c) = selected {
+            let address = connection_address(&c);
+            let rule = if c.rule_payload.is_empty() {
+                c.rule
+            } else {
+                format!("{} · {}", c.rule, c.rule_payload)
+            };
             inspector = inspector
-                .child(mono(format!("{}:{}", c.host, c.port), cx).text_sm())
-                .child(muted(t(locale, Text::Process), cx))
-                .child(c.process)
-                .child(muted(t(locale, Text::Rules), cx))
-                .child(c.rule)
-                .child(muted(t(locale, Text::Chain), cx))
-                .child(c.chains.join(" → "))
-                .child(mono(
-                    format!("↑ {}  ↓ {}", bytes(c.upload), bytes(c.download)),
+                .child(
+                    mono(address.clone(), cx)
+                        .text_sm()
+                        .truncate()
+                        .flex_shrink_0(),
+                )
+                .child(inspector_field(Text::Process, c.process, locale, cx))
+                .child(inspector_field(Text::Rules, rule, locale, cx))
+                .child(inspector_field(
+                    Text::Chain,
+                    c.chains.join(" → "),
+                    locale,
                     cx,
                 ))
                 .child(
-                    Button::new("disconnect")
-                        .small()
-                        .label(t(locale, Text::Disconnect))
-                        .on_click(move |_, _, cx| {
-                            stores.send(AppCommand::Disconnect { id: c.id.clone() }, cx)
-                        }),
+                    mono(
+                        format!("↑ {}  ↓ {}", bytes(c.upload), bytes(c.download)),
+                        cx,
+                    )
+                    .text_sm()
+                    .flex_shrink_0(),
+                )
+                .child(
+                    row()
+                        .flex_shrink_0()
+                        .child(
+                            Button::new("copy-address")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Copy)
+                                .tooltip(t(locale, Text::CopyAddress))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        address.clone(),
+                                    ))
+                                }),
+                        )
+                        .child(
+                            Button::new("disconnect")
+                                .small()
+                                .disabled(history)
+                                .label(t(locale, Text::Disconnect))
+                                .on_click(move |_, _, cx| {
+                                    stores.send(AppCommand::Disconnect { id: c.id.clone() }, cx)
+                                }),
+                        ),
                 );
         } else {
             inspector = inspector.child(muted(t(locale, Text::SelectRequest), cx));
@@ -596,10 +690,15 @@ impl PageView {
                             .child(
                                 row()
                                     .text_sm()
-                                    .child(t(locale, Text::Host))
-                                    .child(div().flex_1())
-                                    .child(t(locale, Text::Process))
-                                    .child(t(locale, Text::Download)),
+                                    .px_2()
+                                    .child(div().flex_1().min_w_0().child(t(locale, Text::Host)))
+                                    .child(div().w(px(100.)).child(t(locale, Text::Process)))
+                                    .child(
+                                        div()
+                                            .w(px(90.))
+                                            .text_right()
+                                            .child(t(locale, Text::Download)),
+                                    ),
                             )
                             .child(
                                 uniform_list("requests", count, move |range, _, cx| {
@@ -616,6 +715,7 @@ impl PageView {
                                             row()
                                                 .id(SharedString::from(c.id.clone()))
                                                 .h(px(38.))
+                                                .w_full()
                                                 .px_2()
                                                 .text_sm()
                                                 .bg(if selection.as_ref() == Some(&c.id) {
@@ -627,10 +727,16 @@ impl PageView {
                                                 .border_color(cx.theme().border)
                                                 .cursor_pointer()
                                                 .child(
-                                                    mono(format!("{}:{}", c.host, c.port), cx)
-                                                        .flex_1(),
+                                                    mono(connection_address(c), cx)
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate(),
                                                 )
-                                                .child(muted(c.process.clone(), cx))
+                                                .child(
+                                                    muted(c.process.clone(), cx)
+                                                        .w(px(100.))
+                                                        .truncate(),
+                                                )
                                                 .child(
                                                     mono(bytes(c.download), cx)
                                                         .w(px(90.))
@@ -642,10 +748,12 @@ impl PageView {
                                                         cx.notify();
                                                     });
                                                 })
+                                                .test_support()
                                         })
                                         .collect::<Vec<_>>()
                                 })
-                                .h_full()
+                                .flex_1()
+                                .min_h_0()
                                 .w_full(),
                             ),
                     )
@@ -657,6 +765,9 @@ impl PageView {
 impl Render for PageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.stores.locale(cx);
+        if self.dashboard_requests {
+            return self.requests(locale, cx);
+        }
         let state = self.stores.settings.read(cx).snapshot.clone();
         let mut content = column()
             .id("page-content")
@@ -1104,92 +1215,6 @@ impl Render for PageView {
                     );
             }
         }
-        content
-    }
-}
-
-#[derive(Default)]
-struct DashboardState {
-    handle: Option<AnyWindowHandle>,
-    opening: bool,
-}
-impl Global for DashboardState {}
-
-pub fn open_dashboard(cx: &mut App) {
-    if !cx.has_global::<DashboardState>() {
-        cx.set_global(DashboardState::default());
-    }
-    let state = cx.global::<DashboardState>();
-    if state.opening {
-        return;
-    }
-    if let Some(handle) = state.handle
-        && handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    {
-        return;
-    }
-    cx.global_mut::<DashboardState>().opening = true;
-    let stores = cx.global::<AppStores>().clone();
-    let task = gpui_kit::open_window(window_options(true, cx), cx, move |window, cx| {
-        window.set_window_title("Gale Dashboard");
-        crate::stores::track_window_visibility(window, cx);
-        cx.new(|cx| DashboardWindow::new(stores, cx))
-    });
-    cx.spawn(async move |cx| {
-        let result = task.await;
-        cx.update(|cx| {
-            let state = cx.global_mut::<DashboardState>();
-            state.opening = false;
-            match result {
-                Ok((handle, _)) => state.handle = Some(handle),
-                Err(error) => {
-                    let stores = cx.global::<AppStores>().clone();
-                    stores.settings.update(cx, |store, cx| {
-                        std::sync::Arc::make_mut(&mut store.snapshot).error =
-                            Some(error.to_string());
-                        cx.notify();
-                    });
-                }
-            }
-        });
-    })
-    .detach();
-}
-
-struct DashboardWindow {
-    stores: AppStores,
-    telemetry: Entity<TelemetryPanel>,
-    requests: Entity<PageView>,
-    _subscription: Subscription,
-}
-impl DashboardWindow {
-    fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
-        Self {
-            telemetry: cx.new(|cx| TelemetryPanel::new(stores.clone(), cx)),
-            requests: cx.new(|cx| PageView::new(Page::Requests, stores.clone(), cx)),
-            _subscription: cx.observe(&stores.settings, |_, _, cx| cx.notify()),
-            stores,
-        }
-    }
-}
-impl Render for DashboardWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let locale = self.stores.locale(cx);
-        column()
-            .size_full()
-            .gap_0()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(
-                TitleBar::new().h(px(40.)).child(
-                    row()
-                        .child(t(locale, Text::Dashboard))
-                        .child(muted(t(locale, Text::LiveHint), cx)),
-                ),
-            )
-            .child(div().p_4().child(self.telemetry.clone()))
-            .child(div().flex_1().min_h_0().child(self.requests.clone()))
+        content.into_any_element()
     }
 }

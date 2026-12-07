@@ -54,6 +54,7 @@ fn request_quit(cx: &mut App) {
         return;
     }
     cx.global_mut::<QuitState>().0 = true;
+    gale_ui::save_dashboard_placement(cx);
     let runtime = cx.global::<AppStores>().runtime.clone();
     cx.spawn(async move |cx| {
         runtime.shutdown().await;
@@ -88,7 +89,11 @@ fn main() -> Result<()> {
         let stores = AppStores::install(engine.handle.clone(), locale, cx);
         let emergency_shutdown = engine.handle.clone();
         cx.set_global(RuntimeOwner { _engine: engine });
-        cx.on_app_quit(move |_| { let runtime = emergency_shutdown.clone(); async move { runtime.shutdown().await; } }).detach();
+        cx.on_app_quit(move |cx| {
+            if !cx.global::<QuitState>().0 { gale_ui::save_dashboard_placement(cx); }
+            let runtime = emergency_shutdown.clone();
+            async move { runtime.shutdown().await; }
+        }).detach();
         cx.on_action(|_: &Quit, cx| request_quit(cx));
         cx.on_action(|_: &Dashboard, cx| open_dashboard(cx));
         cx.bind_keys([
