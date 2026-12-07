@@ -1,6 +1,8 @@
 //! Owns Tokio, bounded commands, coalesced snapshots and all background work.
+mod live;
 use gale_domain::*;
 use gale_mihomo::MockSource;
+pub use live::RuntimeOptions;
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
@@ -18,6 +20,8 @@ pub struct RuntimeHandle {
     pub profiles: watch::Receiver<Arc<ProfileSnapshot>>,
     pub logs: watch::Receiver<Arc<LogSnapshot>>,
     pub settings: watch::Receiver<Arc<SettingsSnapshot>>,
+    stop: watch::Sender<bool>,
+    stopped: watch::Receiver<bool>,
 }
 
 impl RuntimeHandle {
@@ -26,6 +30,15 @@ impl RuntimeHandle {
         self.commands
             .try_send(command)
             .map_err(|_| GaleError::CommandUnavailable)
+    }
+    pub async fn shutdown(&self) {
+        let _ = self.stop.send(true);
+        let mut stopped = self.stopped.clone();
+        while !*stopped.borrow_and_update() {
+            if stopped.changed().await.is_err() {
+                break;
+            }
+        }
     }
 }
 
@@ -36,13 +49,24 @@ pub struct RuntimeEngine {
 
 impl RuntimeEngine {
     pub fn start(mock: bool) -> Result<Self, GaleError> {
+        Self::start_options(RuntimeOptions {
+            mock,
+            ..Default::default()
+        })
+    }
+
+    pub fn start_options(options: RuntimeOptions) -> Result<Self, GaleError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .thread_name("gale-worker")
             .build()
             .map_err(|e| GaleError::Io(e.to_string()))?;
-        let (senders, handle, commands) = channels();
-        runtime.spawn(run_mock(mock, senders, commands));
+        let (senders, handle, commands, stop) = channels();
+        if options.mock {
+            runtime.spawn(run_mock(true, senders, commands, stop));
+        } else {
+            runtime.spawn(live::run(options, senders, commands, stop));
+        }
         Ok(Self {
             runtime: Some(runtime),
             handle,
@@ -59,6 +83,7 @@ impl Drop for RuntimeEngine {
     }
 }
 
+#[derive(Clone)]
 struct Publishers {
     telemetry: watch::Sender<Arc<TelemetrySnapshot>>,
     proxies: watch::Sender<Arc<ProxySnapshot>>,
@@ -69,7 +94,17 @@ struct Publishers {
     settings: watch::Sender<Arc<SettingsSnapshot>>,
 }
 
-fn channels() -> (Publishers, RuntimeHandle, mpsc::Receiver<AppCommand>) {
+struct StopSignal {
+    requested: watch::Receiver<bool>,
+    complete: watch::Sender<bool>,
+}
+
+fn channels() -> (
+    Publishers,
+    RuntimeHandle,
+    mpsc::Receiver<AppCommand>,
+    StopSignal,
+) {
     let (commands, receiver) = mpsc::channel(64);
     let (telemetry_tx, telemetry) = watch::channel(Arc::default());
     let (proxies_tx, proxies) = watch::channel(Arc::default());
@@ -78,6 +113,8 @@ fn channels() -> (Publishers, RuntimeHandle, mpsc::Receiver<AppCommand>) {
     let (profiles_tx, profiles) = watch::channel(Arc::default());
     let (logs_tx, logs) = watch::channel(Arc::default());
     let (settings_tx, settings) = watch::channel(Arc::default());
+    let (stop, requested) = watch::channel(false);
+    let (complete, stopped) = watch::channel(false);
     (
         Publishers {
             telemetry: telemetry_tx,
@@ -97,8 +134,14 @@ fn channels() -> (Publishers, RuntimeHandle, mpsc::Receiver<AppCommand>) {
             profiles,
             logs,
             settings,
+            stop,
+            stopped,
         },
         receiver,
+        StopSignal {
+            requested,
+            complete,
+        },
     )
 }
 
@@ -158,7 +201,12 @@ impl Aggregator {
     }
 }
 
-async fn run_mock(mock: bool, tx: Publishers, mut commands: mpsc::Receiver<AppCommand>) {
+async fn run_mock(
+    mock: bool,
+    tx: Publishers,
+    mut commands: mpsc::Receiver<AppCommand>,
+    mut stop: StopSignal,
+) {
     let mut settings = SettingsSnapshot {
         mock,
         connected: mock,
@@ -182,6 +230,7 @@ async fn run_mock(mock: bool, tx: Publishers, mut commands: mpsc::Receiver<AppCo
                 id: "demo".into(),
                 name: "Gale Demo".into(),
                 source: "mock".into(),
+                subscription: None,
             }],
             selected: Some("demo".into()),
         }));
@@ -209,6 +258,7 @@ async fn run_mock(mock: bool, tx: Publishers, mut commands: mpsc::Receiver<AppCo
     let mut logs_dirty = false;
     loop {
         tokio::select! {
+            _ = stop.requested.changed() => { let _ = stop.complete.send(true); break; }
             _ = telemetry_tick.tick(), if mock => {
                 let (traffic, connections) = source.sample();
                 let previous_revision = state.connections.revision;
@@ -248,6 +298,15 @@ async fn run_mock(mock: bool, tx: Publishers, mut commands: mpsc::Receiver<AppCo
                             }
                         }
                         tx.proxies.send_replace(Arc::new(proxies.clone()));
+                    }
+                    AppCommand::TestAllDelays => {
+                        tx.proxies.send_replace(Arc::new(proxies.clone()));
+                    }
+                    AppCommand::ImportProfile { .. } | AppCommand::ActivateProfile { .. }
+                        | AppCommand::StartCore | AppCommand::StopCore => {
+                        settings.error = Some("unavailable_in_mock".into());
+                        tx.settings.send_replace(Arc::new(settings.clone()));
+                        continue;
                     }
                     AppCommand::ClearLogs => { state.logs.clear(); logs_dirty = true; }
                     AppCommand::ClearHistory => {

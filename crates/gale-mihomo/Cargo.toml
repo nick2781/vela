@@ -11,3 +11,18 @@ workspace = true
 
 [dependencies]
 gale-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+url.workspace = true
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
+axum.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

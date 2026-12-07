@@ -11,3 +11,10 @@ workspace = true
 
 [dependencies]
 gale-domain.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinInet"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tray-icon = "0.21"
+muda = "0.17"

@@ -1,0 +1,226 @@
+//! Opt-in acceptance against an official, separately supplied Mihomo binary.
+//! Uses temporary Gale data, loopback ports and explicit per-request proxies.
+use gale_config::{DIRECT_PROFILE, DownloadedProfile, ProfileRepository};
+use gale_domain::{AppCommand, OutboundMode};
+use gale_runtime::{RuntimeEngine, RuntimeHandle, RuntimeOptions};
+use std::{path::PathBuf, time::Duration};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+async fn ready(
+    handle: &RuntimeHandle,
+    condition: impl Fn(&gale_domain::SettingsSnapshot) -> bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut settings = handle.settings.clone();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !condition(&settings.borrow_and_update()) {
+            settings.changed().await?;
+        }
+        Ok::<_, tokio::sync::watch::error::RecvError>(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires GALE_TEST_MIHOMO pointing to a real Mihomo executable"]
+async fn sidecar_import_validate_reload_switch_and_forward()
+-> Result<(), Box<dyn std::error::Error>> {
+    let executable =
+        PathBuf::from(std::env::var_os("GALE_TEST_MIHOMO").ok_or("set GALE_TEST_MIHOMO")?);
+    let dir = tempfile::Builder::new()
+        .prefix("gale-e2e-")
+        .tempdir_in(std::env::temp_dir())?;
+    let root = dir.path().join("gale");
+    let port_reservation = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = port_reservation.local_addr()?.port();
+    let repository = ProfileRepository::open(root.clone())?;
+    let id = repository.import(
+        "Direct fixture".into(),
+        "builtin".into(),
+        DownloadedProfile {
+            yaml: DIRECT_PROFILE.replace("7890", &port.to_string()),
+            subscription: None,
+        },
+    )?;
+    repository.select(&id)?;
+    drop(port_reservation);
+    let engine = RuntimeEngine::start_options(RuntimeOptions {
+        core_path: Some(executable),
+        data_home: Some(root.clone()),
+        ..Default::default()
+    })?;
+    let handle = engine.handle.clone();
+    ready(&handle, |s| s.connected).await?;
+    assert_eq!(handle.settings.borrow().mixed_port, port);
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = origin.local_addr()?;
+    let subscription = DIRECT_PROFILE.replace("7890", &port.to_string());
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = origin.accept().await {
+            let subscription = subscription.clone();
+            tokio::spawn(async move {
+                let mut bytes = [0_u8; 4096];
+                let count = stream.read(&mut bytes).await.unwrap_or_default();
+                let (body, extra) = if bytes[..count].starts_with(b"GET /subscription") {
+                    (
+                        subscription.as_str(),
+                        "subscription-userinfo: upload=123; download=456; total=10000; expire=2000000000\r\n",
+                    )
+                } else {
+                    ("gale-proxy-ok", "")
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .proxy(reqwest::Proxy::http(format!("http://127.0.0.1:{port}"))?)
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let url = format!("http://{address}/through-mihomo");
+    assert_eq!(
+        client.get(&url).send().await?.text().await?,
+        "gale-proxy-ok"
+    );
+
+    handle.send(AppCommand::SelectProxy {
+        group: "Proxy".into(),
+        node: "REJECT".into(),
+    })?;
+    let mut proxies = handle.proxies.clone();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while proxies
+            .borrow_and_update()
+            .groups
+            .iter()
+            .find(|g| g.name == "Proxy")
+            .is_none_or(|g| g.selected != "REJECT")
+        {
+            proxies.changed().await?;
+        }
+        Ok::<_, tokio::sync::watch::error::RecvError>(())
+    })
+    .await??;
+    assert!(match client.get(&url).send().await {
+        Ok(response) => !response.status().is_success(),
+        Err(_) => true,
+    });
+    handle.send(AppCommand::SelectProxy {
+        group: "Proxy".into(),
+        node: "DIRECT".into(),
+    })?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while proxies
+            .borrow_and_update()
+            .groups
+            .iter()
+            .find(|g| g.name == "Proxy")
+            .is_none_or(|g| g.selected != "DIRECT")
+        {
+            proxies.changed().await?;
+        }
+        Ok::<_, tokio::sync::watch::error::RecvError>(())
+    })
+    .await??;
+    assert_eq!(
+        client.get(&url).send().await?.text().await?,
+        "gale-proxy-ok"
+    );
+    handle.send(AppCommand::SetMode(OutboundMode::Direct))?;
+    ready(&handle, |s| s.mode == OutboundMode::Direct && !s.busy).await?;
+
+    // Import through the same command path used by the Profiles UI.
+    let invalid = dir.path().join("invalid-rule.yaml");
+    tokio::fs::write(
+        &invalid,
+        format!("mixed-port: {port}\nrules: [MATCH,DOES_NOT_EXIST]\n"),
+    )
+    .await?;
+    handle.send(AppCommand::ImportProfile {
+        name: "Invalid rule".into(),
+        source: invalid.to_string_lossy().into(),
+    })?;
+    let mut profiles = handle.profiles.clone();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while profiles.borrow_and_update().profiles.len() < 2 {
+            profiles.changed().await?;
+        }
+        Ok::<_, tokio::sync::watch::error::RecvError>(())
+    })
+    .await??;
+    let bad_id = profiles
+        .borrow()
+        .profiles
+        .iter()
+        .find(|p| p.name == "Invalid rule")
+        .ok_or("missing imported profile")?
+        .id
+        .clone();
+    let before = tokio::fs::read(root.join("runtime-config.yaml")).await?;
+    handle.send(AppCommand::ActivateProfile { id: bad_id })?;
+    ready(&handle, |s| s.error.is_some() && !s.busy).await?;
+    assert_eq!(handle.profiles.borrow().selected.as_ref(), Some(&id));
+    assert_eq!(
+        tokio::fs::read(root.join("runtime-config.yaml")).await?,
+        before
+    );
+    assert_eq!(
+        client.get(&url).send().await?.text().await?,
+        "gale-proxy-ok"
+    );
+    assert!(!handle.settings.borrow().system_proxy);
+    handle.send(AppCommand::ImportProfile {
+        name: "HTTP subscription".into(),
+        source: format!("http://{address}/subscription?token=fixture"),
+    })?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while profiles.borrow_and_update().profiles.len() < 3 {
+            profiles.changed().await?;
+        }
+        Ok::<_, tokio::sync::watch::error::RecvError>(())
+    })
+    .await??;
+    let subscription = profiles
+        .borrow()
+        .profiles
+        .iter()
+        .find(|p| p.name == "HTTP subscription")
+        .ok_or("missing subscription")?
+        .clone();
+    assert_eq!(
+        subscription.subscription.as_ref().map(|u| u.download),
+        Some(456)
+    );
+    let active_id = subscription.id.clone();
+    handle.send(AppCommand::ActivateProfile {
+        id: subscription.id,
+    })?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while profiles.borrow_and_update().selected.as_ref() != Some(&active_id) {
+            profiles.changed().await?;
+        }
+        Ok::<_, tokio::sync::watch::error::RecvError>(())
+    })
+    .await??;
+    ready(&handle, |s| s.mode == OutboundMode::Rule && !s.busy).await?;
+    assert_eq!(
+        client.get(&url).send().await?.text().await?,
+        "gale-proxy-ok"
+    );
+    tokio::time::timeout(Duration::from_secs(5), handle.shutdown()).await?;
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err()
+    );
+    server.abort();
+    eprintln!(
+        "real Mihomo passed: UDS, owned sidecar, DIRECT/REJECT forwarding, mode, HTTP subscription, usage header, hot reload, native validation, rollback and shutdown"
+    );
+    Ok(())
+}

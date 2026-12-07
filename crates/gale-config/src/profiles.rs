@@ -1,0 +1,447 @@
+use gale_domain::{GaleError, Profile, ProfileSnapshot, SubscriptionUsage};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use uuid::Uuid;
+
+const LIMIT: usize = 16 * 1024 * 1024;
+
+fn io(error: std::io::Error) -> GaleError {
+    GaleError::Io(error.kind().to_string())
+}
+fn invalid(message: &str) -> GaleError {
+    GaleError::Configuration(message.into())
+}
+
+fn ensure_destination(path: &Path) -> Result<(), GaleError> {
+    let protected = |path: &Path| {
+        path.components().any(|part| {
+            matches!(
+                part.as_os_str().to_string_lossy().to_lowercase().as_str(),
+                "clash-verge-rev" | "io.github.clash-verge-rev.clash-verge-rev" | "clash-verge"
+            )
+        })
+    };
+    if protected(path)
+        || path
+            .ancestors()
+            .filter_map(|p| fs::canonicalize(p).ok())
+            .any(|p| protected(&p))
+    {
+        return Err(invalid(
+            "Clash Verge Rev directories are read-only import sources",
+        ));
+    }
+    Ok(())
+}
+
+/// All config writes, including index and backups, use this one atomic primitive.
+pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), GaleError> {
+    ensure_destination(path)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("missing destination directory"))?;
+    fs::create_dir_all(parent).map_err(io)?;
+    if path.exists() {
+        let old = fs::read(path).map_err(io)?;
+        let backup = path.with_extension(format!(
+            "{}.bak",
+            path.extension()
+                .and_then(|v| v.to_str())
+                .unwrap_or("config")
+        ));
+        replace(&backup, &old)?;
+    }
+    replace(path, contents)
+}
+
+fn replace(path: &Path, contents: &[u8]) -> Result<(), GaleError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("missing destination directory"))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(io)?;
+    temporary.write_all(contents).map_err(io)?;
+    temporary.as_file().sync_all().map_err(io)?;
+    temporary.persist(path).map_err(|e| io(e.error))?;
+    #[cfg(unix)]
+    fs::File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .map_err(io)?;
+    Ok(())
+}
+
+fn yaml(source: &str) -> Result<Value, GaleError> {
+    if source.len() > LIMIT {
+        return Err(invalid("profile is too large"));
+    }
+    if source.trim().is_empty() {
+        return Ok(json!({}));
+    }
+    // serde-saphyr expands YAML anchors and merge keys with resource budgets.
+    let value: Value =
+        serde_saphyr::from_str(source).map_err(|_| invalid("invalid YAML syntax"))?;
+    if !value.is_object() {
+        return Err(invalid("profile root must be a mapping"));
+    }
+    Ok(value)
+}
+
+pub fn merge(base: &mut Value, overlay: Value) {
+    match (base, overlay) {
+        (Value::Object(base), Value::Object(overlay)) => {
+            for (key, value) in overlay {
+                if let Some(old) = base.get_mut(&key) {
+                    merge(old, value);
+                } else {
+                    base.insert(key, value);
+                }
+            }
+        }
+        (base, overlay) => *base = overlay,
+    }
+}
+
+/// Base → global merge → profile merge → runtime injections. JS stage follows in Phase 2.
+pub fn compose(
+    base: &str,
+    global: &str,
+    profile: &str,
+    injections: Value,
+) -> Result<String, GaleError> {
+    let mut value = yaml(base)?;
+    merge(&mut value, yaml(global)?);
+    merge(&mut value, yaml(profile)?);
+    merge(&mut value, injections);
+    if value
+        .get("mixed-port")
+        .is_some_and(|p| p.as_u64().is_none_or(|v| v == 0 || v > 65535))
+    {
+        return Err(invalid("mixed-port must be between 1 and 65535"));
+    }
+    serde_saphyr::to_string(&value).map_err(|_| invalid("cannot serialize configuration"))
+}
+
+pub fn parse_subscription_usage(header: &str) -> SubscriptionUsage {
+    let mut usage = SubscriptionUsage::default();
+    for item in header.split(';') {
+        let Some((key, value)) = item.trim().split_once('=') else {
+            continue;
+        };
+        let Ok(value) = value.trim().parse::<u64>() else {
+            continue;
+        };
+        match key.trim() {
+            "upload" => usage.upload = value,
+            "download" => usage.download = value,
+            "total" => usage.total = Some(value),
+            "expire" => usage.expires_at = Some(value),
+            _ => {}
+        }
+    }
+    usage
+}
+
+pub struct DownloadedProfile {
+    pub yaml: String,
+    pub subscription: Option<SubscriptionUsage>,
+}
+
+pub async fn download_profile(source: &str) -> Result<DownloadedProfile, GaleError> {
+    let path = Path::new(source);
+    if path.is_absolute() {
+        let metadata = tokio::fs::metadata(path).await.map_err(io)?;
+        if metadata.len() > LIMIT as u64 {
+            return Err(invalid("profile is too large"));
+        }
+        return Ok(DownloadedProfile {
+            yaml: tokio::fs::read_to_string(path).await.map_err(io)?,
+            subscription: None,
+        });
+    }
+    let url = reqwest::Url::parse(source)
+        .map_err(|_| invalid("provide an absolute local path or HTTP(S) subscription URL"))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(invalid(
+            "subscription requires an HTTP(S) URL without embedded credentials",
+        ));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(45))
+        .build()
+        .map_err(|_| GaleError::Transport)?;
+    let mut response = client
+        .get(url)
+        .header("User-Agent", "Gale/0.1")
+        .send()
+        .await
+        .map_err(|_| GaleError::Transport)?;
+    if !response.status().is_success() {
+        return Err(GaleError::Controller {
+            status: response.status().as_u16(),
+        });
+    }
+    let subscription = response
+        .headers()
+        .get("subscription-userinfo")
+        .and_then(|h| h.to_str().ok())
+        .map(parse_subscription_usage);
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| GaleError::Transport)? {
+        if bytes.len() + chunk.len() > LIMIT {
+            return Err(invalid("profile is too large"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(DownloadedProfile {
+        yaml: String::from_utf8(bytes).map_err(|_| invalid("profile must be UTF-8"))?,
+        subscription,
+    })
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Index {
+    profiles: Vec<Record>,
+    selected: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
+struct Record {
+    id: String,
+    name: String,
+    source: String,
+    subscription: Option<SubscriptionUsage>,
+}
+
+#[derive(Clone)]
+pub struct ProfileRepository {
+    root: PathBuf,
+}
+
+impl ProfileRepository {
+    pub fn open(root: PathBuf) -> Result<Self, GaleError> {
+        let root = if root.is_absolute() {
+            root
+        } else {
+            std::env::current_dir().map_err(io)?.join(root)
+        };
+        ensure_destination(&root)?;
+        fs::create_dir_all(root.join("profiles")).map_err(io)?;
+        Ok(Self { root })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    pub fn controller_secret(&self) -> Result<String, GaleError> {
+        let path = self.root.join("controller-secret");
+        match fs::read_to_string(&path) {
+            Ok(secret) => Ok(secret),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let secret = Uuid::new_v4().simple().to_string();
+                write_atomic(&path, secret.as_bytes())?;
+                Ok(secret)
+            }
+            Err(e) => Err(io(e)),
+        }
+    }
+    pub fn runtime_payload(&self) -> Result<Option<String>, GaleError> {
+        match fs::read_to_string(self.root.join("runtime-config.yaml")) {
+            Ok(source) => Ok(Some(source)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io(e)),
+        }
+    }
+    fn index(&self) -> Result<Index, GaleError> {
+        match fs::read(self.root.join("profiles.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|_| invalid("invalid profile index; restore profiles.json.bak")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Index::default()),
+            Err(e) => Err(io(e)),
+        }
+    }
+    fn save(&self, index: &Index) -> Result<(), GaleError> {
+        write_atomic(
+            &self.root.join("profiles.json"),
+            &serde_json::to_vec_pretty(index)
+                .map_err(|_| invalid("cannot serialize profile index"))?,
+        )
+    }
+    fn profile_path(&self, id: &str, extension: &str) -> Result<PathBuf, GaleError> {
+        Uuid::parse_str(id).map_err(|_| invalid("invalid profile ID"))?;
+        Ok(self.root.join("profiles").join(format!("{id}.{extension}")))
+    }
+    pub fn snapshot(&self) -> Result<ProfileSnapshot, GaleError> {
+        let index = self.index()?;
+        Ok(ProfileSnapshot {
+            selected: index.selected,
+            profiles: index
+                .profiles
+                .into_iter()
+                .map(|p| Profile {
+                    id: p.id,
+                    name: p.name,
+                    subscription: p.subscription,
+                    source: reqwest::Url::parse(&p.source)
+                        .ok()
+                        .and_then(|u| u.host_str().map(String::from))
+                        .unwrap_or_else(|| "Local".into()),
+                })
+                .collect(),
+        })
+    }
+    pub fn import(
+        &self,
+        name: String,
+        source: String,
+        data: DownloadedProfile,
+    ) -> Result<String, GaleError> {
+        yaml(&data.yaml)?;
+        let id = Uuid::new_v4().to_string();
+        write_atomic(&self.profile_path(&id, "yaml")?, data.yaml.as_bytes())?;
+        let mut index = self.index()?;
+        index.profiles.push(Record {
+            id: id.clone(),
+            name: if name.trim().is_empty() {
+                "Profile".into()
+            } else {
+                name
+            },
+            source,
+            subscription: data.subscription,
+        });
+        self.save(&index)?;
+        Ok(id)
+    }
+    pub fn effective(&self, id: &str, injections: Value) -> Result<String, GaleError> {
+        let base = fs::read_to_string(self.profile_path(id, "yaml")?).map_err(io)?;
+        let read_optional = |path: PathBuf| match fs::read_to_string(path) {
+            Ok(source) => Ok(source),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(e) => Err(io(e)),
+        };
+        // Never silently ignore an existing JS override during the Phase 1 transition.
+        if self.root.join("global.js").exists() || self.profile_path(id, "js")?.exists() {
+            return Err(GaleError::Unavailable(
+                "JS overrides require the Phase 2 evaluator".into(),
+            ));
+        }
+        compose(
+            &base,
+            &read_optional(self.root.join("global-merge.yaml"))?,
+            &read_optional(self.profile_path(id, "merge.yaml")?)?,
+            injections,
+        )
+    }
+    pub fn select(&self, id: &str) -> Result<(), GaleError> {
+        let mut index = self.index()?;
+        if !index.profiles.iter().any(|p| p.id == id) {
+            return Err(invalid("unknown profile"));
+        }
+        index.selected = Some(id.into());
+        self.save(&index)
+    }
+    pub fn write_candidate(&self, payload: &str) -> Result<PathBuf, GaleError> {
+        let path = self.root.join("candidate-config.yaml");
+        write_atomic(&path, payload.as_bytes())?;
+        Ok(path)
+    }
+    pub fn commit_runtime(&self, payload: &str) -> Result<(), GaleError> {
+        write_atomic(&self.root.join("runtime-config.yaml"), payload.as_bytes())
+    }
+}
+
+pub const DIRECT_PROFILE: &str = "mixed-port: 7890\nmode: rule\nlog-level: info\nallow-lan: false\ndns:\n  enable: false\nproxy-groups:\n  - name: Proxy\n    type: select\n    proxies: [DIRECT, REJECT]\nrules:\n  - MATCH,Proxy\n";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn merge_order_anchors_sequences_and_injections() -> Result<(), GaleError> {
+        let base = "dns: {enable: true, nameserver: [1.1.1.1]}\nmixed-port: 7890\n";
+        let result = compose(
+            base,
+            "dns: {nameserver: [8.8.8.8]}",
+            "mode: global",
+            json!({"mode":"rule"}),
+        )?;
+        let value = yaml(&result)?;
+        assert_eq!(value["dns"]["enable"], true);
+        assert_eq!(value["dns"]["nameserver"], json!(["8.8.8.8"]));
+        assert_eq!(value["mode"], "rule");
+        assert!(compose("- invalid", "", "", json!({})).is_err());
+        assert!(compose("mixed-port: 70000", "", "", json!({})).is_err());
+        let anchor = yaml("defaults: &dns {enable: true}\ndns: {<<: *dns}\n")?;
+        assert_eq!(anchor["dns"]["enable"], true);
+        Ok(())
+    }
+    #[test]
+    fn usage_parser_tolerates_unknown_and_invalid_fields() {
+        assert_eq!(
+            parse_subscription_usage("upload=1; download=2; total=100; expire=200; unknown=3"),
+            SubscriptionUsage {
+                upload: 1,
+                download: 2,
+                total: Some(100),
+                expires_at: Some(200)
+            }
+        );
+        assert_eq!(
+            parse_subscription_usage("upload=oops; total=-1"),
+            SubscriptionUsage::default()
+        );
+    }
+    #[test]
+    fn repository_is_atomic_private_and_cannot_traverse() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let repository = ProfileRepository::open(dir.path().join("gale"))?;
+        let id = repository.import(
+            "Test".into(),
+            "https://example.com/sub?token=private".into(),
+            DownloadedProfile {
+                yaml: DIRECT_PROFILE.into(),
+                subscription: None,
+            },
+        )?;
+        assert_eq!(repository.snapshot()?.profiles[0].source, "example.com");
+        repository.select(&id)?;
+        assert_eq!(repository.snapshot()?.selected, Some(id));
+        repository.commit_runtime("first")?;
+        repository.commit_runtime("second")?;
+        assert_eq!(
+            fs::read_to_string(repository.root.join("runtime-config.yaml.bak"))?,
+            "first"
+        );
+        assert_eq!(
+            fs::read_to_string(repository.root.join("runtime-config.yaml"))?,
+            "second"
+        );
+        assert!(repository.effective("../../outside", json!({})).is_err());
+        assert!(ProfileRepository::open(dir.path().join("clash-verge-rev")).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(repository.root.join("runtime-config.yaml"))?
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+            let protected = dir.path().join("clash-verge-rev");
+            fs::create_dir(&protected)?;
+            let link = dir.path().join("linked-profiles");
+            std::os::unix::fs::symlink(&protected, &link)?;
+            assert!(write_atomic(&link.join("new.yaml"), b"do not write").is_err());
+            assert_eq!(fs::read_dir(&protected)?.count(), 0);
+        }
+        Ok(())
+    }
+}

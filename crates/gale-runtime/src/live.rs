@@ -1,0 +1,655 @@
+use super::{Aggregator, Publishers, StopSignal};
+use futures_util::{StreamExt, stream};
+use gale_config::{
+    DIRECT_PROFILE, DownloadedProfile, ProfileRepository, data_directory, download_profile,
+};
+use gale_domain::*;
+use gale_mihomo::{ControllerEndpoint, MihomoClient, StreamKind, decode_connections};
+use gale_platform::{PlatformSystemProxy, ProxyAddress, SystemProxy};
+use gale_service::{CoreChannel, Sidecar, resolve_core, validate};
+use serde_json::{Value, json};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use tokio::sync::mpsc;
+
+#[derive(Default)]
+pub struct RuntimeOptions {
+    pub mock: bool,
+    pub controller: Option<String>,
+    pub secret: Option<String>,
+    /// A supplied executable opts into starting an owned sidecar at launch.
+    pub core_path: Option<PathBuf>,
+    pub alpha: bool,
+    /// Tests may inject an isolated directory without changing process environment.
+    pub data_home: Option<PathBuf>,
+}
+
+async fn disk<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, GaleError> + Send + 'static,
+) -> Result<T, GaleError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| GaleError::Io("background storage task failed".into()))?
+}
+
+enum Event {
+    Frame(StreamKind, Value),
+    Offline(StreamKind),
+    ClearHistory,
+    ClearLogs,
+}
+
+struct Live {
+    client: MihomoClient,
+    repo: ProfileRepository,
+    core: Option<Sidecar>,
+    injections: Value,
+    proxy: Arc<dyn SystemProxy>,
+    settings: SettingsSnapshot,
+    proxies: ProxySnapshot,
+    tx: Publishers,
+    events: mpsc::Sender<Event>,
+    sensitive: String,
+}
+
+pub(super) async fn run(
+    options: RuntimeOptions,
+    tx: Publishers,
+    mut commands: mpsc::Receiver<AppCommand>,
+    mut stop: StopSignal,
+) {
+    let (events_tx, events) = mpsc::channel(256);
+    let live = initialize(options, tx.clone(), events_tx).await;
+    let mut live = match live {
+        Ok(live) => live,
+        Err(error) => {
+            tx.settings.send_replace(Arc::new(SettingsSnapshot {
+                error: Some(error.to_string()),
+                ..Default::default()
+            }));
+            let _ = stop.requested.changed().await;
+            let _ = stop.complete.send(true);
+            return;
+        }
+    };
+    let log_secret = std::mem::take(&mut live.sensitive);
+    let aggregator = tokio::spawn(aggregate(events, tx.clone(), log_secret));
+    let mut streams = Vec::new();
+    for kind in StreamKind::ALL {
+        streams.push(tokio::spawn(feed(
+            live.client.clone(),
+            kind,
+            live.events.clone(),
+        )));
+    }
+    let mut maintenance = tokio::time::interval(Duration::from_secs(5));
+    maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.requested.changed() => break,
+            command = commands.recv() => {
+                let Some(command) = command else { break };
+                live.settings.busy = true; live.publish_settings();
+                let result = live.execute(command).await;
+                live.settings.busy = false;
+                live.settings.error = result.err().map(|e| e.to_string());
+                live.publish_settings();
+            }
+            _ = maintenance.tick() => {
+                if let Some(core) = &mut live.core && let Err(error) = core.supervise().await {
+                    live.settings.error = Some(error.to_string());
+                }
+                if live.refresh().await.is_err() {
+                    live.settings.connected = false;
+                    // Never leave our system proxy pointing at an unavailable core.
+                    if live.settings.system_proxy {
+                        let proxy = live.proxy.clone();
+                        if disk(move || proxy.restore()).await.is_ok() { live.settings.system_proxy = false; }
+                    }
+                }
+                live.publish_settings();
+            }
+        }
+    }
+    for task in streams {
+        task.abort();
+    }
+    aggregator.abort();
+    let proxy = live.proxy.clone();
+    if let Err(error) = disk(move || proxy.restore()).await {
+        tracing::error!(%error, "system proxy restoration failed");
+    }
+    if let Some(core) = &mut live.core
+        && let Err(error) = core.stop().await
+    {
+        tracing::error!(%error, "sidecar stop failed");
+    }
+    let _ = stop.complete.send(true);
+}
+
+async fn initialize(
+    options: RuntimeOptions,
+    tx: Publishers,
+    events: mpsc::Sender<Event>,
+) -> Result<Live, GaleError> {
+    let root = options.data_home.map_or_else(data_directory, Ok)?;
+    let repo = disk(move || ProfileRepository::open(root)).await?;
+    let r = repo.clone();
+    let (snapshot, secret) = disk(move || {
+        if r.snapshot()?.profiles.is_empty() {
+            let id = r.import(
+                "Direct".into(),
+                "builtin".into(),
+                DownloadedProfile {
+                    yaml: DIRECT_PROFILE.into(),
+                    subscription: None,
+                },
+            )?;
+            r.select(&id)?;
+        }
+        Ok((r.snapshot()?, r.controller_secret()?))
+    })
+    .await?;
+    tx.profiles.send_replace(Arc::new(snapshot));
+    let auto_start = options.core_path.is_some();
+    let (endpoint, injections, core) = if let Some(controller) = options.controller {
+        (ControllerEndpoint::parse(&controller)?, json!({}), None)
+    } else {
+        let executable = resolve_core(
+            repo.root(),
+            if options.alpha {
+                CoreChannel::Alpha
+            } else {
+                CoreChannel::Release
+            },
+            options.core_path.as_deref(),
+        );
+        #[cfg(windows)]
+        let endpoint = ControllerEndpoint::NamedPipe(r"\\.\pipe\gale-mihomo".into());
+        #[cfg(not(windows))]
+        let endpoint = ControllerEndpoint::Unix(repo.root().join("mihomo.sock"));
+        let mut injections =
+            json!({"external-controller":"", "secret":secret, "tun":{"enable":false}});
+        match &endpoint {
+            ControllerEndpoint::Unix(path) => {
+                injections["external-controller-unix"] = path.to_string_lossy().as_ref().into()
+            }
+            ControllerEndpoint::NamedPipe(path) => {
+                injections["external-controller-pipe"] = path.clone().into()
+            }
+            _ => {}
+        }
+        (
+            endpoint,
+            injections,
+            Some(Sidecar::new(
+                executable,
+                repo.root().into(),
+                repo.root().join("runtime-config.yaml"),
+            )),
+        )
+    };
+    let controller_secret = options
+        .secret
+        .as_deref()
+        .or_else(|| core.as_ref().map(|_| secret.as_str()));
+    let client = MihomoClient::new(endpoint, controller_secret)?;
+    let mut live = Live {
+        client,
+        repo,
+        core,
+        injections,
+        tx,
+        events,
+        sensitive: controller_secret.unwrap_or_default().to_string(),
+        proxy: Arc::new(PlatformSystemProxy::default()),
+        settings: SettingsSnapshot::default(),
+        proxies: ProxySnapshot::default(),
+    };
+    if auto_start && let Err(error) = live.start_core().await {
+        live.settings.error = Some(error.to_string());
+        live.publish_settings();
+    }
+    Ok(live)
+}
+
+impl Live {
+    fn publish_settings(&self) {
+        self.tx.settings.send_if_modified(|value| {
+            if **value == self.settings {
+                false
+            } else {
+                *value = Arc::new(self.settings.clone());
+                true
+            }
+        });
+    }
+
+    async fn refresh(&mut self) -> Result<(), GaleError> {
+        let (version, configs, proxies, rules) = tokio::join!(
+            self.client.version(),
+            self.client.configs(),
+            self.client.proxies(),
+            self.client.rules()
+        );
+        self.settings.core_version = version?;
+        let configs = configs?;
+        self.settings.mode = serde_json::from_value(configs["mode"].clone()).unwrap_or_default();
+        self.settings.tun = configs["tun"]["enable"].as_bool().unwrap_or_default();
+        self.settings.mixed_port = configs["mixed-port"]
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok())
+            .unwrap_or_default();
+        self.settings.connected = true;
+        self.proxies = proxies?;
+        self.tx.proxies.send_replace(Arc::new(self.proxies.clone()));
+        self.tx.rules.send_replace(Arc::new(rules?));
+        Ok(())
+    }
+
+    async fn start_core(&mut self) -> Result<(), GaleError> {
+        if self.core.is_none() {
+            return Err(GaleError::Unavailable(
+                "external controllers are not owned by Gale".into(),
+            ));
+        }
+        let r = self.repo.clone();
+        let injections = self.injections.clone();
+        let (payload, candidate) = disk(move || {
+            let snapshot = r.snapshot()?;
+            let id = snapshot
+                .selected
+                .ok_or_else(|| GaleError::Configuration("select a profile first".into()))?;
+            let payload = r.effective(&id, injections)?;
+            let candidate = r.write_candidate(&payload)?;
+            Ok((payload, candidate))
+        })
+        .await?;
+        if let Some(core) = &mut self.core {
+            validate(core.executable(), self.repo.root(), &candidate).await?;
+            let r = self.repo.clone();
+            disk(move || r.commit_runtime(&payload)).await?;
+            core.start().await?;
+        }
+        // Retry readiness without occupying a GPUI thread.
+        tokio::time::timeout(Duration::from_secs(6), async {
+            loop {
+                if self.refresh().await.is_ok() {
+                    self.publish_settings();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .map_err(|_| {
+            GaleError::Unavailable("Mihomo started but its controller is not ready".into())
+        })
+    }
+
+    async fn activate(&mut self, id: String) -> Result<(), GaleError> {
+        if self.core.is_none() && !self.settings.connected {
+            return Err(GaleError::Unavailable("controller is not connected".into()));
+        }
+        let r = self.repo.clone();
+        let injections = self.injections.clone();
+        let profile_id = id.clone();
+        let (payload, candidate, old) = disk(move || {
+            let payload = r.effective(&profile_id, injections)?;
+            Ok((
+                payload.clone(),
+                r.write_candidate(&payload)?,
+                r.runtime_payload()?,
+            ))
+        })
+        .await?;
+        if let Some(core) = &self.core {
+            validate(core.executable(), self.repo.root(), &candidate).await?;
+        }
+        let r = self.repo.clone();
+        let staged = payload.clone();
+        disk(move || r.commit_runtime(&staged)).await?;
+        if self.settings.connected
+            && let Err(error) = self.client.reload(&payload).await
+        {
+            if let Some(old) = old {
+                let r = self.repo.clone();
+                disk(move || r.commit_runtime(&old)).await?;
+            }
+            return Err(error);
+        }
+        let r = self.repo.clone();
+        let snapshot = disk(move || {
+            r.select(&id)?;
+            r.snapshot()
+        })
+        .await?;
+        self.tx.profiles.send_replace(Arc::new(snapshot));
+        if self.settings.connected {
+            self.refresh().await?;
+        }
+        Ok(())
+    }
+
+    async fn execute(&mut self, command: AppCommand) -> Result<(), GaleError> {
+        match command {
+            AppCommand::SetMode(mode) => {
+                self.client.set_mode(mode).await?;
+                self.refresh().await?;
+            }
+            AppCommand::SetTun(enabled) => {
+                if self.core.is_some() && enabled {
+                    return Err(GaleError::Unavailable(
+                        "managed TUN requires the Phase 3 privileged service".into(),
+                    ));
+                }
+                self.client.set_tun(enabled).await?;
+                self.refresh().await?;
+            }
+            AppCommand::SetSystemProxy(enabled) => {
+                if enabled
+                    && (!self.client.endpoint.is_local()
+                        || !self.settings.connected
+                        || self.settings.mixed_port == 0)
+                {
+                    return Err(GaleError::Unavailable(
+                        "system proxy requires a connected local mixed-port controller".into(),
+                    ));
+                }
+                let address = ProxyAddress {
+                    host: "127.0.0.1".into(),
+                    port: self.settings.mixed_port,
+                };
+                let proxy = self.proxy.clone();
+                disk(move || proxy.set_enabled(&address, enabled)).await?;
+                self.settings.system_proxy = enabled;
+            }
+            AppCommand::SelectProxy { group, node } => {
+                self.client.select_proxy(&group, &node).await?;
+                self.refresh().await?;
+            }
+            AppCommand::TestDelay { name } => {
+                self.delays(vec![name]).await;
+            }
+            AppCommand::TestAllDelays => {
+                let names: std::collections::BTreeSet<_> = self
+                    .proxies
+                    .groups
+                    .iter()
+                    .flat_map(|g| g.nodes.iter().map(|n| n.name.clone()))
+                    .collect();
+                self.delays(names.into_iter().collect()).await;
+            }
+            AppCommand::Disconnect { id } => self.client.disconnect(Some(&id)).await?,
+            AppCommand::DisconnectAll => self.client.disconnect(None).await?,
+            AppCommand::ClearLogs => {
+                let _ = self.events.send(Event::ClearLogs).await;
+            }
+            AppCommand::ClearHistory => {
+                let _ = self.events.send(Event::ClearHistory).await;
+            }
+            AppCommand::ImportProfile { source, name } => {
+                let data = download_profile(&source).await?;
+                let r = self.repo.clone();
+                let snapshot = disk(move || {
+                    r.import(name, source, data)?;
+                    r.snapshot()
+                })
+                .await?;
+                self.tx.profiles.send_replace(Arc::new(snapshot));
+            }
+            AppCommand::ActivateProfile { id } => self.activate(id).await?,
+            AppCommand::StartCore => self.start_core().await?,
+            AppCommand::StopCore => {
+                let proxy = self.proxy.clone();
+                disk(move || proxy.restore()).await?;
+                self.settings.system_proxy = false;
+                if let Some(core) = &mut self.core {
+                    core.stop().await?;
+                } else {
+                    return Err(GaleError::Unavailable(
+                        "external controllers are not owned by Gale".into(),
+                    ));
+                }
+                self.settings.connected = false;
+            }
+            AppCommand::Refresh => self.refresh().await?,
+        }
+        Ok(())
+    }
+
+    async fn delays(&mut self, names: Vec<String>) {
+        let client = self.client.clone();
+        let mut pool = stream::iter(names)
+            .map(move |name| {
+                let client = client.clone();
+                async move {
+                    let delay = client.delay(&name).await.ok();
+                    (name, delay)
+                }
+            })
+            .buffer_unordered(8);
+        while let Some((name, delay)) = pool.next().await {
+            for group in &mut self.proxies.groups {
+                for node in &mut group.nodes {
+                    if node.name == name {
+                        node.delay_ms = delay;
+                    }
+                }
+            }
+            self.tx.proxies.send_replace(Arc::new(self.proxies.clone()));
+        }
+    }
+}
+
+async fn feed(client: MihomoClient, kind: StreamKind, events: mpsc::Sender<Event>) {
+    let mut backoff = Duration::from_millis(250);
+    loop {
+        if let Ok(mut socket) = client.stream(kind).await {
+            loop {
+                let next = tokio::time::timeout(Duration::from_secs(30), socket.next()).await;
+                let Ok(Some(Ok(message))) = next else {
+                    break;
+                };
+                if message.is_close() {
+                    break;
+                }
+                if let Ok(text) = message.to_text()
+                    && let Ok(value) = serde_json::from_str(text)
+                {
+                    backoff = Duration::from_millis(250);
+                    if events.send(Event::Frame(kind, value)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+        if events.send(Event::Offline(kind)).await.is_err() {
+            return;
+        }
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(Duration::from_secs(30));
+    }
+}
+
+fn redact(message: &str, secret: &str) -> String {
+    let lower = message.to_lowercase();
+    if ["authorization", "secret", "token=", "password"]
+        .iter()
+        .any(|s| lower.contains(s))
+    {
+        return "[redacted sensitive log entry]".into();
+    }
+    let clean = if secret.is_empty() {
+        message.into()
+    } else {
+        message.replace(secret, "[redacted]")
+    };
+    clean
+        .split_whitespace()
+        .map(|part| {
+            if part.contains("://") {
+                part.split_once('?')
+                    .map_or(part.to_string(), |(origin, _)| {
+                        format!("{origin}?[redacted]")
+                    })
+            } else {
+                part.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+async fn aggregate(mut events: mpsc::Receiver<Event>, tx: Publishers, secret: String) {
+    let mut state = Aggregator::default();
+    let mut traffic = TrafficSample::default();
+    let mut memory = 0;
+    let mut active = Vec::new();
+    let mut totals = None;
+    let mut logs_dirty = false;
+    let mut telemetry_tick = tokio::time::interval(Duration::from_secs(1));
+    let mut log_tick = tokio::time::interval(Duration::from_millis(100));
+    telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    log_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            event = events.recv() => {
+                let Some(event) = event else { break };
+                match event {
+                    Event::Frame(StreamKind::Traffic, value) => {
+                        traffic = TrafficSample { upload: value["up"].as_u64().unwrap_or_default(), download:value["down"].as_u64().unwrap_or_default() };
+                        if let (Some(up), Some(down)) = (value["upTotal"].as_u64(), value["downTotal"].as_u64()) { totals = Some((up,down)); }
+                    }
+                    Event::Frame(StreamKind::Memory, value) => memory = value["inuse"].as_u64().unwrap_or_default(),
+                    Event::Frame(StreamKind::Connections, value) => { if let Ok(connections) = decode_connections(&value) { active = connections; } }
+                    Event::Frame(StreamKind::Logs, value) => {
+                        if let Some(message) = value["payload"].as_str().or_else(|| value["message"].as_str()) {
+                            state.log(redact(message, &secret));
+                            if let Some(entry) = state.logs.back_mut() { entry.level = value["type"].as_str().or_else(|| value["level"].as_str()).unwrap_or("info").into(); }
+                            logs_dirty = true;
+                        }
+                    }
+                    Event::ClearHistory => { state.connections.history.clear(); state.connections.revision += 1; tx.connections.send_replace(Arc::new(state.connections.clone())); }
+                    Event::ClearLogs => { state.logs.clear(); logs_dirty = true; }
+                    Event::Offline(StreamKind::Traffic) => traffic = TrafficSample::default(),
+                    Event::Offline(StreamKind::Connections) => active.clear(),
+                    Event::Offline(StreamKind::Memory) => memory = 0,
+                    Event::Offline(StreamKind::Logs) => {},
+                }
+            }
+            _ = telemetry_tick.tick() => {
+                let revision = state.connections.revision;
+                state.ingest(traffic.clone(), active.clone()); state.telemetry.memory = memory;
+                if let Some((up,down)) = totals { state.telemetry.upload_total = up; state.telemetry.download_total = down; }
+                tx.telemetry.send_replace(Arc::new(state.telemetry.clone()));
+                if state.connections.revision != revision { tx.connections.send_replace(Arc::new(state.connections.clone())); }
+            }
+            _ = log_tick.tick(), if logs_dirty => {
+                tx.logs.send_replace(Arc::new(LogSnapshot { entries:state.logs.iter().cloned().collect() })); logs_dirty = false;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RuntimeEngine;
+    use gale_mihomo::mock_server::MockMihomoServer;
+
+    #[test]
+    fn logs_redact_secrets_headers_and_subscription_queries() {
+        assert_eq!(
+            redact("Authorization: Bearer private", ""),
+            "[redacted sensitive log entry]"
+        );
+        assert!(!redact("loading https://example.com/sub?key=private", "").contains("private"));
+        assert!(!redact("unexpected private value", "private").contains("private"));
+    }
+
+    #[tokio::test]
+    async fn controller_reaches_stores_and_commands_preserve_profile_on_failure()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let server = MockMihomoServer::tcp("secret").await?;
+        let endpoint = match &server.endpoint {
+            ControllerEndpoint::Http(url) => url.to_string(),
+            _ => return Err("expected TCP".into()),
+        };
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("gale");
+        let engine = RuntimeEngine::start_options(RuntimeOptions {
+            controller: Some(endpoint),
+            secret: Some("secret".into()),
+            data_home: Some(root.clone()),
+            ..Default::default()
+        })?;
+        let handle = engine.handle.clone();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut settings = handle.settings.clone();
+            while !settings.borrow_and_update().connected {
+                settings.changed().await?;
+            }
+            handle.send(AppCommand::SetMode(OutboundMode::Global))?;
+            while settings.borrow_and_update().mode != OutboundMode::Global {
+                settings.changed().await?;
+            }
+            let mut telemetry = handle.telemetry.clone();
+            while telemetry.borrow_and_update().traffic.download == 0 {
+                telemetry.changed().await?;
+            }
+            assert_eq!(telemetry.borrow().traffic.download, 4096);
+            let mut proxies = handle.proxies.clone();
+            handle.send(AppCommand::SelectProxy {
+                group: "Proxy".into(),
+                node: "JP-01".into(),
+            })?;
+            while proxies
+                .borrow_and_update()
+                .groups
+                .first()
+                .is_none_or(|g| g.selected != "JP-01")
+            {
+                proxies.changed().await?;
+            }
+            Ok::<_, Box<dyn std::error::Error>>(())
+        })
+        .await??;
+        let before = handle.profiles.borrow().selected.clone();
+        let bad = dir.path().join("invalid.yaml");
+        tokio::fs::write(&bad, "mixed-port: 70000\n").await?;
+        handle.send(AppCommand::ImportProfile {
+            source: bad.to_string_lossy().into(),
+            name: "Invalid port".into(),
+        })?;
+        let mut profiles = handle.profiles.clone();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while profiles.borrow_and_update().profiles.len() < 2 {
+                profiles.changed().await?;
+            }
+            Ok::<_, tokio::sync::watch::error::RecvError>(())
+        })
+        .await??;
+        let id = profiles
+            .borrow()
+            .profiles
+            .iter()
+            .find(|p| p.name == "Invalid port")
+            .ok_or("import missing")?
+            .id
+            .clone();
+        handle.send(AppCommand::ActivateProfile { id })?;
+        let mut settings = handle.settings.clone();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while settings.borrow_and_update().error.is_none() {
+                settings.changed().await?;
+            }
+            Ok::<_, tokio::sync::watch::error::RecvError>(())
+        })
+        .await??;
+        assert_eq!(handle.profiles.borrow().selected, before);
+        assert!(!root.join("runtime-config.yaml").exists());
+        tokio::time::timeout(Duration::from_secs(3), handle.shutdown()).await?;
+        Ok(())
+    }
+}

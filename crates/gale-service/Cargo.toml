@@ -10,3 +10,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+gale-domain.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

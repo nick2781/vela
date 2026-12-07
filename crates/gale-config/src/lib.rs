@@ -1,5 +1,7 @@
 //! Isolated Gale storage. Clash Verge Rev paths are never used as destinations.
+mod profiles;
 use gale_domain::GaleError;
+pub use profiles::*;
 use std::path::PathBuf;
 
 pub fn data_directory() -> Result<PathBuf, GaleError> {

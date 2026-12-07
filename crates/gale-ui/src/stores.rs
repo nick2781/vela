@@ -1,8 +1,41 @@
 use crate::i18n::Locale;
 use gale_domain::*;
 use gale_runtime::RuntimeHandle;
-use gpui_kit::{App, AppContext, Entity, Global};
+use gpui_kit::{App, AppContext, Entity, Global, Window, WindowId};
+use std::collections::HashSet;
 use std::sync::Arc;
+
+#[derive(Default)]
+struct UiActivity {
+    visible: HashSet<WindowId>,
+}
+impl Global for UiActivity {}
+
+fn views_visible(cx: &App) -> bool {
+    !cx.global::<UiActivity>().visible.is_empty()
+}
+
+pub fn track_window_visibility(window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    if window.is_visible() {
+        cx.global_mut::<UiActivity>().visible.insert(id);
+    }
+    window
+        .observe_window_visibility(move |visibility, _, cx| {
+            let activity = cx.global_mut::<UiActivity>();
+            let was_hidden = activity.visible.is_empty();
+            if visibility.is_visible() {
+                activity.visible.insert(id);
+            } else {
+                activity.visible.remove(&id);
+            }
+            if was_hidden && !activity.visible.is_empty() {
+                let stores = cx.global::<AppStores>().clone();
+                stores.notify_all(cx);
+            }
+        })
+        .detach();
+}
 
 macro_rules! stores {
     ($($store:ident => $snapshot:ty),+ $(,)?) => {
@@ -38,6 +71,11 @@ impl Global for AppStores {}
 
 impl AppStores {
     pub fn install(runtime: RuntimeHandle, locale: Locale, cx: &mut App) -> Self {
+        cx.set_global(UiActivity::default());
+        cx.on_window_closed(|cx, id| {
+            cx.global_mut::<UiActivity>().visible.remove(&id);
+        })
+        .detach();
         let stores = Self {
             telemetry: cx.new(|_| TelemetryStore(runtime.telemetry.borrow().clone())),
             proxies: cx.new(|_| ProxyStore(runtime.proxies.borrow().clone())),
@@ -63,7 +101,9 @@ impl AppStores {
                         if entity
                             .update(cx, |store, cx| {
                                 store.0 = value;
-                                cx.notify();
+                                if views_visible(cx) {
+                                    cx.notify();
+                                }
                             })
                             .is_err()
                         {
@@ -91,7 +131,9 @@ impl AppStores {
                 if entity
                     .update(cx, |store, cx| {
                         store.snapshot = value;
-                        cx.notify();
+                        if views_visible(cx) {
+                            cx.notify();
+                        }
                     })
                     .is_err()
                 {
@@ -109,6 +151,16 @@ impl AppStores {
 
     pub fn locale(&self, cx: &App) -> Locale {
         self.settings.read(cx).locale
+    }
+
+    fn notify_all(&self, cx: &mut App) {
+        self.telemetry.update(cx, |_, cx| cx.notify());
+        self.proxies.update(cx, |_, cx| cx.notify());
+        self.connections.update(cx, |_, cx| cx.notify());
+        self.rules.update(cx, |_, cx| cx.notify());
+        self.profiles.update(cx, |_, cx| cx.notify());
+        self.logs.update(cx, |_, cx| cx.notify());
+        self.settings.update(cx, |_, cx| cx.notify());
     }
 
     pub fn send(&self, command: AppCommand, cx: &mut App) {

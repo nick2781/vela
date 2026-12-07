@@ -6,9 +6,10 @@ use gale_domain::*;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Icon, Selectable, Sizable, TitleBar,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable, TitleBar,
         button::{Button, ButtonVariants},
         chart::LineChart,
+        input::{Input, InputState},
         theme::{Theme, ThemeMode},
     },
     *,
@@ -257,13 +258,11 @@ impl Render for Header {
         let locale = self.stores.locale(cx);
         let settings = self.stores.settings.read(cx).snapshot.clone();
         let telemetry = &self.stores.telemetry.read(cx).0;
-        let profile = self
-            .stores
+        let profiles = &self.stores.profiles.read(cx).0;
+        let profile = profiles
             .profiles
-            .read(cx)
-            .0
-            .profiles
-            .first()
+            .iter()
+            .find(|p| Some(&p.id) == profiles.selected.as_ref())
             .map(|p| p.name.clone())
             .unwrap_or_else(|| t(locale, Text::NoProfile).into());
         let mut modes = row().gap_1();
@@ -467,9 +466,10 @@ impl Render for TelemetryPanel {
 struct PageView {
     page: Page,
     stores: AppStores,
-    telemetry: Entity<TelemetryPanel>,
+    telemetry: Option<Entity<TelemetryPanel>>,
     selected_request: Option<String>,
     show_history: bool,
+    profile_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
     _subscriptions: Vec<Subscription>,
 }
 impl PageView {
@@ -489,10 +489,12 @@ impl PageView {
         }
         Self {
             page,
-            telemetry: cx.new(|cx| TelemetryPanel::new(stores.clone(), cx)),
+            telemetry: (page == Page::Overview)
+                .then(|| cx.new(|cx| TelemetryPanel::new(stores.clone(), cx))),
             stores,
             selected_request: None,
             show_history: false,
+            profile_inputs: None,
             _subscriptions: subscriptions,
         }
     }
@@ -651,10 +653,11 @@ impl PageView {
     }
 }
 impl Render for PageView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.stores.locale(cx);
         let state = self.stores.settings.read(cx).snapshot.clone();
         let mut content = column()
+            .id("page-content")
             .flex_1()
             .min_w_0()
             .h_full()
@@ -674,9 +677,15 @@ impl Render for PageView {
         if let Some(error) = &state.error {
             content = content.child(muted(format!("{}: {error}", t(locale, Text::Error)), cx));
         }
+        if state.busy {
+            content = content.child(muted(t(locale, Text::Working), cx));
+        }
+        if !matches!(self.page, Page::Requests | Page::Rules | Page::Logs) {
+            content = content.overflow_y_scroll();
+        }
         match self.page {
             Page::Overview => {
-                content = content.child(self.telemetry.clone());
+                content = content.children(self.telemetry.clone());
                 let mut panels = row().items_start().gap_3();
                 for (label, hint, icon) in [
                     (Text::Egress, Text::EgressHint, IconName::Globe),
@@ -694,7 +703,21 @@ impl Render for PageView {
                 content = content.child(panels);
             }
             Page::Policy => {
-                content = content.child(muted(t(locale, Text::PolicyHint), cx));
+                let stores = self.stores.clone();
+                content = content.child(
+                    row()
+                        .child(muted(t(locale, Text::PolicyHint), cx))
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("test-all")
+                                .small()
+                                .label(t(locale, Text::TestAll))
+                                .disabled(state.busy)
+                                .on_click(move |_, _, cx| {
+                                    stores.send(AppCommand::TestAllDelays, cx)
+                                }),
+                        ),
+                );
                 for (index, group) in self.stores.proxies.read(cx).0.groups.iter().enumerate() {
                     let mut nodes = row().flex_wrap();
                     for (i, node) in group.nodes.iter().enumerate() {
@@ -786,12 +809,95 @@ impl Render for PageView {
             }
             Page::Profiles => {
                 content = content.child(muted(t(locale, Text::ProfilesHint), cx));
-                for profile in &self.stores.profiles.read(cx).0.profiles {
-                    content = content.child(
-                        card(cx)
+                let (name, source) = self
+                    .profile_inputs
+                    .get_or_insert_with(|| {
+                        (
+                            cx.new(|cx| InputState::new(window, cx)),
+                            cx.new(|cx| InputState::new(window, cx)),
+                        )
+                    })
+                    .clone();
+                let stores = self.stores.clone();
+                content = content.child(
+                    card(cx)
+                        .child(
+                            row()
+                                .child(
+                                    column()
+                                        .w(px(160.))
+                                        .gap_1()
+                                        .child(muted(t(locale, Text::Name), cx))
+                                        .child(Input::new(&name)),
+                                )
+                                .child(
+                                    column()
+                                        .flex_1()
+                                        .gap_1()
+                                        .child(muted(t(locale, Text::Source), cx))
+                                        .child(Input::new(&source)),
+                                ),
+                        )
+                        .child(
+                            Button::new("import")
+                                .small()
+                                .label(t(locale, Text::Import))
+                                .disabled(state.mock || state.busy)
+                                .on_click(move |_, _, cx| {
+                                    stores.send(
+                                        AppCommand::ImportProfile {
+                                            name: name.read(cx).value().to_string(),
+                                            source: source.read(cx).value().to_string(),
+                                        },
+                                        cx,
+                                    )
+                                }),
+                        ),
+                );
+                let profiles = &self.stores.profiles.read(cx).0;
+                for (index, profile) in profiles.profiles.iter().enumerate() {
+                    let selected = profiles.selected.as_ref() == Some(&profile.id);
+                    let stores = self.stores.clone();
+                    let id = profile.id.clone();
+                    let mut profile_card = card(cx).child(
+                        row()
                             .child(profile.name.clone())
-                            .child(muted(profile.source.clone(), cx)),
+                            .child(muted(profile.source.clone(), cx))
+                            .child(div().flex_1())
+                            .child(
+                                Button::new(("activate", index))
+                                    .small()
+                                    .label(t(
+                                        locale,
+                                        if selected {
+                                            Text::Selected
+                                        } else {
+                                            Text::Activate
+                                        },
+                                    ))
+                                    .selected(selected)
+                                    .disabled(state.mock || state.busy || selected)
+                                    .on_click(move |_, _, cx| {
+                                        stores.send(
+                                            AppCommand::ActivateProfile { id: id.clone() },
+                                            cx,
+                                        )
+                                    }),
+                            ),
                     );
+                    if let Some(usage) = &profile.subscription {
+                        profile_card = profile_card.child(
+                            row().child(muted(t(locale, Text::Usage), cx)).child(mono(
+                                format!(
+                                    "{} / {}",
+                                    bytes(usage.upload.saturating_add(usage.download)),
+                                    usage.total.map_or("—".into(), bytes)
+                                ),
+                                cx,
+                            )),
+                        );
+                    }
+                    content = content.child(profile_card);
                 }
                 content = content.child(
                     card(cx)
@@ -836,6 +942,9 @@ impl Render for PageView {
                     );
             }
             Page::Settings => {
+                let start_stores = self.stores.clone();
+                let stop_stores = self.stores.clone();
+                let refresh_stores = self.stores.clone();
                 content = content
                     .child(
                         card(cx).child(t(locale, Text::Appearance)).child(
@@ -861,6 +970,36 @@ impl Render for PageView {
                             .child(t(locale, Text::Core))
                             .child(muted(t(locale, Text::SidecarHint), cx))
                             .child(mono(state.core_version.clone(), cx)),
+                    )
+                    .child(
+                        row()
+                            .child(
+                                Button::new("start-core")
+                                    .small()
+                                    .label(t(locale, Text::StartCore))
+                                    .disabled(state.mock || state.busy)
+                                    .on_click(move |_, _, cx| {
+                                        start_stores.send(AppCommand::StartCore, cx)
+                                    }),
+                            )
+                            .child(
+                                Button::new("stop-core")
+                                    .small()
+                                    .label(t(locale, Text::StopCore))
+                                    .disabled(state.mock || state.busy)
+                                    .on_click(move |_, _, cx| {
+                                        stop_stores.send(AppCommand::StopCore, cx)
+                                    }),
+                            )
+                            .child(
+                                Button::new("refresh")
+                                    .small()
+                                    .label(t(locale, Text::Refresh))
+                                    .disabled(state.busy)
+                                    .on_click(move |_, _, cx| {
+                                        refresh_stores.send(AppCommand::Refresh, cx)
+                                    }),
+                            ),
                     )
                     .child(
                         card(cx)
@@ -899,6 +1038,7 @@ pub fn open_dashboard(cx: &mut App) {
     let stores = cx.global::<AppStores>().clone();
     let task = gpui_kit::open_window(window_options(true, cx), cx, move |window, cx| {
         window.set_window_title("Gale Dashboard");
+        crate::stores::track_window_visibility(window, cx);
         cx.new(|cx| DashboardWindow::new(stores, cx))
     });
     cx.spawn(async move |cx| {

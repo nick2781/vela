@@ -15,6 +15,12 @@ pub enum GaleError {
     Unavailable(String),
     #[error("I/O operation failed: {0}")]
     Io(String),
+    #[error("controller request failed ({status})")]
+    Controller { status: u16 },
+    #[error("controller transport failed")]
+    Transport,
+    #[error("invalid controller response")]
+    Response,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +109,15 @@ pub struct Profile {
     pub id: String,
     pub name: String,
     pub source: String,
+    pub subscription: Option<SubscriptionUsage>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SubscriptionUsage {
+    pub upload: u64,
+    pub download: u64,
+    pub total: Option<u64>,
+    pub expires_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -131,6 +146,8 @@ pub struct SettingsSnapshot {
     pub system_proxy: bool,
     pub tun: bool,
     pub core_version: String,
+    pub mixed_port: u16,
+    pub busy: bool,
     /// An error code or diagnostic; presentation is localized by the UI.
     pub error: Option<String>,
 }
@@ -144,6 +161,8 @@ impl Default for SettingsSnapshot {
             system_proxy: false,
             tun: false,
             core_version: String::new(),
+            mixed_port: 7890,
+            busy: false,
             error: None,
         }
     }
@@ -156,6 +175,11 @@ pub enum AppCommand {
     SetTun(bool),
     SelectProxy { group: String, node: String },
     TestDelay { name: String },
+    TestAllDelays,
+    ImportProfile { source: String, name: String },
+    ActivateProfile { id: String },
+    StartCore,
+    StopCore,
     Disconnect { id: String },
     DisconnectAll,
     ClearHistory,

@@ -15,6 +15,8 @@ workspace = true
 
 [dependencies]
 gale-runtime.workspace = true
+gale-domain.workspace = true
+gale-platform.workspace = true
 gale-ui.workspace = true
 gpui-kit.workspace = true
 anyhow.workspace = true

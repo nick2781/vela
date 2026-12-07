@@ -100,6 +100,20 @@ labels! {
     Waiting => ("Connect a controller to begin", "连接控制器后开始使用"),
     On => ("On", "开"),
     Off => ("Off", "关"),
+    Import => ("Import", "导入"),
+    Name => ("Name", "名称"),
+    Source => ("Subscription URL or absolute local path", "订阅 URL 或本地绝对路径"),
+    Activate => ("Activate", "启用"),
+    Selected => ("Active profile", "当前配置"),
+    StartCore => ("Start core", "启动内核"),
+    StopCore => ("Stop core", "停止内核"),
+    Refresh => ("Refresh", "刷新"),
+    TestAll => ("Test all", "全部测速"),
+    Working => ("Working…", "处理中…"),
+    Usage => ("Subscription usage", "订阅用量"),
+    Expires => ("Expiry (Unix time)", "到期时间（Unix）"),
+    Quit => ("Quit Gale", "退出 Gale"),
+    OpenMain => ("Open Gale", "打开 Gale"),
 }
 
 #[cfg(test)]

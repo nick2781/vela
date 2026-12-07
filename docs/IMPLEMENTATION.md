@@ -1,6 +1,6 @@
 # Implementation and verification
 
-## Phase 0
+## Phase 0 baseline (`19a8adb`)
 
 The eight-crate workspace uses Rust 1.100.1 and inherited workspace lints.
 The Tokio owner lives in `gale-app`; shutdown uses `shutdown_background`, so
@@ -68,7 +68,7 @@ alternates sidebar widths, themes, and languages, verifies live telemetry and
 two windows, then exits. It does not substitute for a Windows native run or a
 manual check of every pointer and keyboard interaction.
 
-### Deferred acceptance
+### Deferred acceptance at the Phase 0 checkpoint
 
 Windows native build and UI execution remain unverified until run on Windows.
 The Phase 0 platform controller returns an explicit unavailable error; the
@@ -89,3 +89,112 @@ probe (`gpui-kit-font-that-is-not-installed`, in `theme/mono_font.rs`); it falls
 back to the installed font and is not an application startup error. GUI runs
 need the desktop session outside the execution sandbox. Window screenshot
 capture was unavailable on this host, so no visual screenshot is claimed.
+
+## Phase 1 foundation
+
+### Implemented path
+
+- `gale-mihomo`: authenticated HTTP(S)/WS client plus Unix Socket and Windows
+  Named Pipe transports. Typed version/config/proxy/rule/latency/disconnection
+  operations share a bounded generic REST method. WebSocket feeds reconnect with
+  250ms–30s backoff. Responses and WS messages are capped at 16 MiB.
+- `gale-config`: isolated profile index, local/HTTP(S) import, subscription usage
+  header parsing, budgeted YAML parsing including anchors, recursive merge, and
+  runtime injection. Arrays replace previous arrays. Every config write and
+  backup uses temporary-file sync + atomic replacement. Files are private on
+  Unix. Destination checks reject literal or symlink-resolved Verge directories.
+- `gale-service`: separate Release/Alpha executable paths, custom executable,
+  native `mihomo -t` validation, owned sidecar start/stop and bounded crash restart.
+  Validation precedes replacing runtime configuration. A failed reload restores
+  the previous file and leaves the selected profile unchanged.
+- `gale-runtime`: four background streams feed a bounded event queue and a
+  separate aggregation task. Slow imports and latency tests do not stop telemetry
+  or 100ms log batching. A pool runs at most eight latency requests concurrently.
+  Only acknowledged controller changes update UI control state. Sensitive logs
+  redact bearer/token/password entries, known secrets and URL query strings.
+- `gale-platform`: macOS network-service proxy controller and Windows HKCU/WinINet
+  controller keep saved state for normal restoration. Basic `tray-icon` + `muda`
+  menus open Gale/Dashboard, toggle proxy and quit, with bilingual labels. The
+  generated bitmap is an OS tray asset, never an in-app UI icon.
+- `gale-ui`: live overview/graphs, policy cards with selection/latency actions,
+  virtual requests plus Inspector/disconnect, profile import/activation/usage,
+  and basic core controls. All I/O remains behind `RuntimeHandle`. Views create
+  telemetry observers only when they render charts. When GPUI reports all
+  windows hidden/occluded, bridges keep latest values without notifying views;
+  1Hz telemetry remains available to the tray. Visibility restoration notifies
+  the seven slices once so views catch up.
+- `gale-app`: `--controller`, `--core`, `--alpha`, `GALE_CONTROLLER_SECRET` and
+  `GALE_HOME`. Normal app/menu/last-window quit waits asynchronously for runtime
+  cleanup before asking GPUI to exit. External cores are never stopped by Gale.
+
+Managed TUN enablement returns an explicit unavailable error until the Phase 3
+privileged backend. No UI or startup path silently promotes privileges. Mock
+mode remains fully offline and simulates controls without mutating host state.
+
+### Validation receipt (2026-12-07, Apple Silicon macOS)
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Passed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Passed |
+| `cargo test --workspace` | 13 passed; real-core test intentionally opt-in |
+| `python3 scripts/check-boundaries.py` | Passed, six transitive GPUI-free core graphs |
+| Native `--mock --smoke-test` | Passed, tray initialized, revision 5, two windows |
+| Native `--core … --smoke-test` | Passed, tray initialized, revision 5, two windows, connected |
+| Six-core-crate Windows MSVC target check | Passed |
+| Full Windows UI cross-check | Blocked by missing Windows SDK C headers for Tree-sitter |
+| Native Windows execution | Not run |
+
+`gale-mihomo` protocol fixtures exercise REST mutations, Bearer rejection and all
+four WS feeds over both loopback TCP and Unix Socket. Runtime integration checks
+command-to-store updates, live traffic, invalid-profile retention and shutdown.
+The repository test also checks backups, permissions and symlink protection.
+System-proxy unit tests use fixture text and never mutate real host settings.
+
+An opt-in E2E ran against official **Mihomo v1.19.34** (darwin arm64), with its
+compressed asset verified against the release asset SHA-256
+`1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c`.
+The test uses a temporary Gale home, random loopback ports, and an explicit
+per-request proxy. It proves owned sidecar startup/UDS, actual DIRECT forwarding,
+REJECT blocking and recovery, mode changes, HTTP subscription download and usage
+header parsing, valid hot reload, rejected `mihomo -t` validation preserving the
+active configuration, and closing the owned core on shutdown. It does not
+exercise host system-proxy changes or a real commercial subscription.
+
+```sh
+GALE_TEST_MIHOMO=/absolute/path/to/mihomo \
+  cargo test -p gale-runtime --test real_mihomo -- --ignored --nocapture
+
+cargo check --target x86_64-pc-windows-msvc \
+  -p gale-domain -p gale-mihomo -p gale-config \
+  -p gale-service -p gale-platform -p gale-runtime
+```
+
+The native real-core smoke home was `/private/tmp/gale-native-2dwcftt_` with mixed
+port `55926`; its GUI run exited after acceptance. The temporary downloaded core
+is `/private/tmp/gale-phase1-core/mihomo`. Raw local validation logs are under
+`/private/tmp/gale-*.log`; no credentials or raw profile contents are committed.
+
+Protocol decisions were checked against the [Mihomo API documentation](https://wiki.metacubex.one/api/).
+
+### Work remaining before Phase 1 completion
+
+- Native Windows build/run, Named Pipe server integration, tray interactions,
+  and real macOS/Windows system-proxy enable/restore acceptance. The Windows core
+  type check is not a native runtime receipt. macOS proxy restoration restores
+  on/off state and previous configured servers; empty disabled endpoints may
+  retain the inactive Gale address.
+- Complete the protocol mock's mutable lifecycle/provider/error/reconnect cases;
+  the current protocol server is an acceptance fixture, while `--mock` uses the
+  deterministic source directly. Run broader reconnect and crash-restart tests.
+- Subscription refresh/remove/rename and richer connection metadata, filters,
+  latency/error presentation and profile diagnostics. The Phase 0 tools/editor
+  placeholders remain for Phase 2. Theme/locale preferences are not persisted.
+- Validate real subscription authentication/proxy protocols and WAN traffic on
+  both platforms. Current forwarding receipt is controlled loopback HTTP.
+- Harden forced/native OS termination and crash recovery of proxy ownership.
+  GPUI's emergency quit callback has a 200ms budget; normal Gale quit runs cleanup
+  before that callback, but hard kills cannot await restoration. Native
+  minimize/resume and idle CPU measurements still need performance acceptance.
+
+Phase 1 remains in progress; Phase 2–4 features have not been marked complete.
