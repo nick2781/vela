@@ -1,0 +1,221 @@
+# Gale — 基于 GPUI + `gpui-kit` 的 Surge 风格 Mihomo / Clash Verge Rev 客户端完整架构与实施蓝图
+
+> **定位**：面向 **macOS + Windows** 的原生高性能代理与网络观测客户端。底层兼容 **Mihomo (Clash.Meta)**、`clash-verge-service` 特权服务及 **Clash Verge Rev** 配置/覆写生态（含 YAML Merge 与 `boa_engine` JS 覆写）；前端基于 `gpui-kit` 打造对标 **Surge for Mac (5/6)** 的高密度视觉与实时观测体验。
+
+---
+
+## 1. 核心决策与产品边界
+
+| 维度 | 最终约定 |
+| :--- | :--- |
+| **项目命名** | **Gale**（Workspace crate 前缀 `gale-*`，主二进制 `gale`，应用标识 `dev.gale.app`） |
+| **仓库策略** | 独立新仓库，干净 Cargo Workspace；不引入 Tauri，兼容 Mihomo IPC、`clash-verge-service` 协议与 Clash Verge Rev 配置结构 |
+| **目标平台** | **macOS + Windows 优先**（双端一等公民：IPC、系统代理、托盘、标题栏、开机自启）；Linux 暂缓，保留 trait 边界 |
+| **内核托管** | 与 Clash Verge Rev 保持一致：Sidecar + 特权 Service 模式、支持 Mihomo Release/Alpha 内核管理与自定义路径、开发期支持 `--mock` 与 `--controller` |
+| **覆写能力** | 保留完整覆写链：Global/Profile **YAML Merge** + **`boa_engine` JS Script**（`main(config, profileName)`） |
+| **数据目录** | 默认独立目录（支持 `GALE_HOME` 覆写）+ **只读一键导入** Clash Verge Rev 配置，绝不并发写坏用户现有生产环境 |
+| **UI 图标约束** | **应用内所有 UI 图标 100% 仅使用 `gpui-kit` 内置图标（`gpui_kit::assets::Assets` / `IconName`）**，禁止添加任何自定义业务 SVG 图标资源；外部仅需一套 App Icon（及衍生托盘图标） |
+| **国际化** | 原生内置 **中/英双语（`zh-CN` / `en`）**，默认跟随系统语言，Settings 支持即时切换，保证中英文排版均紧凑不溢出 |
+| **功能范围** | **核心流量代理 + 实时观测 + A 类全部 Surge 周边工具**；不做超出 Mihomo 边界的 HTTPS MITM 解密抓包、HTTP Rewrite/Mock、Surge Ponte 与 DHCP 旁路由（transport 层天然预留远程 Mihomo Controller 连接能力） |
+
+---
+
+## 2. 总体架构与 Cargo Workspace 划分
+
+### 2.1 分层架构图
+
+```mermaid
+flowchart TD
+    subgraph UI["UI Layer (GPUI Foreground Thread)"]
+        APP["gale-app<br/>入口 / CLI / 单实例 / 多窗口 / 托盘编排"]
+        GUI["gale-ui<br/>MainWindow / DashboardWindow / Editor / i18n / Theme"]
+        STORE["Fine-Grained GPUI Entities<br/>Telemetry | Proxy | Connection | Rule | Profile | Log | Settings"]
+        APP --> GUI
+        GUI --> STORE
+    end
+
+    subgraph RT["Async Runtime Bridge (Tokio Multi-Thread)"]
+        RUNTIME["gale-runtime<br/>Command Bus / WS 节流聚合 / 环形缓冲 / 并发测速池"]
+    end
+
+    subgraph CORE["Pure Rust Core Crates (Zero GPUI Dependency)"]
+        MIHOMO["gale-mihomo<br/>REST + WS Client (Unix Socket / Named Pipe / TCP) + Mock"]
+        SVC["gale-service<br/>Sidecar 生命周期 + clash-verge-service IPC + 内核管理"]
+        CFG["gale-config<br/>GALE_HOME / YAML+Merge+boa_engine JS 覆写 / 原子写 / 导入器"]
+        PLAT["gale-platform<br/>macOS & Windows: Sysproxy / Tray / AutoLaunch / SingleInstance / SSID"]
+        DOM["gale-domain<br/>纯领域模型 / DTO / AppCommand / AppEvent / GaleError"]
+    end
+
+    subgraph EXT["External Processes & OS"]
+        KERNEL["Mihomo Core (Sidecar or Service)"]
+        DAEMON["clash-verge-service (Privileged Helper)"]
+        OS["macOS / Windows OS"]
+    end
+
+    STORE <-->|"mpsc AppCommand / watch & coalesced AppEvent"| RUNTIME
+    APP --> PLAT
+    RUNTIME --> MIHOMO
+    RUNTIME --> SVC
+    RUNTIME --> CFG
+    RUNTIME --> PLAT
+    MIHOMO --> DOM
+    SVC --> DOM
+    CFG --> DOM
+    PLAT --> DOM
+    GUI --> DOM
+
+    MIHOMO <-->|"UDS / Named Pipe / HTTP+WS"| KERNEL
+    SVC <-->|"Service IPC"| DAEMON
+    DAEMON --> KERNEL
+    SVC -->|"spawn (Sidecar)"| KERNEL
+    PLAT <--> OS
+```
+
+### 2.2 Crate 职责与依赖边界
+
+| Crate | 职责 | 允许的内部依赖 | 禁止依赖 |
+| :--- | :--- | :--- | :--- |
+| `gale-domain` | 纯领域类型、状态机、命令/事件契约、错误定义 | 无 | `gpui-kit`, `tokio`, OS/IO crate |
+| `gale-mihomo` | Mihomo REST + WS 传输层（UDS / Named Pipe / TCP）、自动重连、Mock Server | `gale-domain` | `gpui-kit` |
+| `gale-service` | Sidecar 启停守护、`clash-verge-service-ipc` 协议适配、Mihomo Release/Alpha 管理 | `gale-domain`, `gale-mihomo` | `gpui-kit` |
+| `gale-config` | 配置目录管理、原子写盘、订阅下载、`YAML Merge` + `boa_engine` JS 覆写链、Clash Verge Rev 只读导入 | `gale-domain` | `gpui-kit` |
+| `gale-platform` | macOS & Windows 平台抽象：Sysproxy + Guard、Tray/Menubar、AutoLaunch、SingleInstance/DeepLink、Wi-Fi SSID 监测 | `gale-domain` | `gpui-kit` |
+| `gale-runtime` | Tokio 引擎、WS 消费与节流聚合、环形日志/历史连接缓冲、测速并发池、出口 IP/解锁检测任务 | 全部非 UI crate | `gpui-kit` |
+| `gale-ui` | GPUI + `gpui-kit` 界面、7 个独立 `Entity` Store、双语 i18n、Surge 主题 Token、主窗口/Dashboard/编辑器 | `gale-domain`, `gale-runtime` | 直接文件/网络/子进程 I/O |
+| `gale-app` | 桌面入口、CLI（`--mock` / `--controller`）、tracing 初始化、单实例、Tokio ↔ GPUI 组装 | 全部内部 crate | 业务渲染细节 |
+
+---
+
+## 3. Rust + GPUI + `gpui-kit` 最佳实践规范
+
+1. **单一 `gpui-kit` 入口**：
+   - Workspace 统一锁定 `gpui-kit = "0.13.0"`（开启 `tree-sitter-yaml`、`tree-sitter-javascript`），通过 `gpui_kit::*`、`gpui_kit::component::*`、`gpui_kit::assets::Assets` 使用框架与图标。
+   - **严禁**额外手动引入版本不一致的 `gpui` / `gpui-component` / `gpui-tray`。
+2. **零自定义 UI 图标**：
+   - 应用启动直接 `.with_assets(gpui_kit::assets::AllAssets)`（内嵌完整 Lucide 图标集），全部界面图标只使用 `gpui-kit` 提供的 `IconName`，严禁添加任何自定义业务 SVG/图标资源。
+   - 标题栏复用 `gpui_kit::component::TitleBar`（`TitleBar::new()` + `TitleBar::title_bar_options()`），自动适配 macOS 红绿灯留白与 Windows 窗口控制按钮；`gpui_kit::open_window(...)` 返回 `Task`，需 `.detach()` 或异步处理错误。
+3. **Tokio ↔ GPUI 严格隔离与背压节流**：
+   - UI 主线程零阻塞：所有网络、磁盘、YAML 解析、JS 脚本求值在 `gale-runtime` Tokio 线程池运行。
+   - `/traffic` & `/memory`：1Hz 写入 300 格环形缓冲（5 分钟窗口），通过 `watch` 通道投递最新快照。
+   - `/connections`：Tokio 侧完成活跃/历史（上限 2,000）diff、搜索小写索引预计算、按 Process/Domain/Policy 聚合排行，仅版本号递增时唤醒 UI。
+   - `/logs`：Tokio 侧有界环形缓冲（上限 5,000），每 100ms 批量 flush，禁止逐条 `cx.notify()`。
+4. **细粒度 GPUI `Entity` 状态切片**：
+   - 拆分为 `TelemetryStore`、`ProxyStore`、`ConnectionStore`、`RuleStore`、`ProfileStore`、`LogStore`、`SettingsStore`，挂载于 `Global` 的 `AppStores`。
+   - 每个视图仅 `cx.observe` 自身关心的 Store；当所有窗口隐藏时暂停非必要 UI 推送（仅保留 1Hz 速率供 macOS 状态栏更新）。
+5. **大列表虚拟化与等宽数字**：
+   - `Requests`、`Rules`、`Logs` 强制使用虚拟滚动列表/表格；所有网速、延迟、字节、IP、端口、时长采用等宽字体右对齐。
+6. **Rust 质量与安全红线**：
+   - `unsafe_op_in_unsafe_fn = "deny"`，`clippy::dbg_macro = "deny"`，`unwrap_used`/`expect_used`/`panic` 设为 warning（生产路径禁止随意 unwrap）。
+   - 配置写盘统一原子替换（`.tmp` → `sync_all` → `rename`）+ 写前备份。
+   - 日志自动脱敏订阅 token、Mihomo secret 和 Authorization 头。
+
+---
+
+## 4. Surge 风格 UI/UX 与 A 类功能完整设计
+
+### 4.1 视觉语言
+- 依托 `gpui-kit` 语义化 `Theme`（Light / Dark 跟随系统或手动切换），采用低饱和冷灰层级 + `1px` 细边框卡片 + `8px` 圆角，克制利落。
+- 语义色：延迟 `<150ms` 绿 / `150-400ms` 琥珀 / `>400ms` 珊瑚红 / 超时灰红；模式 `Rule` 蓝 / `Global` 紫 / `Direct` 绿。
+
+### 4.2 主窗口布局（Main Window，默认 `1180×760`，最小 `920×620`）
+- **顶部融合标题栏（`40px`）**：
+  - macOS 融合红绿灯（左侧留白）；Windows 隐藏原生边框并自绘右侧窗口控制按钮与可拖拽区。
+  - 集成最高频控件：Profile 切换器、Outbound Mode 分段控件（`Direct | Rule | Global`）、`System Proxy` & `Enhanced (TUN)` 胶囊开关、实时 `↑/↓` 速率胶囊（点击打开独立 Dashboard）、主题/语言快捷入口。
+- **左侧导航栏（`210px`，可折叠）**：
+  - `Overview`（总览）、`Policy`（策略组）、`Requests`（实时请求 + 活跃数角标）、`Rules`（规则与测试）、`Profiles`（配置与编辑器）、`Logs & Tools`（日志与网络工具）
+  - 底部固定：`Dashboard`（打开独立监控窗）、`Settings`、内核状态小灯（模式 + Mihomo 版本）。
+
+### 4.3 七大页面与 A 类能力映射
+1. **Overview（总览）**：
+   - 核心状态控制卡（Outbound Mode、System Proxy、Enhanced Mode/TUN、Core & Service 健康状态）；
+   - 5 分钟实时上下行吞吐折线/面积图 + 累计流量与内核内存；
+   - Surge Panel 风格信息卡片：订阅剩余流量与到期日、当前公网出口 IP / 地理 / ASN 检测、**流媒体 & AI 服务解锁检测**（Netflix / YouTube / ChatGPT / Claude 等）、局域网共享信息卡（LAN IP、端口、一键生成局域网代理二维码）、当前 Wi-Fi SSID 与联动规则命中状态。
+2. **Policy（策略）**：
+   - 搜索、全部测速、展开/折叠全部、按默认/延迟排序、视图密度切换；
+   - 策略组卡片区块：显示策略类型与解析后的最终链（如 `Proxy → HK-Auto → HK-01`），组内 3-4 列自适应节点卡片（协议标签、右对齐等宽延迟、选中高亮、悬停单节点测速）；
+   - `Proxy Providers` 标签页（节点数、订阅余量、一键更新）。
+3. **Requests（请求/连接）**：
+   - `Active` / `History` 分段、结构化过滤（`host:` `process:` `rule:` `policy:`）、暂停刷新、清空历史、断开全部连接；
+   - `h_resizable` 左右分栏：左侧虚拟滚动表（时间、类型、Host:Port、进程、规则、代理链、上传/下载、时长），右侧 **Request Inspector**（完整连接详情、Rule Payload、Chain 路径、实时流量、快捷复制 / 断连 / 一键生成直连或代理规则草稿）。
+4. **Rules（规则）**：
+   - 规则搜索、类型筛选、**Rule Tester（输入域名/IP 预览命中规则与出站策略）**；
+   - 虚拟滚动规则表 + `Rule Providers` 标签页（行为、格式、规则数、更新时间、一键更新）。
+5. **Profiles（配置与内置编辑器）**：
+   - 左侧订阅/本地 Profile 列表（流量进度条、过期日、更新时间、右键操作、URL/本地导入、Clash Verge Rev 只读导入）；
+   - 右侧 **`gpui-kit` CodeEditor**（启用 YAML & JavaScript Tree-sitter 高亮）：四标签 `Profile YAML` / `Merge Override` / `JS Script` / `Effective Runtime YAML (只读)`；
+   - 底部可折叠 Diagnostics 面板（YAML 语法错误、JS `console.log` 与异常栈、Mihomo `-t` 校验结果），`Cmd/Ctrl+S` 保存校验并热重载。
+6. **Logs & Tools（日志与诊断工具）**：
+   - Tab 1：虚拟滚动实时日志流（级别过滤、关键词检索、暂停、清空、导出）；
+   - Tab 2：DNS 查询（`/dns/query`）、本地 Hosts 映射查看与编辑、刷新 FakeIP 缓存、节点连通性诊断、打开数据目录。
+7. **Settings（设置）**：
+   - `Core & Service`（对齐 Clash Verge Rev：Release/Alpha 内核切换与更新、自定义路径、Sidecar/Service 切换、服务安装/卸载/重启）；
+   - `Network & Ports`（Mixed Port、Allow LAN、IPv6、External Controller）；
+   - `TUN & DNS`（Stack、Auto Route、Strict Route、DNS Hijack）；
+   - `System Proxy & Automation`（Bypass 列表、Sysproxy Guard 守护、**Wi-Fi SSID 网络联动规则**、开机自启）；
+   - `Appearance & Tray`（Light/Dark/System、中英双语、窗口关闭行为、macOS 状态栏网速 & Accessory 隐藏 Dock、Windows 托盘行为）；
+   - `Data & Migration`（`GALE_HOME`、备份恢复、Clash Verge Rev 一键只读导入）；
+   - `Shortcuts`（快捷键速查）。
+
+### 4.4 独立 Dashboard 窗口
+- 独立 `gpui_kit::open_window` 多窗口实例，支持置顶与几何记忆，零重复拉流（共享 `TelemetryStore` 与 `ConnectionStore`）。
+- 顶部实时速率/连接数/内存 KPI + 双曲线吞吐图；中部 Tab 聚合排行（`Live Requests` / `By Process` / `By Domain` / `By Policy`）；右侧共享 Request Inspector 抽屉。
+
+### 4.5 系统托盘 / 菜单栏（macOS + Windows）
+- 在 `gale-platform::tray` 使用 `tray-icon` + `muda` 封装，在 `gpui_kit::application().run` 主线程内初始化。
+- **macOS**：支持 `NSApplicationActivationPolicy::Accessory` 后台常驻、菜单栏实时网速文本开关（1Hz 节流）、原生层级菜单（模式 / 策略组选节点 / System Proxy / TUN / 打开主窗口 / 打开 Dashboard / 更新当前订阅 / 退出）。
+- **Windows**：托盘图标状态切换 + Tooltip 网速显示 + 左键唤起主窗口（或可选任务栏无边框 Quick Popover）+ 右键原生菜单。
+
+### 4.6 全局快捷键 & Command Palette
+- `Cmd/Ctrl + K`：`gpui-kit` Command Palette（模糊搜索切节点、切模式、切 Profile、开关代理/TUN、跳转页面、刷新订阅）。
+- `Cmd/Ctrl + 1..7` 切页面；`Cmd/Ctrl + Shift + D` 开 Dashboard；`Cmd/Ctrl + S` 保存重载；`Cmd/Ctrl + W` 隐藏窗口保活。
+
+---
+
+## 5. 后端核心与 Clash Verge Rev 兼容性设计
+
+1. **Mihomo 通信层 (`gale-mihomo`)**：
+   - 首选本地 IPC（macOS Unix Domain Socket / Windows Named Pipe `\\.\pipe\gale-mihomo`），支持 TCP HTTP/WS 回退与外部 `--controller` 直连。
+   - 完整 REST + WS 封装，自动指数退避重连，内置高仿真 `MockMihomoServer`。
+2. **内核与特权服务 (`gale-service`)**：
+   - 对齐 Clash Verge Rev：支持 Sidecar 模式与 `clash-verge-service-ipc` 特权 Service 模式（用于无缝 TUN）；支持 Release/Alpha 内核路径探测、版本检测与在线更新。
+3. **配置与覆写流水线 (`gale-config`)**：
+   - 默认路径：macOS `~/Library/Application Support/dev.gale.app/`，Windows `%APPDATA%\Gale\`，支持 `GALE_HOME` 覆写。
+   - 合成流水线：`Base Profile YAML` → `Global Merge YAML` → `Profile Merge YAML` → `Global JS (boa_engine)` → `Profile JS (boa_engine)` → `Runtime Injections (IPC/Port/TUN/DNS/Hosts/Secret)` → `Mihomo -t 校验` → 原子写 `runtime-config.yaml` → `PUT /configs?force=true` 热重载。
+   - `boa_engine` 强制限步/超时，捕获 `console.*` 输出并结构化返回 Diagnostics。
+
+---
+
+## 6. 分阶段实施路线图（Codex 执行清单）
+
+### Phase 0：Workspace 脚手架与 `gpui-kit` Surge 壳（Codex 起始里程碑）
+- 初始化 8 Crate Workspace（`gale-domain`, `gale-mihomo`, `gale-service`, `gale-config`, `gale-platform`, `gale-runtime`, `gale-ui`, `gale-app`）、Workspace lints（`unsafe_op_in_unsafe_fn = "deny"`、`clippy::dbg_macro = "deny"`、`unwrap_used`/`expect_used`/`panic` 设为 warning）。
+- 接入 `gpui-kit = "0.13.0"`（启用 `tree-sitter-yaml`、`tree-sitter-javascript`）与 `AllAssets`、实现中英双语 `i18n`、7 个细粒度 `Entity` Store 骨架、`gale-ui` Surge 风格主窗口壳（`TitleBar` + 折叠侧边栏 + 7 个占位页 + Light/Dark 切换）+ 独立 Dashboard 窗口原型、`--mock` 启动验证。
+- **验收**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿；`cargo run -p gale-app -- --mock` 正常打开窗口。
+
+### Phase 1：MVP 核心代理闭环
+- `gale-mihomo` 真实 IPC（UDS / Named Pipe）+ HTTP/WS 客户端与完整 `MockMihomoServer`。
+- `gale-config` 订阅下载（含 `subscription-userinfo` 解析）、YAML Merge 覆写合成与配置校验。
+- `gale-service` Mihomo Sidecar 启停/重载/守护与内核路径管理。
+- `gale-platform` macOS & Windows 系统代理开关与基础托盘菜单。
+- `gale-runtime` Tokio 流节流汇聚与并发测速池。
+- `gale-ui` 接入真实状态切片：Overview 实时曲线、Policy 节点卡片与测速切换、Requests 虚拟滚动表 + Inspector、Profiles 订阅管理、Settings 基础页。
+- **验收**：`cargo test --workspace` 全绿；`--mock` 流畅演示；连接真实 Mihomo 可完成订阅导入、测速选节点与系统代理转发。
+
+### Phase 2：完整 Surge 体验、Dashboard、编辑器与 A 类工具
+- 独立 **Dashboard 窗口**（实时双曲线 + 按 Process/Domain/Policy 聚合排行 + 共享 Inspector）。
+- Profiles 内置 **`gpui-kit` CodeEditor**（YAML/JS 高亮、四标签切换、Diagnostics 面板）+ **`boa_engine` JS 覆写引擎**。
+- **Rules 页**（虚拟滚动 + Rule Tester + Rule Providers）与 **Logs & Tools 页**（100ms 批刷日志 + DNS 查询 + 本地 Hosts + FakeIP 刷新）。
+- **Overview 增强面板**：出口 IP/ASN 检测、流媒体/AI 解锁检测、LAN 代理二维码卡片。
+- **Command Palette（`Cmd/Ctrl+K`）** 与 **Clash Verge Rev 一键只读导入器**。
+- **验收**：双窗口共享数据零重复 WS；编辑器报错精准高亮且不破坏运行配置；`boa_engine` 正常改写与超时保护单测全绿。
+
+### Phase 3：特权 Service 模式、TUN 增强与系统深度集成
+- 接入 `clash-verge-service-ipc` 实现 macOS / Windows 特权 Service 安装/卸载/状态管理与无感 **TUN 增强模式**。
+- 托盘完整化：动态策略组子菜单、macOS Accessory 后台保活与状态栏 1Hz 实时网速、Windows 托盘 Quick Popover。
+- **Wi-Fi SSID 网络环境自动联动**、System Proxy Guard 守护、单实例进程锁、`clash://install-config` Deep Link、开机自启、Mihomo Release/Alpha 在线更新。
+- **验收**：非管理员启动 GUI 可通过 Service 模式正常开启 TUN；关窗保活与托盘秒级恢复正常。
+
+### Phase 4：性能压测、容错加固与双端打包
+- 高压 Mock（10,000 历史连接 + 5,000 日志 + 200 节点）帧率、内存与隐藏窗口待机 CPU 压测。
+- 崩溃/配置损坏自动回滚恢复、macOS `.app`/`.dmg` 与 Windows `.msi`/`.exe` 打包脚本及 GitHub Actions CI。
+- **验收**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿，高压无内存泄漏。
