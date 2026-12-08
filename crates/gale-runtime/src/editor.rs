@@ -8,6 +8,7 @@ use serde_json::Value;
 pub(super) struct CompiledProfile {
     pub yaml: String,
     pub preview: String,
+    pub hosts: String,
     pub diagnostics: Vec<ProfileDiagnostic>,
 }
 
@@ -22,11 +23,16 @@ pub(super) fn compile(
         injections,
         &mut diagnostics,
     )
-    .and_then(|value| Ok((encode_yaml(&value)?, effective_preview(value)?)))
-    {
-        Ok((yaml, preview)) => Ok(CompiledProfile {
+    .and_then(|value| {
+        let hosts = value
+            .get("hosts")
+            .map_or_else(|| Ok(String::new()), encode_yaml)?;
+        Ok((encode_yaml(&value)?, effective_preview(value)?, hosts))
+    }) {
+        Ok((yaml, preview, hosts)) => Ok(CompiledProfile {
             yaml,
             preview,
+            hosts,
             diagnostics,
         }),
         Err(error) => {
@@ -48,6 +54,7 @@ pub(super) fn populate_preview(
     match compile(&workspace, injections) {
         Ok(compiled) => {
             workspace.effective = Some(compiled.preview);
+            workspace.effective_hosts = Some(compiled.hosts);
             workspace.diagnostics = compiled.diagnostics;
         }
         Err(diagnostics) => workspace.diagnostics = diagnostics,
@@ -96,6 +103,7 @@ pub(super) fn demo_workspace(
         name: "Gale Demo".into(),
         documents,
         effective: None,
+        effective_hosts: None,
         diagnostics: Vec::new(),
     })
 }

@@ -1,5 +1,6 @@
 mod appearance;
 mod dashboard;
+mod hosts;
 mod migration;
 mod network_tools;
 mod palette;
@@ -203,6 +204,11 @@ impl MainWindow {
             && let Some(editor) = self.profiles.read(cx).profile_editor.clone()
         {
             editor.update(cx, |editor, cx| editor.save(cx));
+        }
+        if self.page == Page::Logs
+            && let Some(tools) = self.content.read(cx).network_tools.clone()
+        {
+            tools.update(cx, |tools, cx| tools.save_hosts(cx));
         }
     }
 
@@ -1173,6 +1179,7 @@ impl Render for PageView {
                 let start_stores = self.stores.clone();
                 let stop_stores = self.stores.clone();
                 let refresh_stores = self.stores.clone();
+                let data_stores = self.stores.clone();
                 content = content
                     .child(
                         card(cx).child(t(locale, Text::Appearance)).child(
@@ -1232,7 +1239,18 @@ impl Render for PageView {
                     .child(
                         card(cx)
                             .child(t(locale, Text::Data))
-                            .child(muted(t(locale, Text::DataHint), cx)),
+                            .child(muted(t(locale, Text::DataHint), cx))
+                            .child(
+                                Button::new("settings-data-folder")
+                                    .small()
+                                    .ghost()
+                                    .icon(IconName::FolderOpen)
+                                    .label(t(locale, Text::OpenDataDirectory))
+                                    .disabled(state.mock)
+                                    .on_click(move |_, _, cx| {
+                                        data_stores.send(AppCommand::OpenDataDirectory, cx)
+                                    }),
+                            ),
                     )
                     .children(self.migration.clone());
             }

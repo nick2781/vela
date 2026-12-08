@@ -311,8 +311,16 @@ update times and any reported subscription usage. Each entry can ask Mihomo
 to refresh its source. Real-core tests cover an inline rule provider and a
 file-backed node provider whose entry count changes after refresh.
 
-Remaining macOS work includes a dedicated Hosts editor, public-IP and service
-availability checks, and LAN sharing and QR.
+Logs & Tools also includes a Hosts editor. Gale applies these YAML entries
+after profile Merge and JavaScript overrides and displays the effective
+mappings next to the editable source. Save and Cmd/Ctrl+S share profile
+validation and rollback. The file lives in Gale's data directory. A real
+Mihomo test confirms an invalid edit is rejected and an accepted mapping
+routes a domain to a loopback HTTP service. The data folder can be opened
+from Logs & Tools or Settings.
+
+Remaining macOS work includes public-IP and service availability checks and
+LAN sharing and QR.
 The privileged
 Service, TUN, Wi-Fi automation, system proxy guard, full tray and login startup
 are future milestones, along with sustained performance testing and notarized

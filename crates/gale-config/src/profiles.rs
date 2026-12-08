@@ -411,6 +411,7 @@ impl ProfileRepository {
             ProfileDocument::ProfileMerge => self.profile_path(id, "merge.yaml"),
             ProfileDocument::GlobalScript => Ok(self.root.join("global.js")),
             ProfileDocument::ProfileScript => self.profile_path(id, "js"),
+            ProfileDocument::LocalHosts => Ok(self.root.join("hosts.yaml")),
         }
     }
     fn read_document(&self, id: &str, document: ProfileDocument) -> Result<String, GaleError> {
@@ -442,6 +443,7 @@ impl ProfileRepository {
             name: self.profile_name(id)?,
             documents: self.documents(id, None)?,
             effective: None,
+            effective_hosts: None,
             diagnostics: Vec::new(),
         })
     }

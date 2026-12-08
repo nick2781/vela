@@ -179,6 +179,69 @@ async fn queries_dns_and_flushes_caches_over_the_managed_controller()
             .iter()
             .any(|answer| answer.ttl == 60 && answer.data == "192.0.2.42")
     );
+    let selected = handle
+        .profiles
+        .borrow()
+        .selected
+        .clone()
+        .ok_or("missing profile")?;
+    let workspace = handle.open_profile_editor(selected.clone()).await?;
+    let invalid = handle
+        .save_profile_document(ProfileEdit {
+            id: selected.clone(),
+            document: ProfileDocument::LocalHosts,
+            previous: workspace.documents[ProfileDocument::LocalHosts].clone(),
+            source: "gale-fixture.test: [null]".into(),
+        })
+        .await?;
+    assert!(invalid.effective_hosts.is_none());
+    let mapping = "gale-fixture.test: 127.0.0.1\n";
+    let saved = handle
+        .save_profile_document(ProfileEdit {
+            id: selected,
+            document: ProfileDocument::LocalHosts,
+            previous: workspace.documents[ProfileDocument::LocalHosts].clone(),
+            source: mapping.into(),
+        })
+        .await?;
+    assert!(saved.reloaded);
+    assert!(
+        saved
+            .effective_hosts
+            .is_some_and(|yaml| yaml.contains("127.0.0.1"))
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.root().join("hosts.yaml"))?,
+        mapping
+    );
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = origin.local_addr()?.port();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = origin.accept().await?;
+        let mut request = [0_u8; 1024];
+        if stream.read(&mut request).await? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nhosts-ok")
+            .await
+    });
+    let mixed_port = handle.settings.borrow().mixed_port;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .proxy(reqwest::Proxy::http(format!(
+            "http://127.0.0.1:{mixed_port}"
+        ))?)
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let answer = client
+        .get(format!("http://gale-fixture.test:{port}/"))
+        .send()
+        .await?
+        .text()
+        .await?;
+    assert_eq!(answer, "hosts-ok");
+    server.await??;
     handle.flush_resolver_cache(ResolverCache::Dns).await?;
     handle.flush_resolver_cache(ResolverCache::FakeIp).await?;
     handle.shutdown().await;

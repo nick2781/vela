@@ -50,6 +50,36 @@ pub(super) async fn export_logs(
     .await
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(super) async fn open_data_directory(path: &std::path::Path) -> Result<(), GaleError> {
+    let program = if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else {
+        "explorer.exe"
+    };
+    let status = tokio::process::Command::new(program)
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await
+        .map_err(|error| GaleError::Io(error.kind().to_string()))?;
+    if cfg!(target_os = "macos") && !status.success() {
+        return Err(GaleError::Unavailable(
+            "Gale data folder could not be opened".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(super) async fn open_data_directory(_: &std::path::Path) -> Result<(), GaleError> {
+    Err(GaleError::Unavailable(
+        "Open data folder is unavailable on this platform".into(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

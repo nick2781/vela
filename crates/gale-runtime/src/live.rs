@@ -479,6 +479,7 @@ impl Live {
         }
         Ok(ProfileSave {
             effective: Some(target.preview),
+            effective_hosts: Some(target.hosts),
             diagnostics,
             validated_by_core: self.core.is_some(),
             reloaded,
@@ -779,6 +780,7 @@ impl Live {
                 self.tx.profiles.send_replace(Arc::new(snapshot));
             }
             AppCommand::ActivateProfile { id } => self.activate(id).await?,
+            AppCommand::OpenDataDirectory => tools::open_data_directory(self.repo.root()).await?,
             AppCommand::RefreshProfile { id } => self.refresh_profile(id).await?,
             AppCommand::RenameProfile { id, name } => {
                 let repo = self.repo.clone();

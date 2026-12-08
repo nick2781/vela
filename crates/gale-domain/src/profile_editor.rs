@@ -5,19 +5,24 @@ pub enum ProfileDocument {
     ProfileMerge,
     GlobalScript,
     ProfileScript,
+    LocalHosts,
 }
 
 impl ProfileDocument {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Base,
         Self::GlobalMerge,
         Self::ProfileMerge,
         Self::GlobalScript,
         Self::ProfileScript,
+        Self::LocalHosts,
     ];
 
     pub fn is_global(self) -> bool {
-        matches!(self, Self::GlobalMerge | Self::GlobalScript)
+        matches!(
+            self,
+            Self::GlobalMerge | Self::GlobalScript | Self::LocalHosts
+        )
     }
 
     pub fn is_script(self) -> bool {
@@ -32,6 +37,7 @@ pub struct ProfileDocuments {
     pub profile_merge: String,
     pub global_script: String,
     pub profile_script: String,
+    pub local_hosts: String,
 }
 
 impl std::ops::Index<ProfileDocument> for ProfileDocuments {
@@ -44,6 +50,7 @@ impl std::ops::Index<ProfileDocument> for ProfileDocuments {
             ProfileDocument::ProfileMerge => &self.profile_merge,
             ProfileDocument::GlobalScript => &self.global_script,
             ProfileDocument::ProfileScript => &self.profile_script,
+            ProfileDocument::LocalHosts => &self.local_hosts,
         }
     }
 }
@@ -56,6 +63,7 @@ impl std::ops::IndexMut<ProfileDocument> for ProfileDocuments {
             ProfileDocument::ProfileMerge => &mut self.profile_merge,
             ProfileDocument::GlobalScript => &mut self.global_script,
             ProfileDocument::ProfileScript => &mut self.profile_script,
+            ProfileDocument::LocalHosts => &mut self.local_hosts,
         }
     }
 }
@@ -89,6 +97,7 @@ pub struct ProfileWorkspace {
     pub documents: ProfileDocuments,
     /// Composed preview with the controller credential omitted.
     pub effective: Option<String>,
+    pub effective_hosts: Option<String>,
     pub diagnostics: Vec<ProfileDiagnostic>,
 }
 
@@ -96,6 +105,7 @@ pub struct ProfileWorkspace {
 pub struct ProfileSave {
     /// Populated only when validation and persistence succeeded.
     pub effective: Option<String>,
+    pub effective_hosts: Option<String>,
     pub diagnostics: Vec<ProfileDiagnostic>,
     pub validated_by_core: bool,
     pub reloaded: bool,

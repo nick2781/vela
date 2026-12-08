@@ -1,3 +1,4 @@
+use super::hosts::HostsView;
 use super::{Locale, Text, card, column, control, mono, muted, row, t};
 use crate::stores::AppStores;
 use gale_domain::{
@@ -20,8 +21,16 @@ pub(super) struct NetworkTools {
     stores: AppStores,
     dns: Entity<DnsTools>,
     logs: Entity<Logs>,
-    show_dns: bool,
+    hosts: Option<Entity<HostsView>>,
+    selected: ToolsTab,
     _locale: Subscription,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToolsTab {
+    Logs,
+    Dns,
+    Hosts,
 }
 
 impl NetworkTools {
@@ -31,8 +40,17 @@ impl NetworkTools {
             dns: cx.new(|cx| DnsTools::new(stores.clone(), cx)),
             logs: cx.new(|cx| Logs::new(stores.clone(), cx)),
             stores,
-            show_dns: false,
+            hosts: None,
+            selected: ToolsTab::Logs,
             _locale: locale,
+        }
+    }
+
+    pub(super) fn save_hosts(&mut self, cx: &mut Context<Self>) {
+        if self.selected == ToolsTab::Hosts
+            && let Some(hosts) = &self.hosts
+        {
+            hosts.update(cx, |view, cx| view.save(cx));
         }
     }
 }
@@ -40,12 +58,21 @@ impl NetworkTools {
 impl Render for NetworkTools {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.stores.locale(cx);
+        let stores = self.stores.clone();
+        let open_folder = Button::new("tools-data-folder")
+            .small()
+            .ghost()
+            .icon(IconName::FolderOpen)
+            .label(t(locale, Text::OpenDataDirectory))
+            .disabled(self.stores.settings.read(cx).snapshot.mock)
+            .on_click(move |_, _, cx| stores.send(AppCommand::OpenDataDirectory, cx));
         let mut tabs = row().gap_0().p(px(2.)).rounded(px(6.)).bg(cx.theme().muted);
-        for (dns, id, label) in [
-            (false, "tools-tab-logs", Text::Logs),
-            (true, "tools-tab-dns", Text::DnsTools),
+        for (tab, id, label) in [
+            (ToolsTab::Logs, "tools-tab-logs", Text::Logs),
+            (ToolsTab::Dns, "tools-tab-dns", Text::DnsTools),
+            (ToolsTab::Hosts, "tools-tab-hosts", Text::Hosts),
         ] {
-            let selected = self.show_dns == dns;
+            let selected = self.selected == tab;
             tabs = tabs.child(
                 Button::new(id)
                     .small()
@@ -53,7 +80,10 @@ impl Render for NetworkTools {
                     .selected(selected)
                     .custom(control(cx, selected, cx.theme().accent_foreground))
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.show_dns = dns;
+                        view.selected = tab;
+                        if tab == ToolsTab::Hosts && view.hosts.is_none() {
+                            view.hosts = Some(cx.new(|cx| HostsView::new(view.stores.clone(), cx)));
+                        }
                         cx.notify();
                     })),
             );
@@ -62,12 +92,27 @@ impl Render for NetworkTools {
             .size_full()
             .min_h_0()
             .gap_2()
-            .child(row().flex_none().child(tabs))
-            .child(column().min_h_0().flex_1().gap_0().child(if self.show_dns {
-                self.dns.clone().into_any_element()
-            } else {
-                self.logs.clone().into_any_element()
-            }))
+            .child(
+                row()
+                    .flex_none()
+                    .justify_between()
+                    .child(tabs)
+                    .child(open_folder),
+            )
+            .child(
+                column()
+                    .min_h_0()
+                    .flex_1()
+                    .gap_0()
+                    .child(match self.selected {
+                        ToolsTab::Logs => self.logs.clone().into_any_element(),
+                        ToolsTab::Dns => self.dns.clone().into_any_element(),
+                        ToolsTab::Hosts => div()
+                            .size_full()
+                            .children(self.hosts.clone())
+                            .into_any_element(),
+                    }),
+            )
     }
 }
 

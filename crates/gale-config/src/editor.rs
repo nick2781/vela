@@ -64,10 +64,66 @@ pub fn compose_documents(
             diagnostics,
         )?;
     }
+    let document = ProfileDocument::LocalHosts;
+    match parse_yaml(&documents[document]).and_then(|hosts| {
+        validate_hosts(&hosts)
+            .map(|()| hosts)
+            .map_err(|message| (message, None))
+    }) {
+        Ok(hosts) if hosts.as_object().is_some_and(|hosts| !hosts.is_empty()) => {
+            merge(&mut value, json!({"hosts": hosts}));
+        }
+        Ok(_) => {}
+        Err((message, position)) => {
+            diagnostics.push(ProfileDiagnostic {
+                document: Some(document),
+                level: DiagnosticLevel::Error,
+                position,
+                message: message.clone(),
+            });
+            return Err(GaleError::Configuration(message));
+        }
+    }
     validate_port(&value)?;
     merge(&mut value, injections);
     validate_port(&value)?;
     Ok(value)
+}
+
+fn validate_hosts(hosts: &Value) -> Result<(), String> {
+    use std::net::IpAddr;
+    let entries = hosts
+        .as_object()
+        .ok_or_else(|| "Hosts must be a YAML mapping".to_owned())?;
+    for (name, value) in entries {
+        let valid_name = |name: &str| {
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '.' | '*' | '+' | '_' | '-'))
+        };
+        if !valid_name(name.trim()) {
+            return Err("Invalid host name in local hosts".into());
+        }
+        let valid = match value {
+            Value::String(address) => address.parse::<IpAddr>().is_ok() || valid_name(address),
+            Value::Array(addresses) => {
+                !addresses.is_empty()
+                    && addresses.iter().all(|address| {
+                        address
+                            .as_str()
+                            .is_some_and(|address| address.parse::<IpAddr>().is_ok())
+                    })
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(format!(
+                "Host {name} must map to an IP address, a list of IP addresses or a domain"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn validate_port(value: &Value) -> Result<(), GaleError> {
@@ -102,11 +158,12 @@ mod tests {
     fn applies_global_and_profile_scripts_after_merge_and_before_injections()
     -> Result<(), GaleError> {
         let documents = ProfileDocuments {
-            base: "mixed-port: 7890\nsteps: [base]".into(),
+            base: "mixed-port: 7890\nsteps: [base]\nhosts: {preserved.test: 192.0.2.2}".into(),
             global_merge: "steps: [global-merge]".into(),
             profile_merge: "steps: [profile-merge]".into(),
             global_script: "function main(c, name) { c.steps.push(name); return c; }".into(),
-            profile_script: "function main(c) { console.warn('override applied'); c.steps.push('profile-js'); c['mixed-port']=1234; return c; }".into(),
+            profile_script: "function main(c) { console.warn('override applied'); c.steps.push('profile-js'); c['mixed-port']=1234; c.hosts['local.test'] = '192.0.2.11'; return c; }".into(),
+            local_hosts: "local.test: ['192.0.2.12', '2001:db8::1']".into(),
         };
         let mut diagnostics = Vec::new();
         let value = compose_documents(
@@ -120,6 +177,11 @@ mod tests {
             json!(["profile-merge", "Fixture", "profile-js"])
         );
         assert_eq!(value["mixed-port"], 4321);
+        assert_eq!(
+            value["hosts"]["local.test"],
+            json!(["192.0.2.12", "2001:db8::1"])
+        );
+        assert_eq!(value["hosts"]["preserved.test"], "192.0.2.2");
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(diagnostics[0].message, "override applied");
         assert_eq!(

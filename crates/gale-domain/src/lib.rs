@@ -288,6 +288,7 @@ pub enum AppCommand {
     RemoveProfile { id: String },
     StartCore,
     StopCore,
+    OpenDataDirectory,
     Disconnect { id: String },
     DisconnectAll,
     ClearHistory,

@@ -549,6 +549,7 @@ async fn run_mock(
                             Ok(match editor::compile(&workspace, serde_json::json!({})) {
                                 Ok(compiled) => (Some(workspace.documents), ProfileSave {
                                     effective: Some(compiled.preview),
+                                    effective_hosts: Some(compiled.hosts),
                                     diagnostics: compiled.diagnostics,
                                     ..Default::default()
                                 }),
@@ -620,7 +621,7 @@ async fn run_mock(
                     AppCommand::ImportProfile { .. } | AppCommand::ActivateProfile { .. }
                         | AppCommand::RefreshProfile { .. } | AppCommand::RenameProfile { .. }
                         | AppCommand::RemoveProfile { .. }
-                        | AppCommand::StartCore | AppCommand::StopCore => {
+                        | AppCommand::StartCore | AppCommand::StopCore | AppCommand::OpenDataDirectory => {
                         settings.error = Some("unavailable_in_mock".into());
                         tx.settings.send_replace(Arc::new(settings.clone()));
                         continue;
