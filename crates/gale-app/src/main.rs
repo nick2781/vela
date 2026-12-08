@@ -2,6 +2,7 @@
 
 extern crate gpui_kit as gpui;
 
+mod subscription_link;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod tray;
 
@@ -20,6 +21,7 @@ use std::{
     },
     time::Duration,
 };
+use subscription_link::SubscriptionLink;
 
 #[derive(Parser)]
 #[command(name = "gale", version, about = "Native Mihomo desktop client")]
@@ -62,7 +64,9 @@ impl Global for TrayReady {}
 #[derive(Default)]
 struct MainHandle {
     handle: Option<AnyWindowHandle>,
+    view: Option<WeakEntity<MainWindow>>,
     opening: bool,
+    subscription: Option<SubscriptionLink>,
 }
 impl Global for MainHandle {}
 
@@ -112,11 +116,36 @@ fn open_main(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<MainWindow>)>
 }
 
 fn register_main(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx: &mut App) {
-    cx.set_global(MainHandle {
-        handle: Some(handle),
-        opening: false,
-    });
+    let state = cx.global_mut::<MainHandle>();
+    state.handle = Some(handle);
+    state.view = Some(main.downgrade());
+    state.opening = false;
+    if let Some(link) = state.subscription.take() {
+        review_subscription(main, link, cx);
+    }
     install_shortcuts(handle, main, cx);
+}
+
+fn review_subscription(view: &Entity<MainWindow>, link: SubscriptionLink, cx: &mut App) {
+    view.update(cx, |view, cx| {
+        view.review_subscription(link.source, link.origin, link.name, cx);
+    });
+    tracing::info!("subscription import is awaiting confirmation");
+}
+
+fn open_subscription(link: SubscriptionLink, cx: &mut App) {
+    let state = cx.global::<MainHandle>();
+    if !state.opening
+        && state
+            .handle
+            .is_some_and(|handle| cx.windows().contains(&handle))
+        && let Some(view) = state.view.as_ref().and_then(WeakEntity::upgrade)
+    {
+        review_subscription(&view, link, cx);
+    } else {
+        cx.global_mut::<MainHandle>().subscription = Some(link);
+    }
+    show_main(cx);
 }
 
 fn show_main(cx: &mut App) {
@@ -169,6 +198,12 @@ fn main() -> Result<()> {
     let result = smoke_ok.clone();
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     app.on_reopen(show_main);
+    let (links, mut incoming) = tokio::sync::mpsc::channel(8);
+    app.on_open_urls(move |urls| {
+        if let Some(link) = urls.iter().find_map(|url| SubscriptionLink::parse(url)) {
+            let _ = links.try_send(link);
+        }
+    });
     app.run(move |cx| {
         gpui_kit::init(cx);
         install_appearance(cx);
@@ -201,6 +236,11 @@ fn main() -> Result<()> {
         ]);
         cx.on_window_closed(|cx, _| { if cx.windows().is_empty() { request_quit(cx); } }).detach();
         let task = open_main(cx);
+        cx.spawn(async move |cx| {
+            while let Some(link) = incoming.recv().await {
+                cx.update(|cx| open_subscription(link, cx));
+            }
+        }).detach();
         cx.spawn(async move |cx| {
             let main = match task.await {
                 Ok((handle, entity)) => {

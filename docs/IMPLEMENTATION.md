@@ -378,3 +378,11 @@ an executable into its private data folder. Applying a build runs Mihomo's
 validation against the current profile before stopping the old core. Gale
 tries to restore the old core if the replacement cannot start. The selected
 channel or a custom executable chosen in the native picker is remembered.
+
+### Subscription links on macOS
+
+The macOS bundle handles `gale://install-config` and the compatible
+`clash://install-config` scheme. Both open the Profiles page with a review
+card showing the subscription name and origin. The card omits the path and
+query, which can contain tokens. Downloads begin after confirmation. Imports
+leave the active profile selected until the user activates the new one.

@@ -206,6 +206,24 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub fn review_subscription(
+        &mut self,
+        source: String,
+        origin: String,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.profiles.update(cx, |view, cx| {
+            view.subscription = Some(SubscriptionDraft {
+                source,
+                origin,
+                name,
+            });
+            cx.notify();
+        });
+        self.navigate(Page::Profiles, cx);
+    }
+
     fn save_profile(&mut self, cx: &mut Context<Self>) {
         if self.page == Page::Profiles
             && let Some(editor) = self.profiles.read(cx).profile_editor.clone()
@@ -533,11 +551,19 @@ struct PageView {
     profile_editor: Option<Entity<ProfileEditorView>>,
     network_tools: Option<Entity<NetworkTools>>,
     migration: Option<Entity<migration::MigrationView>>,
+    subscription: Option<SubscriptionDraft>,
     profile_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
     profile_input_locale: Option<Locale>,
     profile_rename: Option<(String, Entity<InputState>)>,
     _subscriptions: Vec<Subscription>,
 }
+
+struct SubscriptionDraft {
+    source: String,
+    origin: String,
+    name: String,
+}
+
 impl PageView {
     fn new(page: Page, stores: AppStores, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = vec![cx.observe(&stores.settings, |_, _, cx| cx.notify())];
@@ -570,11 +596,69 @@ impl PageView {
             migration: (page == Page::Settings)
                 .then(|| cx.new(|cx| migration::MigrationView::new(stores.clone(), cx))),
             stores,
+            subscription: None,
             profile_inputs: None,
             profile_input_locale: None,
             profile_rename: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    fn subscription_review(
+        &self,
+        draft: &SubscriptionDraft,
+        state: &SettingsSnapshot,
+        locale: Locale,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        card(cx)
+            .gap_2()
+            .p_3()
+            .border_color(cx.theme().primary)
+            .child(
+                row().child(Icon::new(IconName::Link).small()).child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t(locale, Text::ReviewSubscription)),
+                ),
+            )
+            .when(!draft.name.is_empty(), |card| {
+                card.child(div().truncate().child(draft.name.clone()))
+            })
+            .child(mono(draft.origin.clone(), cx).truncate())
+            .child(muted(t(locale, Text::ReviewSubscriptionHint), cx))
+            .child(
+                row()
+                    .child(
+                        Button::new("approve-subscription-link")
+                            .small()
+                            .primary()
+                            .label(t(locale, Text::ImportSubscription))
+                            .disabled(state.mock || state.busy)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if let Some(draft) = view.subscription.take() {
+                                    view.stores.send(
+                                        AppCommand::ImportProfile {
+                                            source: draft.source,
+                                            name: draft.name,
+                                        },
+                                        cx,
+                                    );
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("dismiss-subscription-link")
+                            .small()
+                            .ghost()
+                            .label(t(locale, Text::Cancel))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.subscription = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
     }
 
     fn overview_details(&self, state: &SettingsSnapshot, locale: Locale, cx: &App) -> Div {
@@ -772,6 +856,9 @@ impl Render for PageView {
                 let Some(editor) = self.profile_editor.clone() else {
                     return content.into_any_element();
                 };
+                if let Some(draft) = &self.subscription {
+                    content = content.child(self.subscription_review(draft, &state, locale, cx));
+                }
                 let mut list = column()
                     .id("profile-list")
                     .size_full()
@@ -779,7 +866,6 @@ impl Render for PageView {
                     .overflow_y_scroll()
                     .gap_2()
                     .pr_2();
-
                 let (name, source) = self
                     .profile_inputs
                     .get_or_insert_with(|| {

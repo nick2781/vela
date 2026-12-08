@@ -2364,8 +2364,10 @@ dependencies = [
  "gale-ui",
  "gpui-kit",
  "sys-locale",
+ "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
