@@ -18,7 +18,7 @@ pub enum LanguagePreference {
     ZhCn,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct DesktopPreferences {
     pub theme: ThemePreference,
@@ -27,6 +27,19 @@ pub struct DesktopPreferences {
     pub menu_bar_rates: bool,
     pub hide_dock: bool,
     pub system_proxy_guard: bool,
+}
+
+impl Default for DesktopPreferences {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreference::System,
+            language: LanguagePreference::System,
+            keep_running: false,
+            menu_bar_rates: cfg!(target_os = "macos"),
+            hide_dock: false,
+            system_proxy_guard: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

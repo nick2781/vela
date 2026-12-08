@@ -114,7 +114,7 @@ pub(super) fn demo() -> EgressReport {
         address: Ok(ExitAddress {
             ip: std::net::Ipv4Addr::new(192, 0, 2, 24).into(),
             location: "Demo".into(),
-            network: "Gale Demo Network".into(),
+            network: "Vela Demo Network".into(),
             asn: Some(64_496),
         }),
         checks: SERVICES

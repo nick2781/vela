@@ -39,7 +39,7 @@ pub fn login_item_status() -> LoginItemStatus {
 pub fn set_login_item(enabled: bool) -> Result<LoginItemStatus, GaleError> {
     autoreleasepool(|_| {
         let service = main_service().ok_or_else(|| {
-            GaleError::Unavailable("Open Gale.app to manage login startup".into())
+            GaleError::Unavailable("Open Vela.app to manage login startup".into())
         })?;
         let current = status(&service);
         if current == LoginItemStatus::Enabled && enabled

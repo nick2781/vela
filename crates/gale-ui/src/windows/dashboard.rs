@@ -1,5 +1,6 @@
 use super::{
-    RequestsView, TelemetryPanel, bytes, column, control, mono, muted, network_tools::DnsTools,
+    RequestsView, TelemetryPanel, bytes, column, control, mono, muted,
+    network_tools::{DnsTools, Logs},
     rate, row, status_dot, window_options, workspace,
 };
 use crate::{
@@ -22,13 +23,15 @@ enum DashboardTab {
     Requests,
     Traffic,
     Dns,
+    Logs,
 }
 
 impl DashboardTab {
-    const ALL: [(Self, Text, IconName); 3] = [
+    const ALL: [(Self, Text, IconName); 4] = [
         (Self::Requests, Text::Requests, IconName::ListFilter),
         (Self::Traffic, Text::TrafficStatistics, IconName::Activity),
         (Self::Dns, Text::DnsTools, IconName::Globe),
+        (Self::Logs, Text::Logs, IconName::Terminal),
     ];
 }
 
@@ -153,7 +156,7 @@ fn create_dashboard(pinned: bool, replace: Option<AnyWindowHandle>, cx: &mut App
         WindowKind::Normal
     };
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
-        window.set_window_title("Gale Dashboard");
+        window.set_window_title("Vela Dashboard");
         window.on_window_should_close(cx, |window, cx| {
             remember_window(window, cx);
             true
@@ -194,6 +197,7 @@ struct DashboardWindow {
     telemetry: Entity<TelemetryPanel>,
     requests: Entity<RequestsView>,
     dns: Entity<DnsTools>,
+    logs: Option<Entity<Logs>>,
     status: Entity<DashboardStatus>,
     tab: DashboardTab,
     traffic_dimension: TrafficDimension,
@@ -231,6 +235,7 @@ impl DashboardWindow {
             telemetry: cx.new(|cx| TelemetryPanel::new(stores.clone(), true, cx)),
             requests: cx.new(|cx| RequestsView::dashboard(stores.clone(), cx)),
             dns: cx.new(|cx| DnsTools::new(stores.clone(), cx)),
+            logs: None,
             status: cx.new(|cx| DashboardStatus::new(stores.clone(), cx)),
             stores,
             tab,
@@ -467,6 +472,17 @@ impl Render for DashboardWindow {
                 .p_3()
                 .child(self.dns.clone())
                 .into_any_element(),
+            DashboardTab::Logs => {
+                let logs = self
+                    .logs
+                    .get_or_insert_with(|| cx.new(|cx| Logs::new(self.stores.clone(), cx)));
+                column()
+                    .size_full()
+                    .min_h_0()
+                    .p_3()
+                    .child(logs.clone())
+                    .into_any_element()
+            }
         };
         column()
             .size_full()

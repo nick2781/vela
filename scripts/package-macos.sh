@@ -16,8 +16,15 @@ version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb
 staging="$(mktemp -d "$output/.gale.XXXXXXXX")"
 trap 'rm -rf -- "$staging"' EXIT
 payload="$staging/payload"
-app="$payload/Gale.app"
+app="$payload/Vela.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+iconset="$staging/Vela.iconset"
+mkdir -p "$iconset"
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" assets/macos/vela-app.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    sips -z "$((size * 2))" "$((size * 2))" assets/macos/vela-app.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$app/Contents/Resources/Vela.icns"
 python3 scripts/prepare-mihomo.py "$core" "$app/Contents/Resources"
 MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release -p gale-app --target "$target"
 install -m 755 "${CARGO_TARGET_DIR:-target}/$target/release/gale" "$app/Contents/MacOS/gale"
@@ -27,8 +34,9 @@ cat > "$app/Contents/Info.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
     <key>CFBundleIdentifier</key><string>dev.gale.app</string>
-    <key>CFBundleName</key><string>Gale</string>
-    <key>CFBundleDisplayName</key><string>Gale</string>
+    <key>CFBundleName</key><string>Vela</string>
+    <key>CFBundleDisplayName</key><string>Vela</string>
+    <key>CFBundleIconFile</key><string>Vela.icns</string>
     <key>CFBundleExecutable</key><string>gale</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
@@ -37,7 +45,7 @@ cat > "$app/Contents/Info.plist" <<EOF
         <dict>
             <key>CFBundleURLName</key><string>dev.gale.app.subscription</string>
             <key>CFBundleTypeRole</key><string>Viewer</string>
-            <key>CFBundleURLSchemes</key><array><string>gale</string><string>clash</string></array>
+            <key>CFBundleURLSchemes</key><array><string>vela</string><string>gale</string><string>clash</string></array>
         </dict>
     </array>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
@@ -50,7 +58,7 @@ codesign --force --sign "$identity" "$app/Contents/Resources/mihomo"
 codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 ln -s /Applications "$payload/Applications"
-image="$output/Gale-$version-$core.dmg"
-hdiutil create -quiet -format UDZO -volname "Gale" -srcfolder "$payload" "$staging/Gale.dmg"
-mv -f "$staging/Gale.dmg" "$image"
+image="$output/Vela-$version-$core.dmg"
+hdiutil create -quiet -format UDZO -volname "Vela" -srcfolder "$payload" "$staging/Vela.dmg"
+mv -f "$staging/Vela.dmg" "$image"
 shasum -a 256 "$image"

@@ -13,8 +13,16 @@ async fn ready(
     handle: &RuntimeHandle,
     condition: impl Fn(&gale_domain::SettingsSnapshot) -> bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    ready_before(handle, Duration::from_secs(20), condition).await
+}
+
+async fn ready_before(
+    handle: &RuntimeHandle,
+    timeout: Duration,
+    condition: impl Fn(&gale_domain::SettingsSnapshot) -> bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut settings = handle.settings.clone();
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(timeout, async {
         while !condition(&settings.borrow_and_update()) {
             settings.changed().await?;
         }
@@ -90,7 +98,8 @@ async fn downloads_and_switches_both_macos_core_channels() -> Result<(), Box<dyn
     .await?;
     for channel in [CoreChannel::Alpha, CoreChannel::Release] {
         handle.send(AppCommand::DownloadCore(channel))?;
-        ready(handle, |settings| {
+        // The updater has separate request deadlines for metadata and the binary.
+        ready_before(handle, Duration::from_secs(140), |settings| {
             !settings.busy
                 && (settings.core_preference.installed(channel).is_some()
                     || settings.error.is_some())

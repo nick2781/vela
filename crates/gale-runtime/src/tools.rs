@@ -10,7 +10,7 @@ pub(super) fn mock_query(name: &str, kind: DnsRecordType) -> Result<DnsResponse,
         DnsRecordType::Cname => "alias.example.test.",
         DnsRecordType::Mx => "10 mail.example.test.",
         DnsRecordType::Ns => "ns1.example.test.",
-        DnsRecordType::Txt => "\"Gale offline demo\"",
+        DnsRecordType::Txt => "\"Vela offline demo\"",
         DnsRecordType::Ptr => "fixture.example.test.",
         DnsRecordType::Srv => "10 5 443 service.example.test.",
     };
@@ -67,7 +67,7 @@ pub(super) async fn open_data_directory(path: &std::path::Path) -> Result<(), Ga
         .map_err(|error| GaleError::Io(error.kind().to_string()))?;
     if cfg!(target_os = "macos") && !status.success() {
         return Err(GaleError::Unavailable(
-            "Gale data folder could not be opened".into(),
+            "Vela data folder could not be opened".into(),
         ));
     }
     Ok(())

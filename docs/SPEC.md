@@ -1,4 +1,4 @@
-# Gale — 基于 GPUI + `gpui-kit` 的 Surge 风格 Mihomo / Clash Verge Rev 客户端完整架构与实施蓝图
+# Vela — 基于 GPUI + `gpui-kit` 的 Surge 风格 Mihomo / Clash Verge Rev 客户端完整架构与实施蓝图
 
 > **定位**：面向 **macOS + Windows** 的原生高性能代理与网络观测客户端。底层兼容 **Mihomo (Clash.Meta)**、`clash-verge-service` 特权服务及 **Clash Verge Rev** 配置/覆写生态（含 YAML Merge 与 `boa_engine` JS 覆写）；前端基于 `gpui-kit` 打造对标 **Surge for Mac (5/6)** 的高密度视觉与实时观测体验。
 
@@ -8,7 +8,7 @@
 
 | 维度 | 最终约定 |
 | :--- | :--- |
-| **项目命名** | **Gale**（Workspace crate 前缀 `gale-*`，主二进制 `gale`，应用标识 `dev.gale.app`） |
+| **项目命名** | **Vela**（Workspace crate 前缀 `gale-*`，主二进制 `gale`，应用标识 `dev.gale.app`） |
 | **仓库策略** | 独立新仓库，干净 Cargo Workspace；不引入 Tauri，兼容 Mihomo IPC、`clash-verge-service` 协议与 Clash Verge Rev 配置结构 |
 | **目标平台** | **macOS + Windows 优先**（双端一等公民：IPC、系统代理、托盘、标题栏、开机自启）；Linux 暂缓，保留 trait 边界 |
 | **内核托管** | 与 Clash Verge Rev 保持一致：Sidecar + 特权 Service 模式、支持 Mihomo Release/Alpha 内核管理与自定义路径、开发期支持 `--mock` 与 `--controller` |

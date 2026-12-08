@@ -12,7 +12,7 @@ impl SubscriptionLink {
             return None;
         }
         let link = Url::parse(value).ok()?;
-        if !matches!(link.scheme(), "clash" | "gale")
+        if !matches!(link.scheme(), "clash" | "gale" | "vela")
             || link.host_str() != Some("install-config")
             || !matches!(link.path(), "" | "/")
             || link.port().is_some()
@@ -72,6 +72,7 @@ mod tests {
         assert_eq!(link.origin, "https://example.com:8443");
         assert_eq!(link.name, "测试");
         assert!(SubscriptionLink::parse("gale://install-config?url=https://example.com").is_some());
+        assert!(SubscriptionLink::parse("vela://install-config?url=https://example.com").is_some());
         Ok(())
     }
 

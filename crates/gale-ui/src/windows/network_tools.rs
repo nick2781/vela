@@ -145,7 +145,7 @@ impl SearchField {
     }
 }
 
-struct Logs {
+pub(super) struct Logs {
     stores: AppStores,
     search: Option<SearchField>,
     filter: LogFilter,
@@ -156,7 +156,7 @@ struct Logs {
 }
 
 impl Logs {
-    fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe(&stores.logs, |view, _, cx| {
                 if view.paused.is_none() {

@@ -100,7 +100,7 @@ pub(super) fn demo_workspace(
     }
     Ok(ProfileWorkspace {
         id,
-        name: "Gale Demo".into(),
+        name: "Vela Demo".into(),
         documents,
         effective: None,
         effective_hosts: None,

@@ -394,8 +394,8 @@ channel or a custom executable chosen in the native picker is remembered.
 
 ### Subscription links on macOS
 
-The macOS bundle handles `gale://install-config` and the compatible
-`clash://install-config` scheme. Both open the Profiles page with a review
+The macOS bundle handles `vela://install-config`, legacy `gale://install-config`,
+and the compatible `clash://install-config` scheme. They open the Profiles page with a review
 card showing the subscription name and origin. The card omits the path and
 query, which can contain tokens. Downloads begin after confirmation. Imports
 leave the active profile selected until the user activates the new one.

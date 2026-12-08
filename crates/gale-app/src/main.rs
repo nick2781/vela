@@ -24,7 +24,12 @@ use std::{
 use subscription_link::SubscriptionLink;
 
 #[derive(Parser)]
-#[command(name = "gale", version, about = "Native Mihomo desktop client")]
+#[command(
+    name = "Vela",
+    bin_name = "gale",
+    version,
+    about = "Native Mihomo desktop client"
+)]
 struct Cli {
     /// Simulated offline data. Never changes the host proxy or starts a core.
     #[arg(long, conflicts_with = "controller")]
@@ -35,7 +40,7 @@ struct Cli {
     /// External Mihomo controller (Phase 1 transport).
     #[arg(long)]
     controller: Option<String>,
-    /// Start and own this Mihomo executable, in Gale's isolated directory.
+    /// Start and own this Mihomo executable, in Vela's isolated directory.
     #[arg(long, conflicts_with_all = ["controller", "mock"])]
     core: Option<std::path::PathBuf>,
     /// Use the Alpha core path for the managed backend.
@@ -58,7 +63,10 @@ struct RuntimeOwner {
 impl Global for RuntimeOwner {}
 
 #[derive(Default)]
-struct TrayReady(bool);
+struct TrayReady {
+    installed: bool,
+    rates_verified: bool,
+}
 impl Global for TrayReady {}
 
 #[derive(Default)]
@@ -72,7 +80,7 @@ impl Global for MainHandle {}
 
 fn may_keep_running(cx: &App) -> bool {
     cfg!(target_os = "macos")
-        && cx.global::<TrayReady>().0
+        && cx.global::<TrayReady>().installed
         && !cx.global::<QuitState>().0
         && cx
             .global::<AppStores>()
@@ -101,7 +109,7 @@ fn open_main(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<MainWindow>)>
     cx.global_mut::<MainHandle>().opening = true;
     let stores = cx.global::<AppStores>().clone();
     gpui_kit::open_window(window_options(false, cx), cx, move |window, cx| {
-        window.set_window_title("Gale");
+        window.set_window_title("Vela");
         gale_ui::stores::track_window_visibility(window, cx);
         window.on_window_should_close(cx, |_, cx| {
             if may_keep_running(cx) {
@@ -192,7 +200,7 @@ fn main() -> Result<()> {
         alpha: cli.alpha,
         ..Default::default()
     })
-    .context("start Gale runtime")?;
+    .context("start Vela runtime")?;
     let locale = Locale::from_system(&sys_locale::get_locale().unwrap_or_default());
     let smoke_ok = Arc::new(AtomicBool::new(false));
     let result = smoke_ok.clone();
@@ -246,7 +254,7 @@ fn main() -> Result<()> {
                 Ok((handle, entity)) => {
                     cx.update(|cx| register_main(handle, &entity, cx));
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
-                    cx.update(tray::install);
+                    cx.update(|cx| tray::install(cli.smoke_test, cx));
                     entity
                 },
                 Err(error) => { tracing::error!(%error, "main window failed"); cx.update(|cx| cx.quit()); return; }
@@ -282,16 +290,17 @@ fn main() -> Result<()> {
                     let revision = stores.telemetry.read(cx).0.revision;
                     let windows = cx.windows().len();
                     let connected = stores.settings.read(cx).snapshot.connected;
+                    let status_item_ok = !cfg!(target_os = "macos") || cx.global::<TrayReady>().rates_verified;
                     let reopened = cx.global::<MainHandle>().handle
                         .is_some_and(|handle| Some(handle) != previous_main);
                     let stress_ok = !cli.mock_stress ||
                         (stores.connections.read(cx).0.history.len() == gale_domain::CONNECTION_CAPACITY
                             && stores.logs.read(cx).0.entries.len() == gale_domain::LOG_CAPACITY
                             && stores.proxies.read(cx).0.groups.first().is_some_and(|group| group.nodes.len() == 200));
-                    if revision >= 3 && windows == 2 && connected && reopened && stress_ok {
+                    if revision >= 3 && windows == 2 && connected && reopened && stress_ok && status_item_ok {
                         result.store(true, Ordering::Relaxed);
-                        tracing::info!(revision, windows, connected, reopened, stress = cli.mock_stress, "native smoke passed: seven pages, themes, locales, shared telemetry, and main window reopening");
-                    } else { tracing::error!(revision, windows, connected, reopened, stress_ok, "native smoke failed"); }
+                        tracing::info!(revision, windows, connected, reopened, status_item_ok, stress = cli.mock_stress, "native smoke passed: seven pages, themes, locales, shared telemetry, and main window reopening");
+                    } else { tracing::error!(revision, windows, connected, reopened, stress_ok, status_item_ok, "native smoke failed"); }
                     request_quit(cx);
                 });
             }

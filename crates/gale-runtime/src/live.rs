@@ -209,7 +209,7 @@ pub(super) async fn run(
                             });
                         } else {
                             let _ = reply.send(Err(GaleError::Unavailable(
-                                "Connect a Gale-managed core to check its outbound network".into(),
+                                "Connect a Vela-managed core to check its outbound network".into(),
                             )));
                         }
                         continue;
@@ -776,7 +776,7 @@ impl Live {
 
     async fn start_core(&mut self) -> Result<(), GaleError> {
         let core = self.core.as_mut().ok_or_else(|| {
-            GaleError::Unavailable("external controllers are not owned by Gale".into())
+            GaleError::Unavailable("external controllers are not owned by Vela".into())
         })?;
         if core.is_running()? {
             return self.refresh().await;
@@ -932,7 +932,7 @@ impl Live {
         }
         if self.core.is_none() || !self.settings.connected {
             return Err(GaleError::Unavailable(
-                "Connect a Gale-managed core to share its proxy".into(),
+                "Connect a Vela-managed core to share its proxy".into(),
             ));
         }
         let repo = self.repo.clone();
@@ -1100,7 +1100,7 @@ impl Live {
                     core.stop().await?;
                 } else {
                     return Err(GaleError::Unavailable(
-                        "external controllers are not owned by Gale".into(),
+                        "external controllers are not owned by Vela".into(),
                     ));
                 }
                 self.settings.connected = false;

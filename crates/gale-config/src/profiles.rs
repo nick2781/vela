@@ -234,7 +234,7 @@ pub async fn download_profile(source: &str) -> Result<DownloadedProfile, GaleErr
         .await
         .map_err(|_| GaleError::Transport)?;
     if !response.status().is_success() {
-        return Err(GaleError::Controller {
+        return Err(GaleError::SubscriptionHttp {
             status: response.status().as_u16(),
         });
     }
@@ -393,7 +393,7 @@ impl ProfileRepository {
             .map_err(io)?;
         file.try_lock().map_err(|error| match error {
             fs::TryLockError::WouldBlock => {
-                GaleError::Unavailable("Gale is already using this data folder".into())
+                GaleError::Unavailable("Vela is already using this data folder".into())
             }
             fs::TryLockError::Error(error) => io(error),
         })?;

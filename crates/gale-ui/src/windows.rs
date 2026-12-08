@@ -444,6 +444,7 @@ impl Render for Header {
         }
         let system_proxy = settings.system_proxy;
         let tun = settings.tun;
+        let can_toggle_tun = settings.connected && (settings.mock || !settings.managed_core || tun);
         let proxy_stores = self.stores.clone();
         let tun_stores = self.stores.clone();
         TitleBar::new()
@@ -468,7 +469,7 @@ impl Render for Header {
                                 div()
                                     .text_size(px(15.))
                                     .font_weight(FontWeight::BOLD)
-                                    .child("Gale"),
+                                    .child("Vela"),
                             ),
                     )
                     .child(profile_menu)
@@ -480,6 +481,7 @@ impl Render for Header {
                             .small()
                             .label(t(locale, Text::SystemProxy))
                             .selected(settings.system_proxy)
+                            .disabled(!settings.connected && !system_proxy)
                             .on_click(move |_, _, cx| {
                                 proxy_stores.send(AppCommand::SetSystemProxy(!system_proxy), cx)
                             }),
@@ -490,6 +492,7 @@ impl Render for Header {
                             .small()
                             .label(t(locale, Text::Tun))
                             .selected(settings.tun)
+                            .disabled(!can_toggle_tun)
                             .on_click(move |_, _, cx| {
                                 tun_stores.send(AppCommand::SetTun(!tun), cx)
                             }),
@@ -844,8 +847,8 @@ impl Render for PageView {
         match self.page {
             Page::Overview => {
                 content = content
-                    .children(self.telemetry.clone())
                     .child(self.overview_details(&state, locale, cx))
+                    .children(self.telemetry.clone())
                     .children(self.egress.clone())
                     .children(self.recent.clone())
             }

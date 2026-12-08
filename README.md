@@ -1,4 +1,4 @@
-# Gale
+# Vela
 
 A native, Surge-inspired desktop proxy and network observability client for **Mihomo (Clash.Meta)** & **Clash Verge Rev** ecosystems, built with **Rust**, **GPUI**, and **`gpui-kit`**.
 
@@ -17,7 +17,7 @@ native tray, and platform system-proxy controllers.
 
 ### macOS quick start
 
-Open the matching Gale DMG and drag Gale into Applications. The bundle includes
+Open the matching Vela DMG and drag Vela into Applications. The bundle includes
 Mihomo and starts it automatically. Wait for the connected status. To verify the
 local setup, use the built-in Direct profile and turn on System Proxy.
 
@@ -28,7 +28,7 @@ in Profiles before activating one. Open Policy to select a node and test its
 latency.
 The System Proxy switch routes apps that follow macOS proxy settings. Use
 Cmd+Q to quit and restore the prior system proxy configuration.
-Enable System Proxy Guard in Settings if you want Gale to reapply its
+Enable System Proxy Guard in Settings if you want Vela to reapply its
 settings when the active network changes or the proxy is turned off elsewhere.
 
 Dashboard opens directly on recent requests. Logs & Tools includes DNS,
@@ -36,6 +36,8 @@ cache controls and Hosts overrides. Overview has exit IP and service checks
 and can share a separately authenticated HTTP proxy on your local network.
 Settings remembers appearance, language and menu bar preferences. It can
 download and verify Stable or Alpha Mihomo or use a custom executable.
+On macOS, the menu bar shows upload and download rates beside the Vela icon.
+Settings can hide the rates.
 
 Build a local development DMG with `bash scripts/package-macos.sh arm64` or
 `bash scripts/package-macos.sh x86_64`. The default package is ad hoc signed.
@@ -60,10 +62,10 @@ cargo run -p gale-app -- --controller unix:///absolute/path/to/mihomo.sock
 # Windows: --controller pipe://gale-mihomo
 ```
 
-Set `GALE_HOME` to override Gale's isolated data directory. Profiles accepts
+Set `GALE_HOME` to override Vela's isolated data directory. Profiles accepts
 HTTP(S) subscription URLs and absolute local YAML paths; activate an imported
 profile to validate and reload it. Managed cores use `bin/mihomo` (or
-`bin/mihomo-alpha` with `--alpha`) under Gale's data directory unless `--core`
+`bin/mihomo-alpha` with `--alpha`) under Vela's data directory unless `--core`
 supplies a custom executable. Managed TUN awaits privileged Service integration.
 
 Apple Silicon macOS packaging, native startup, and real system proxy forwarding

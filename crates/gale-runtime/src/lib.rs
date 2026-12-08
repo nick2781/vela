@@ -483,7 +483,7 @@ async fn run_mock(
     tx.profiles.send_replace(Arc::new(ProfileSnapshot {
         profiles: vec![Profile {
             id: "demo".into(),
-            name: "Gale Demo".into(),
+            name: "Vela Demo".into(),
             source: "mock".into(),
             subscription: None,
             refreshable: false,
@@ -575,7 +575,7 @@ async fn run_mock(
                     }
                     RuntimeCommand::ImportVerge { reply, .. } => {
                         let _ = reply.send(Err(GaleError::Unavailable(
-                            "Clash Verge Rev import requires a Gale data folder".into(),
+                            "Clash Verge Rev import requires a Vela data folder".into(),
                         )));
                         continue;
                     }

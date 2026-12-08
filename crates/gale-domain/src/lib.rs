@@ -29,6 +29,8 @@ pub enum GaleError {
     Io(String),
     #[error("controller request failed ({status})")]
     Controller { status: u16 },
+    #[error("subscription server returned HTTP {status}")]
+    SubscriptionHttp { status: u16 },
     #[error("controller transport failed")]
     Transport,
     #[error("invalid controller response")]
