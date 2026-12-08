@@ -26,6 +26,9 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/Vela.icns"
 python3 scripts/prepare-mihomo.py "$core" "$app/Contents/Resources"
+if [[ "$arch" == "$(uname -m)" ]]; then
+    "$app/Contents/Resources/mihomo" -v
+fi
 MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release -p vela-app --target "$target"
 install -m 755 "${CARGO_TARGET_DIR:-target}/$target/release/vela" "$app/Contents/MacOS/vela"
 

@@ -14,7 +14,7 @@ import zipfile
 VERSION = "v1.19.34"
 ASSETS = {
     "macos-arm64": ("darwin-arm64", "gz", "1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c"),
-    "macos-x64": ("darwin-amd64", "gz", "089b033be801ff365b6558851115238b443b237433aa0841bc3fa41ad75a3927"),
+    "macos-x64": ("darwin-amd64-compatible", "gz", "703bceaa494732fa456f47e6ac2f06bf0bc5593d4c927d5f61e10f1a31039c37"),
     "windows-x64": ("windows-amd64-v1", "zip", "703e325bfeee582f874b06d054eaae55ab7c194645d1835411685aafa85da5ea"),
 }
 SOURCE = f"https://github.com/MetaCubeX/mihomo/tree/{VERSION}"

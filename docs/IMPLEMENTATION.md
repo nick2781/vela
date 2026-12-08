@@ -416,3 +416,6 @@ index checksum stayed equal, and the rebuilt app reopened both windows and
 connected to its bundled Mihomo. A separate fresh home used the new default
 directory. The first [release run](https://github.com/nick2781/vela/actions/runs/47977479816)
 built both macOS architectures. Both DMGs were downloaded and verified.
+The reissued Intel DMG selects Mihomo's `darwin-amd64-compatible` build, the
+same variant selected by Settings. Packaging runs the bundled core's version
+probe on the matching architecture before compiling the app.
