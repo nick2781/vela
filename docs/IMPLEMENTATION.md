@@ -1,4 +1,7 @@
-# Implementation and verification
+# Vela implementation and verification
+
+See the [implementation status in SPEC](SPEC.md#实施进度) for the
+current roadmap. The dated sections below record individual checkpoints.
 
 ## Phase 0 baseline (`19a8adb`)
 
@@ -114,7 +117,7 @@ capture was unavailable on this host, so no visual screenshot is claimed.
   redact bearer/token/password entries, known secrets and URL query strings.
 - `gale-platform`: macOS network-service proxy controller and Windows HKCU/WinINet
   controller keep saved state for normal restoration. Basic `tray-icon` + `muda`
-  menus open Gale/Dashboard, toggle proxy and quit, with bilingual labels. The
+  menus open the Vela main window and Dashboard, toggle the proxy, and quit. The
   generated bitmap is an OS tray asset, never an in-app UI icon.
 - `gale-ui`: live overview/graphs, policy cards with selection/latency actions,
   virtual requests plus Inspector/disconnect, profile import/activation/usage,
@@ -125,7 +128,7 @@ capture was unavailable on this host, so no visual screenshot is claimed.
   the seven slices once so views catch up.
 - `gale-app`: `--controller`, `--core`, `--alpha`, `GALE_CONTROLLER_SECRET` and
   `GALE_HOME`. Normal app/menu/last-window quit waits asynchronously for runtime
-  cleanup before asking GPUI to exit. External cores are never stopped by Gale.
+  cleanup before asking GPUI to exit. External cores are never stopped by Vela.
 
 Managed TUN enablement returns an explicit unavailable error until the Phase 3
 privileged backend. No UI or startup path silently promotes privileges. Mock
@@ -154,7 +157,7 @@ System-proxy unit tests use fixture text and never mutate real host settings.
 An opt-in E2E ran against official **Mihomo v1.19.34** (darwin arm64), with its
 compressed asset verified against the release asset SHA-256
 `1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c`.
-The test uses a temporary Gale home, random loopback ports, and an explicit
+The test uses a temporary Vela home, random loopback ports, and an explicit
 per-request proxy. It proves owned sidecar startup/UDS, actual DIRECT forwarding,
 REJECT blocking and recovery, mode changes, HTTP subscription download and usage
 header parsing, valid hot reload, rejected `mihomo -t` validation preserving the
@@ -177,7 +180,7 @@ is `/private/tmp/gale-phase1-core/mihomo`. Raw local validation logs are under
 
 Protocol decisions were checked against the [Mihomo API documentation](https://wiki.metacubex.one/api/).
 
-### Work remaining before Phase 1 completion
+### Open work at the Phase 1 checkpoint
 
 - Native Windows build/run, Named Pipe server integration, Windows tray
   interactions and system proxy enable/restore acceptance. The Windows core
@@ -189,16 +192,14 @@ Protocol decisions were checked against the [Mihomo API documentation](https://w
 - Validate real subscription authentication/proxy protocols and WAN traffic on
   both platforms. Current forwarding receipt is controlled loopback HTTP.
 - Harden forced/native OS termination and crash recovery of proxy ownership.
-  GPUI's emergency quit callback has a 200ms budget; normal Gale quit runs cleanup
+  GPUI's emergency quit callback has a 200ms budget; normal Vela quit runs cleanup
   before that callback, but hard kills cannot await restoration. Native
   minimize/resume and idle CPU measurements still need performance acceptance.
-
-Phase 1 remains in progress; Phase 2–4 features have not been marked complete.
 
 ### Apple Silicon macOS usability checkpoint
 
 The DMG includes the verified Mihomo v1.19.34 binary and an Applications
-shortcut. A managed Release executable auto-starts when discovered in Gale's
+shortcut. A managed Release executable auto-starts when discovered in Vela's
 data directory or in the app bundle. A managed session keeps a loopback mixed
 port across profile reloads, falls back to an available port when the preferred
 one is occupied, and disables LAN and legacy profile listeners by default.
@@ -210,10 +211,10 @@ DIRECT/REJECT behavior from a client that reads OS proxy settings. HTTP, HTTPS,
 and SOCKS proxy values compared equal before and after the run. Other
 destinations remained DIRECT during the routing assertion. The installed
 application was also opened with a fresh temporary home and no core path
-argument. Both windows opened, the bundled core connected, and Gale closed its
+argument. Both windows opened, the bundled core connected, and Vela closed its
 proxy port on exit.
 
-The ordinary Finder launch was verified separately with the default Gale data
+The ordinary Finder launch was verified separately with the default Vela data
 folder. GPUI owns the runtime for the app's lifetime. The Mihomo control socket
 has a private enclosing directory because the upstream Unix listener does not
 require a bearer token. The Finder run retained both the live controller and
@@ -241,9 +242,9 @@ while the other views and the runtime continue to update. History can be
 cleared independently.
 
 The Inspector shows the matched rule, addresses and connection start time
-when available. Duration ends when Gale observes the connection close. Copy
+when available. Duration ends when Vela observes the connection close. Copy
 actions include the destination and a YAML rule draft using the current policy
-or DIRECT. Pinning opens a native floating window. Gale saves the position,
+or DIRECT. Pinning opens a native floating window. Vela saves the position,
 size and pin state on close or normal quit and uses the default position if
 the saved one is off screen.
 
@@ -264,7 +265,7 @@ The compiler applies the two YAML overlays, runs the two Boa scripts with
 the profile name, then injects runtime settings. Boa has loop, recursion,
 stack and cooperative execution budgets. Console entries and errors go to
 editor diagnostics. YAML parse locations can be opened from the diagnostic
-panel. The managed core checks candidate files with `mihomo -t` before Gale
+panel. The managed core checks candidate files with `mihomo -t` before Vela
 reloads the active configuration or saves the inactive document. A rejected
 candidate leaves the previous configuration in use. The save path compares
 the source revision with the one the editor opened to protect concurrent
@@ -283,11 +284,11 @@ lookup and both cache operations with the bundled Mihomo version.
 ### Clash Verge Rev migration
 
 Settings offers import from the default Clash Verge Rev folder or a folder
-selected in the native picker. Gale reads `profiles.yaml` and copies cached
+selected in the native picker. Vela reads `profiles.yaml` and copies cached
 local and subscription profiles, usage, Merge YAML, and plain JavaScript
 overrides. A second import from the same directory skips previously copied
 profile IDs. The imported profiles appear for review in Profiles and do not
-change the active Gale profile. The import reports missing or unreadable
+change the active Vela profile. The import reports missing or unreadable
 profiles and warns about separate rule, proxy and group list overrides.
 Profiles also accepts local YAML through the native file picker.
 
@@ -312,10 +313,10 @@ The policy group list supports search, expand and collapse, compact density,
 latency sorting, and a resolved selected-group chain. Nodes retain the
 original configuration order when latency sorting is off.
 
-Logs & Tools also includes a Hosts editor. Gale applies these YAML entries
+Logs & Tools also includes a Hosts editor. Vela applies these YAML entries
 after profile Merge and JavaScript overrides and displays the effective
 mappings next to the editable source. Save and Cmd/Ctrl+S share profile
-validation and rollback. The file lives in Gale's data directory. A real
+validation and rollback. The file lives in Vela's data directory. A real
 Mihomo test confirms an invalid edit is rejected and an accepted mapping
 routes a domain to a loopback HTTP service. The data folder can be opened
 from Logs & Tools or Settings.
@@ -328,7 +329,7 @@ A loopback proxy fixture verifies explicit proxy routing, address parsing
 and redirect handling. Geolocation uses the [IPWhois public endpoint](https://ipwhois.io/documentation).
 
 Overview can also start a separate authenticated HTTP proxy on the Mac's
-private IPv4 address. Gale creates a random password for the session and
+private IPv4 address. Vela creates a random password for the session and
 shows the credentials and a QR code for the proxy URL. The managed mixed port
 remains available for local use. Sharing is off after a normal application
 restart. Native acceptance with the pinned Mihomo rejects unauthenticated
@@ -340,7 +341,7 @@ verifies that stopping sharing closes the LAN listener.
 Settings persists theme and interface language, including system defaults.
 The menu bar can show live rates and optionally substitute for the Dock icon.
 When keep-running is enabled and the tray is available, closing the main
-window hides Gale. The tray opens both windows, switches routing modes,
+window hides Vela. The tray opens both windows, switches routing modes,
 selects a node from the live policy groups, toggles the system proxy,
 refreshes the active subscription and quits.
 Native smoke tests include reopening a closed main window while Dashboard
@@ -354,22 +355,22 @@ registration and cleanup on this Mac. Automatic opening after a full sign-out
 was not exercised.
 
 macOS writes a proxy ownership journal before changing HTTP, HTTPS and SOCKS
-settings. On startup and quit, Gale restores entries still pointing at its
+settings. On startup and quit, Vela restores entries still pointing at its
 own endpoint and leaves settings that were changed elsewhere alone. A native
 test stops the runtime without its regular shutdown and verifies that the
 next start recovers the original system proxy settings.
 
 Startup restores the system proxy before reading the profile index. If the
-index is missing or malformed, Gale restores it from a valid local backup
-that still references existing profiles. Gale retains a damaged primary
+index is missing or malformed, Vela restores it from a valid local backup
+that still references existing profiles. Vela retains a damaged primary
 file for recovery and keeps the usable backup intact.
 
 System Proxy Guard is opt-in and runs while the local proxy is connected and
 enabled. It checks the active macOS network services every five seconds and
-reapplies missing settings. Gale saves new values from other apps before
+reapplies missing settings. Vela saves new values from other apps before
 reapplying its own and restores them when it relinquishes ownership. The
 guard pauses if the active service uses an authenticated proxy. Native
-acceptance switches off HTTP proxy while Gale is running and verifies that
+acceptance switches off HTTP proxy while Vela is running and verifies that
 the guard reapplies it and that disabling System Proxy restores the settings.
 
 The opt-in `--mock --mock-stress --smoke-test` run sends 10,000 closed
@@ -386,9 +387,9 @@ notarized distribution and native testing on Intel.
 ### Managed core updates
 
 On macOS, Settings downloads Stable and Alpha builds from the official Mihomo
-GitHub repository. Gale checks the size and SHA-256 digest before extracting
+GitHub repository. Vela checks the size and SHA-256 digest before extracting
 an executable into its private data folder. Applying a build runs Mihomo's
-validation against the current profile before stopping the old core. Gale
+validation against the current profile before stopping the old core. Vela
 tries to restore the old core if the replacement cannot start. The selected
 channel or a custom executable chosen in the native picker is remembered.
 

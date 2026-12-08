@@ -68,6 +68,9 @@ workflow, run **macOS** from `main` and enter the existing tag in `release_tag`.
 
 ### Development
 
+The desktop application is Vela. Cargo commands use the `gale-app` crate,
+and its executable is named `gale`.
+
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo run -p gale-app -- --mock
