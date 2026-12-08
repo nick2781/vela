@@ -81,6 +81,7 @@ pub fn install(smoke_test: bool, cx: &mut App) {
                         labels(state.locale),
                         state.snapshot.system_proxy,
                         &format!("Vela · ↑ {upload}  ↓ {download}"),
+                        state.snapshot.mode,
                         rates,
                     );
                     tray.update_controls(labels(state.locale), tun, can_toggle_tun, can_copy_shell);

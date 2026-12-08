@@ -40,7 +40,7 @@ pub enum TrayAction {
 pub struct PlatformTray {
     icon: TrayIcon,
     #[cfg(target_os = "macos")]
-    badge: Option<status_item::ModeBadge>,
+    status_appearance: Option<status_item::Appearance>,
     _menu: Menu,
     open: MenuItem,
     dashboard: MenuItem,
@@ -123,7 +123,7 @@ impl PlatformTray {
             .map_err(|_| VelaError::Unavailable("native tray failed".into()))?;
         Ok(Self {
             #[cfg(target_os = "macos")]
-            badge: status_item::ModeBadge::new(&icon),
+            status_appearance: status_item::Appearance::new(&icon),
             icon,
             _menu: menu,
             open,
@@ -144,10 +144,11 @@ impl PlatformTray {
         })
     }
     pub fn update(
-        &self,
+        &mut self,
         labels: TrayLabels<'_>,
         enabled: bool,
         tooltip: &str,
+        mode: OutboundMode,
         rates: Option<(&str, &str)>,
     ) {
         self.open.set_text(labels.open);
@@ -157,9 +158,11 @@ impl PlatformTray {
         self.proxy.set_checked(enabled);
         let _ = self.icon.set_tooltip(Some(tooltip));
         #[cfg(target_os = "macos")]
-        status_item::set_rates(&self.icon, rates);
+        if let Some(appearance) = &mut self.status_appearance {
+            appearance.update(&self.icon, mode, rates);
+        }
         #[cfg(not(target_os = "macos"))]
-        let _ = rates;
+        let _ = (mode, rates);
     }
 
     pub fn update_controls(
@@ -178,11 +181,9 @@ impl PlatformTray {
 
     #[cfg(target_os = "macos")]
     pub fn shows_status(&self, rates: Option<(&str, &str)>, mode: OutboundMode) -> bool {
-        status_item::shows_rates(&self.icon, rates)
-            && self
-                .badge
-                .as_ref()
-                .is_some_and(|badge| badge.shows(&self.icon, mode))
+        self.status_appearance
+            .as_ref()
+            .is_some_and(|appearance| appearance.shows(&self.icon, mode, rates))
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -260,16 +261,12 @@ impl PlatformTray {
         Ok(())
     }
     pub fn update_routing(
-        &mut self,
+        &self,
         labels: TrayLabels<'_>,
         mode: OutboundMode,
         connected: bool,
         refreshable: bool,
     ) {
-        #[cfg(target_os = "macos")]
-        if let Some(badge) = &mut self.badge {
-            badge.update(&self.icon, mode);
-        }
         let current = match mode {
             OutboundMode::Direct => labels.direct,
             OutboundMode::Rule => labels.rule,

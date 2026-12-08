@@ -18,36 +18,18 @@ fn button(tray: &TrayIcon) -> Option<Retained<NSStatusBarButton>> {
     tray.ns_status_item()?.button(main)
 }
 
-fn rate_title(rates: Option<(&str, &str)>) -> String {
-    rates.map_or_else(String::new, |(upload, download)| {
-        format!("{upload}\n{download}")
-    })
-}
-
-pub(super) fn set_rates(tray: &TrayIcon, rates: Option<(&str, &str)>) {
-    let Some(button) = button(tray) else { return };
-    let title = rate_title(rates);
-    if *button.attributedTitle().string() == *NSString::from_str(&title) {
-        return;
-    }
-    tray.set_title(Some(&title));
-    if rates.is_some() {
-        let font = NSFont::monospacedDigitSystemFontOfSize_weight(9.5, 0.);
-        button.setAttributedTitle(&with_font(&title, &font));
-    }
-}
-
-pub(super) fn shows_rates(tray: &TrayIcon, rates: Option<(&str, &str)>) -> bool {
-    let expected = NSString::from_str(&rate_title(rates));
-    button(tray).is_some_and(|button| *button.attributedTitle().string() == *expected)
-}
-
-pub(super) struct ModeBadge {
+pub(super) struct Appearance {
     base: Retained<NSImage>,
-    displayed: Option<(OutboundMode, Retained<NSImage>)>,
+    displayed: Option<RenderedStatus>,
 }
 
-impl ModeBadge {
+struct RenderedStatus {
+    mode: OutboundMode,
+    rates: Option<(String, String)>,
+    image: Retained<NSImage>,
+}
+
+impl Appearance {
     pub(super) fn new(tray: &TrayIcon) -> Option<Self> {
         Some(Self {
             base: button(tray)?.image()?,
@@ -55,30 +37,66 @@ impl ModeBadge {
         })
     }
 
-    pub(super) fn update(&mut self, tray: &TrayIcon, mode: OutboundMode) {
-        if self.shows(tray, mode) {
+    pub(super) fn update(
+        &mut self,
+        tray: &TrayIcon,
+        mode: OutboundMode,
+        rates: Option<(&str, &str)>,
+    ) {
+        if self.shows(tray, mode, rates) {
             return;
         }
         if let Some(button) = button(tray) {
-            let image = badge_image(self.base.clone(), mode);
+            let image = status_image(self.base.clone(), mode, rates);
             button.setImage(Some(&image));
-            self.displayed = Some((mode, image));
+            // Refresh the native hit area after the button's image changes width.
+            tray.set_title(Some(""));
+            self.displayed = Some(RenderedStatus {
+                mode,
+                rates: rates.map(|(upload, download)| (upload.to_owned(), download.to_owned())),
+                image,
+            });
         }
     }
 
-    pub(super) fn shows(&self, tray: &TrayIcon, mode: OutboundMode) -> bool {
-        self.displayed.as_ref().is_some_and(|(shown, image)| {
-            *shown == mode
+    pub(super) fn shows(
+        &self,
+        tray: &TrayIcon,
+        mode: OutboundMode,
+        rates: Option<(&str, &str)>,
+    ) -> bool {
+        self.displayed.as_ref().is_some_and(|shown| {
+            shown.mode == mode
+                && shown
+                    .rates
+                    .as_ref()
+                    .map(|(upload, download)| (upload.as_str(), download.as_str()))
+                    == rates
                 && button(tray)
                     .and_then(|button| button.image())
-                    .is_some_and(|current| std::ptr::eq(&*current, &**image))
+                    .is_some_and(|current| std::ptr::eq(&*current, &*shown.image))
         })
     }
 }
 
-fn badge_image(base: Retained<NSImage>, mode: OutboundMode) -> Retained<NSImage> {
-    let size = base.size();
-    let tile = NSRect::new(NSPoint::new(size.width - 6., 0.), NSSize::new(9., 9.));
+fn status_image(
+    base: Retained<NSImage>,
+    mode: OutboundMode,
+    rates: Option<(&str, &str)>,
+) -> Retained<NSImage> {
+    let base_size = base.size();
+    let height = base_size.height + 4.;
+    let logo_size = NSSize::new(base_size.width * 1.25, base_size.height * 1.25);
+    let tile = NSRect::new(NSPoint::new(logo_size.width - 4.5, 1.), NSSize::new(9., 9.));
+    let badge_end = tile.origin.x + tile.size.width;
+    let rate_x = badge_end + 7.5;
+    let lines = rates.map(|(upload, download)| {
+        let font = NSFont::monospacedDigitSystemFontOfSize_weight(9., 0.15);
+        [with_font(upload, &font), with_font(download, &font)]
+    });
+    let width = lines.as_ref().map_or(badge_end, |lines| {
+        rate_x + lines[0].size().width.max(lines[1].size().width).max(39.)
+    });
     let glyph = with_font(
         match mode {
             OutboundMode::Direct => "D",
@@ -92,7 +110,7 @@ fn badge_image(base: Retained<NSImage>, mode: OutboundMode) -> Retained<NSImage>
             return Bool::NO;
         };
         base.drawInRect_fromRect_operation_fraction(
-            NSRect::new(NSPoint::ZERO, size),
+            NSRect::new(NSPoint::new(0., 2.4), logo_size),
             NSRect::ZERO,
             NSCompositingOperation::SourceOver,
             1.,
@@ -100,7 +118,7 @@ fn badge_image(base: Retained<NSImage>, mode: OutboundMode) -> Retained<NSImage>
         context.saveGraphicsState();
         NSColor::blackColor().setFill();
         context.setCompositingOperation(NSCompositingOperation::DestinationOut);
-        let margin = NSRect::new(NSPoint::new(tile.origin.x - 1., -1.), NSSize::new(11., 11.));
+        let margin = NSRect::new(NSPoint::new(tile.origin.x - 1., 0.), NSSize::new(11., 11.));
         NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(margin, 3., 3.).fill();
         context.setCompositingOperation(NSCompositingOperation::SourceOver);
         NSColor::colorWithWhite_alpha(0., 0.82).setFill();
@@ -112,13 +130,15 @@ fn badge_image(base: Retained<NSImage>, mode: OutboundMode) -> Retained<NSImage>
             tile.origin.y + (tile.size.height - text.height) * 0.5,
         ));
         context.restoreGraphicsState();
+        if let Some(lines) = &lines {
+            for (line, y) in lines.iter().zip([height * 0.76, height * 0.24]) {
+                line.drawAtPoint(NSPoint::new(rate_x, y - line.size().height * 0.5));
+            }
+        }
         Bool::YES
     });
-    let image = NSImage::imageWithSize_flipped_drawingHandler(
-        NSSize::new(size.width + 3., size.height),
-        false,
-        &handler,
-    );
+    let image =
+        NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(width, height), false, &handler);
     image.setTemplate(true);
     image
 }
