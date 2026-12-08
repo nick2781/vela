@@ -66,6 +66,8 @@ impl Global for RuntimeOwner {}
 struct TrayReady {
     installed: bool,
     rates_verified: bool,
+    #[cfg(target_os = "macos")]
+    dock_hidden: bool,
 }
 impl Global for TrayReady {}
 
@@ -91,6 +93,28 @@ fn may_keep_running(cx: &App) -> bool {
             .keep_running
 }
 
+#[cfg(target_os = "macos")]
+fn update_dock_visibility(cx: &mut App) {
+    let main = cx.global::<MainHandle>();
+    let main_visible = main.opening
+        || main
+            .handle
+            .is_some_and(|handle| cx.windows().contains(&handle));
+    let state = cx.global::<AppStores>().settings.read(cx);
+    let hidden = state.snapshot.desktop.hide_dock || (!main_visible && may_keep_running(cx));
+    if cx.global::<TrayReady>().dock_hidden != hidden {
+        cx.global_mut::<TrayReady>().dock_hidden = hidden;
+        cx.set_activation_policy(if hidden {
+            ActivationPolicy::Accessory
+        } else {
+            ActivationPolicy::Regular
+        });
+        if !hidden {
+            vela_platform::refresh_dock_artwork();
+        }
+    }
+}
+
 fn request_quit(cx: &mut App) {
     if cx.global::<QuitState>().0 {
         return;
@@ -107,18 +131,12 @@ fn request_quit(cx: &mut App) {
 
 fn open_main(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<MainWindow>)>> {
     cx.global_mut::<MainHandle>().opening = true;
+    #[cfg(target_os = "macos")]
+    update_dock_visibility(cx);
     let stores = cx.global::<AppStores>().clone();
     gpui_kit::open_window(window_options(false, cx), cx, move |window, cx| {
         window.set_window_title("Vela");
         vela_ui::stores::track_window_visibility(window, cx);
-        window.on_window_should_close(cx, |_, cx| {
-            if may_keep_running(cx) {
-                cx.hide();
-                false
-            } else {
-                true
-            }
-        });
         cx.new(|cx| MainWindow::new(stores, cx))
     })
 }
@@ -177,6 +195,8 @@ fn show_main(cx: &mut App) {
         Ok((handle, main)) => cx.update(|cx| register_main(handle, &main, cx)),
         Err(error) => cx.update(|cx| {
             cx.global_mut::<MainHandle>().opening = false;
+            #[cfg(target_os = "macos")]
+            update_dock_visibility(cx);
             tracing::error!(%error, "main window could not be reopened");
         }),
     })
@@ -216,6 +236,8 @@ fn main() -> Result<()> {
     });
     app.run(move |cx| {
         gpui_kit::init(cx);
+        #[cfg(target_os = "macos")]
+        vela_platform::refresh_dock_artwork();
         install_appearance(cx);
         cx.set_global(QuitState::default());
         cx.set_global(TrayReady::default());
@@ -232,19 +254,25 @@ fn main() -> Result<()> {
         cx.on_action(|_: &Dashboard, cx| open_dashboard(cx));
         cx.on_action(|_: &CloseWindow, cx| {
             let Some(active) = cx.active_window() else { return };
-            if cx.global::<MainHandle>().handle == Some(active) && may_keep_running(cx) {
-                cx.hide();
-            } else {
-                vela_ui::save_dashboard_placement(cx);
-                let _ = active.update(cx, |_, window, _| window.remove_window());
-            }
+            vela_ui::save_dashboard_placement(cx);
+            let _ = active.update(cx, |_, window, _| window.remove_window());
         });
         cx.bind_keys([
             KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None),
             KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-d" } else { "ctrl-shift-d" }, Dashboard, None),
             KeyBinding::new(if cfg!(target_os = "macos") { "cmd-w" } else { "ctrl-w" }, CloseWindow, None),
         ]);
-        cx.on_window_closed(|cx, _| { if cx.windows().is_empty() { request_quit(cx); } }).detach();
+        cx.on_window_closed(|cx, _| {
+            let windows = cx.windows();
+            let main = cx.global_mut::<MainHandle>();
+            if main.handle.is_some_and(|handle| !windows.contains(&handle)) {
+                main.handle = None;
+                main.view = None;
+            }
+            #[cfg(target_os = "macos")]
+            update_dock_visibility(cx);
+            if windows.is_empty() && !may_keep_running(cx) { request_quit(cx); }
+        }).detach();
         let task = open_main(cx);
         cx.spawn(async move |cx| {
             while let Some(link) = incoming.recv().await {
@@ -285,6 +313,10 @@ fn main() -> Result<()> {
                     handle
                 });
                 cx.background_executor().timer(Duration::from_millis(200)).await;
+                #[cfg(target_os = "macos")]
+                let dock_hidden_when_closed = cx.update(|_| !vela_platform::dock_visible());
+                #[cfg(not(target_os = "macos"))]
+                let dock_hidden_when_closed = true;
                 cx.update(show_main);
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 cx.update(|cx| {
@@ -293,16 +325,21 @@ fn main() -> Result<()> {
                     let windows = cx.windows().len();
                     let connected = stores.settings.read(cx).snapshot.connected;
                     let status_item_ok = !cfg!(target_os = "macos") || cx.global::<TrayReady>().rates_verified;
+                    #[cfg(target_os = "macos")]
+                    let dock_ok = dock_hidden_when_closed
+                        && (vela_platform::dock_visible() != stores.settings.read(cx).snapshot.desktop.hide_dock);
+                    #[cfg(not(target_os = "macos"))]
+                    let dock_ok = dock_hidden_when_closed;
                     let reopened = cx.global::<MainHandle>().handle
                         .is_some_and(|handle| Some(handle) != previous_main);
                     let stress_ok = !cli.mock_stress ||
                         (stores.connections.read(cx).0.history.len() == vela_domain::CONNECTION_CAPACITY
                             && stores.logs.read(cx).0.entries.len() == vela_domain::LOG_CAPACITY
                             && stores.proxies.read(cx).0.groups.first().is_some_and(|group| group.nodes.len() == 200));
-                    if revision >= 3 && windows == 2 && connected && reopened && stress_ok && status_item_ok {
+                    if revision >= 3 && windows == 2 && connected && reopened && stress_ok && status_item_ok && dock_ok {
                         result.store(true, Ordering::Relaxed);
-                        tracing::info!(revision, windows, connected, reopened, status_item_ok, stress = cli.mock_stress, "native smoke passed: seven pages, themes, locales, shared telemetry, and main window reopening");
-                    } else { tracing::error!(revision, windows, connected, reopened, stress_ok, status_item_ok, "native smoke failed"); }
+                        tracing::info!(revision, windows, connected, reopened, status_item_ok, dock_ok, stress = cli.mock_stress, "native smoke passed: seven pages, themes, locales, shared telemetry, and main window reopening");
+                    } else { tracing::error!(revision, windows, connected, reopened, stress_ok, status_item_ok, dock_ok, "native smoke failed"); }
                     request_quit(cx);
                 });
             }

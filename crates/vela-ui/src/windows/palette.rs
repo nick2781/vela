@@ -194,10 +194,14 @@ fn entries(stores: &AppStores, locale: Locale, cx: &App) -> Vec<Entry> {
             Choice::SystemProxy,
         )
         .checked(settings.system_proxy),
-        Entry::new(locale, &[Text::Tun], IconName::Network, Choice::Tun)
-            .detail("TUN")
-            .checked(settings.tun),
     ]);
+    if settings.can_toggle_tun() {
+        entries.push(
+            Entry::new(locale, &[Text::Tun], IconName::Route, Choice::Tun)
+                .detail("TUN")
+                .checked(settings.tun),
+        );
+    }
     for (mode, label) in [
         (OutboundMode::Direct, Text::Direct),
         (OutboundMode::Rule, Text::RuleMode),

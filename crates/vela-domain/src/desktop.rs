@@ -34,7 +34,7 @@ impl Default for DesktopPreferences {
         Self {
             theme: ThemePreference::System,
             language: LanguagePreference::System,
-            keep_running: false,
+            keep_running: cfg!(target_os = "macos"),
             menu_bar_rates: cfg!(target_os = "macos"),
             hide_dock: false,
             system_proxy_guard: false,

@@ -303,13 +303,13 @@ fn configure(mut theme: ThemeConfig, dark: bool) -> ThemeConfig {
         success,
     ] = if dark {
         [
-            "#1A202B", "#202736", "#181E29", "#232C3B", "#E8EDF7", "#A4B1C6", "#303B4D", "#5986FA",
-            "#253B64", "#A8C3FF", "#709BFF", "#50D7BF", "#61D4A7",
+            "#1D2430", "#202834", "#191F29", "#283343", "#EEF2F7", "#ABB9CC", "#344253", "#5682C4",
+            "#293E59", "#B9D3FA", "#78A9EE", "#55D4BA", "#61D4A7",
         ]
     } else {
         [
-            "#FFFFFF", "#F9FAFD", "#EBF0F7", "#F1F4F9", "#17263E", "#50627B", "#DCE4EF", "#2C5DD9",
-            "#DFE9FF", "#1847AA", "#315FDA", "#087F77", "#16825E",
+            "#FFFFFF", "#F9FBFD", "#EDF1F6", "#F1F4F8", "#1C2736", "#54647A", "#E0E6EE", "#335D9C",
+            "#E4EDFA", "#2A5187", "#375FB7", "#087F77", "#16825E",
         ]
     };
     theme.font_size = Some(14.);
@@ -350,9 +350,9 @@ fn configure(mut theme: ThemeConfig, dark: bool) -> ThemeConfig {
 
 pub(super) fn workspace(cx: &App) -> Hsla {
     if cx.theme().mode.is_dark() {
-        rgb(0x131923).into()
+        rgb(0x151d29).into()
     } else {
-        rgb(0xf3f6fb).into()
+        rgb(0xf5f7fa).into()
     }
 }
 

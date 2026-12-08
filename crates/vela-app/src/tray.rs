@@ -40,7 +40,6 @@ pub fn install(smoke_test: bool, cx: &mut App) {
     tracing::info!("native tray initialized");
     cx.spawn(async move |cx| {
         let mut ticks = 0_u64;
-        let mut accessory = false;
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(150))
@@ -54,11 +53,9 @@ pub fn install(smoke_test: bool, cx: &mut App) {
                 let refreshable = profiles.profiles.iter().find(|profile| {
                     profile.refreshable && profiles.selected.as_deref() == Some(&profile.id)
                 });
-                let hide_dock = state.snapshot.desktop.hide_dock;
                 let enabled = state.snapshot.system_proxy;
                 let tun = state.snapshot.tun;
-                let can_toggle_tun = state.snapshot.connected
-                    && (state.snapshot.mock || !state.snapshot.managed_core || tun);
+                let can_toggle_tun = state.snapshot.can_toggle_tun();
                 let mixed_port = state.snapshot.mixed_port;
                 let can_copy_shell = cfg!(target_os = "macos")
                     && state.snapshot.connected
@@ -67,27 +64,24 @@ pub fn install(smoke_test: bool, cx: &mut App) {
                     && mixed_port > 0;
                 if ticks.is_multiple_of(7) {
                     let telemetry = &stores.telemetry.read(cx).0;
-                    let rates = format!(
-                        "↑ {}  ↓ {}",
-                        rate(telemetry.traffic.upload),
-                        rate(telemetry.traffic.download)
-                    );
-                    let rate_title = state
+                    let upload = rate(telemetry.traffic.upload);
+                    let download = rate(telemetry.traffic.download);
+                    let rates = state
                         .snapshot
                         .desktop
                         .menu_bar_rates
-                        .then_some(rates.as_str());
-                    tray.update(
-                        labels(state.locale),
-                        state.snapshot.system_proxy,
-                        &format!("Vela · {rates}"),
-                        rate_title,
-                    );
+                        .then_some((upload.as_str(), download.as_str()));
                     tray.update_routing(
                         labels(state.locale),
                         state.snapshot.mode,
                         state.snapshot.connected,
                         refreshable.is_some() && !state.snapshot.busy,
+                    );
+                    tray.update(
+                        labels(state.locale),
+                        state.snapshot.system_proxy,
+                        &format!("Vela · ↑ {upload}  ↓ {download}"),
+                        rates,
                     );
                     tray.update_controls(labels(state.locale), tun, can_toggle_tun, can_copy_shell);
                     if let Err(error) = tray.update_profiles(
@@ -111,18 +105,12 @@ pub fn install(smoke_test: bool, cx: &mut App) {
                     ) {
                         tracing::warn!(%error, "native tray policy menu failed");
                     }
-                    if smoke_test && tray.shows_title(rate_title.unwrap_or_default()) {
+                    if smoke_test && tray.shows_status(rates, state.snapshot.mode) {
                         cx.global_mut::<super::TrayReady>().rates_verified = true;
                     }
                 }
-                if cfg!(target_os = "macos") && accessory != hide_dock {
-                    accessory = hide_dock;
-                    cx.set_activation_policy(if accessory {
-                        ActivationPolicy::Accessory
-                    } else {
-                        ActivationPolicy::Regular
-                    });
-                }
+                #[cfg(target_os = "macos")]
+                super::update_dock_visibility(cx);
                 match action {
                     Some(TrayAction::OpenMain) => {
                         super::show_main(cx);

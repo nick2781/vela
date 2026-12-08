@@ -4,6 +4,10 @@ use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use vela_domain::{OutboundMode, ProfileSnapshot, ProxyGroup, TrafficRank, VelaError};
 
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod status_item;
+
 pub struct TrayLabels<'a> {
     pub open: &'a str,
     pub dashboard: &'a str,
@@ -35,6 +39,8 @@ pub enum TrayAction {
 
 pub struct PlatformTray {
     icon: TrayIcon,
+    #[cfg(target_os = "macos")]
+    badge: Option<status_item::ModeBadge>,
     _menu: Menu,
     open: MenuItem,
     dashboard: MenuItem,
@@ -116,6 +122,8 @@ impl PlatformTray {
             .build()
             .map_err(|_| VelaError::Unavailable("native tray failed".into()))?;
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            badge: status_item::ModeBadge::new(&icon),
             icon,
             _menu: menu,
             open,
@@ -140,7 +148,7 @@ impl PlatformTray {
         labels: TrayLabels<'_>,
         enabled: bool,
         tooltip: &str,
-        rate_title: Option<&str>,
+        rates: Option<(&str, &str)>,
     ) {
         self.open.set_text(labels.open);
         self.dashboard.set_text(labels.dashboard);
@@ -148,9 +156,10 @@ impl PlatformTray {
         self.quit.set_text(labels.quit);
         self.proxy.set_checked(enabled);
         let _ = self.icon.set_tooltip(Some(tooltip));
-        if cfg!(target_os = "macos") {
-            self.icon.set_title(Some(rate_title.unwrap_or_default()));
-        }
+        #[cfg(target_os = "macos")]
+        status_item::set_rates(&self.icon, rates);
+        #[cfg(not(target_os = "macos"))]
+        let _ = rates;
     }
 
     pub fn update_controls(
@@ -168,14 +177,16 @@ impl PlatformTray {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn shows_title(&self, text: &str) -> bool {
-        objc2::MainThreadMarker::new()
-            .and_then(|main| self.icon.ns_status_item()?.button(main))
-            .is_some_and(|button| *button.title() == *objc2_foundation::NSString::from_str(text))
+    pub fn shows_status(&self, rates: Option<(&str, &str)>, mode: OutboundMode) -> bool {
+        status_item::shows_rates(&self.icon, rates)
+            && self
+                .badge
+                .as_ref()
+                .is_some_and(|badge| badge.shows(&self.icon, mode))
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub fn shows_title(&self, _: &str) -> bool {
+    pub fn shows_status(&self, _: Option<(&str, &str)>, _: OutboundMode) -> bool {
         false
     }
 
@@ -249,12 +260,16 @@ impl PlatformTray {
         Ok(())
     }
     pub fn update_routing(
-        &self,
+        &mut self,
         labels: TrayLabels<'_>,
         mode: OutboundMode,
         connected: bool,
         refreshable: bool,
     ) {
+        #[cfg(target_os = "macos")]
+        if let Some(badge) = &mut self.badge {
+            badge.update(&self.icon, mode);
+        }
         let current = match mode {
             OutboundMode::Direct => labels.direct,
             OutboundMode::Rule => labels.rule,

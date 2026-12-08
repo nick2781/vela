@@ -28,6 +28,7 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
         resizable::{h_resizable, resizable_panel},
+        switch::Switch,
     },
     prelude::FluentBuilder as _,
     *,
@@ -112,10 +113,11 @@ fn row() -> Div {
 fn card(cx: &App) -> Div {
     column()
         .p_4()
-        .rounded(px(10.))
+        .rounded(px(13.))
         .border_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().background)
+        .shadow_sm()
 }
 fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
@@ -444,7 +446,7 @@ impl Render for Header {
         }
         let system_proxy = settings.system_proxy;
         let tun = settings.tun;
-        let can_toggle_tun = settings.connected && (settings.mock || !settings.managed_core || tun);
+        let can_toggle_tun = settings.can_toggle_tun();
         let proxy_stores = self.stores.clone();
         let tun_stores = self.stores.clone();
         TitleBar::new()
@@ -797,6 +799,81 @@ impl PageView {
                     ),
             )
     }
+
+    fn network_access(&self, state: &SettingsSnapshot, locale: Locale, cx: &App) -> Div {
+        let system_proxy = self.stores.clone();
+        let enhanced = self.stores.clone();
+        let control_card = |icon, label, detail, toggle| {
+            card(cx)
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .px_3()
+                .py_2()
+                .child(
+                    row()
+                        .child(Icon::new(icon).small().text_color(cx.theme().primary))
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(t(locale, label)),
+                        )
+                        .child(toggle),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t(locale, detail)),
+                )
+        };
+        column()
+            .gap_1p5()
+            .flex_none()
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t(locale, Text::NetworkAccess)),
+            )
+            .child(
+                row()
+                    .items_stretch()
+                    .gap_3()
+                    .child(control_card(
+                        IconName::Network,
+                        Text::SystemProxy,
+                        Text::SystemProxyHint,
+                        Switch::new("activity-system-proxy")
+                            .small()
+                            .accessibility_label(t(locale, Text::SystemProxy))
+                            .checked(state.system_proxy)
+                            .disabled(!state.connected && !state.system_proxy)
+                            .on_change(move |enabled, _, cx| {
+                                system_proxy.send(AppCommand::SetSystemProxy(*enabled), cx)
+                            }),
+                    ))
+                    .child(control_card(
+                        IconName::Route,
+                        Text::Tun,
+                        if state.managed_core && !state.mock {
+                            Text::EnhancedNeedsService
+                        } else {
+                            Text::EnhancedHint
+                        },
+                        Switch::new("activity-enhanced-mode")
+                            .small()
+                            .accessibility_label(t(locale, Text::Tun))
+                            .checked(state.tun)
+                            .disabled(!state.can_toggle_tun())
+                            .on_change(move |enabled, _, cx| {
+                                enhanced.send(AppCommand::SetTun(*enabled), cx)
+                            }),
+                    )),
+            )
+    }
 }
 impl Render for PageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -808,7 +885,7 @@ impl Render for PageView {
             .justify_between()
             .child(
                 div()
-                    .text_size(px(24.))
+                    .text_size(px(27.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(t(locale, self.page.label())),
             )
@@ -840,13 +917,19 @@ impl Render for PageView {
         }
         if !matches!(
             self.page,
-            Page::Requests | Page::Rules | Page::Logs | Page::Profiles | Page::Policy
+            Page::Overview
+                | Page::Requests
+                | Page::Rules
+                | Page::Logs
+                | Page::Profiles
+                | Page::Policy
         ) {
             content = content.overflow_y_scroll();
         }
         match self.page {
             Page::Overview => {
                 content = content
+                    .child(self.network_access(&state, locale, cx))
                     .child(self.overview_details(&state, locale, cx))
                     .children(self.telemetry.clone())
                     .children(self.egress.clone())

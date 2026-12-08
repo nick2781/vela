@@ -44,8 +44,10 @@ cache controls and Hosts overrides. Overview has exit IP and service checks
 and can share a separately authenticated HTTP proxy on your local network.
 Settings remembers appearance, language and menu bar preferences. It can
 download and verify Stable or Alpha Mihomo or use a custom executable.
-On macOS, the menu bar shows upload and download rates beside the Vela icon.
-Settings can hide the rates.
+On macOS, the menu bar badge shows the outbound mode, with upload above
+download on its right. Settings can hide the rates. Closing the main window
+with background operation enabled leaves Vela in the menu bar. Activity has
+separate switches for System Proxy and Enhanced Mode.
 
 Build a local development DMG with `bash scripts/package-macos.sh arm64` or
 `bash scripts/package-macos.sh x86_64`. The default package is ad hoc signed.

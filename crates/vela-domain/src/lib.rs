@@ -252,6 +252,12 @@ pub struct SettingsSnapshot {
     pub error: Option<String>,
 }
 
+impl SettingsSnapshot {
+    pub fn can_toggle_tun(&self) -> bool {
+        self.connected && (self.mock || !self.managed_core || self.tun)
+    }
+}
+
 impl Default for SettingsSnapshot {
     fn default() -> Self {
         Self {

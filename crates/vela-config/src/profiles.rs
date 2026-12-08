@@ -228,11 +228,20 @@ pub async fn download_profile(source: &str) -> Result<DownloadedProfile, VelaErr
         .build()
         .map_err(|_| VelaError::Transport)?;
     let mut response = client
-        .get(url)
+        .get(url.clone())
         .header("User-Agent", vela_domain::USER_AGENT)
         .send()
         .await
         .map_err(|_| VelaError::Transport)?;
+    // Some subscription servers negotiate their YAML format by client name.
+    if response.status() == reqwest::StatusCode::NOT_ACCEPTABLE {
+        response = client
+            .get(url)
+            .header("User-Agent", "ClashVergeRev/2.4")
+            .send()
+            .await
+            .map_err(|_| VelaError::Transport)?;
+    }
     if !response.status().is_success() {
         return Err(VelaError::SubscriptionHttp {
             status: response.status().as_u16(),
@@ -750,6 +759,53 @@ mod tests {
             parse_subscription_usage("upload=oops; total=-1"),
             SubscriptionUsage::default()
         );
+    }
+    #[tokio::test]
+    async fn retries_subscription_when_server_requires_a_clash_client()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/subscription", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            for (agent, response) in [
+                (
+                    vela_domain::USER_AGENT,
+                    "HTTP/1.1 406 Not Acceptable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                ),
+                (
+                    "ClashVergeRev/2.4",
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nSubscription-Userinfo: total=1024\r\nContent-Length: 9\r\n\r\nrules: []",
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().await?;
+                let mut lines = BufReader::new(&mut stream).lines();
+                let mut sent_agent = None;
+                while let Some(line) = lines.next_line().await? {
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("User-Agent")
+                    {
+                        sent_agent = Some(value.trim().to_owned());
+                    }
+                }
+                assert_eq!(sent_agent.as_deref(), Some(agent));
+                stream.write_all(response.as_bytes()).await?;
+            }
+            Ok::<_, std::io::Error>(())
+        });
+        let downloaded =
+            tokio::time::timeout(Duration::from_secs(5), download_profile(&url)).await??;
+        server.await??;
+        assert_eq!(downloaded.yaml, "rules: []");
+        assert_eq!(
+            downloaded.subscription.and_then(|usage| usage.total),
+            Some(1024)
+        );
+        Ok(())
     }
     #[test]
     fn repository_is_atomic_private_and_cannot_traverse() -> Result<(), Box<dyn std::error::Error>>

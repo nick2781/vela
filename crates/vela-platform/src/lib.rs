@@ -9,7 +9,12 @@ mod login_item;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos_application;
+#[cfg(target_os = "macos")]
 pub use login_item::{login_item_status, open_login_items_settings, set_login_item};
+#[cfg(target_os = "macos")]
+pub use macos_application::{dock_visible, refresh_dock_artwork};
 #[cfg(not(target_os = "macos"))]
 pub fn login_item_status() -> vela_domain::LoginItemStatus {
     vela_domain::LoginItemStatus::Unavailable
