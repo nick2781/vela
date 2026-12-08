@@ -185,9 +185,7 @@ Protocol decisions were checked against the [Mihomo API documentation](https://w
 - Complete the protocol mock's mutable lifecycle/provider/error/reconnect cases;
   the current protocol server is an acceptance fixture, while `--mock` uses the
   deterministic source directly. Run broader reconnect and crash-restart tests.
-- Richer connection metadata and latency/error presentation. The remaining
-  network tools are tracked in Phase 2. Theme and
-  locale preferences are not persisted.
+- Richer latency and error presentation. Network tools are tracked in Phase 2.
 - Validate real subscription authentication/proxy protocols and WAN traffic on
   both platforms. Current forwarding receipt is controlled loopback HTTP.
 - Harden forced/native OS termination and crash recovery of proxy ownership.
@@ -334,7 +332,17 @@ restart. Native acceptance with the pinned Mihomo rejects unauthenticated
 requests, forwards an authenticated request to a loopback fixture, and
 verifies that stopping sharing closes the LAN listener.
 
-The privileged
-Service, TUN, Wi-Fi automation, system proxy guard, full tray and login startup
-are future milestones, along with sustained performance testing and notarized
-distribution on Apple Silicon and Intel.
+### macOS desktop settings
+
+Settings persists theme and interface language, including system defaults.
+The menu bar can show live rates and optionally substitute for the Dock icon.
+When keep-running is enabled and the tray is available, closing the main
+window hides Gale. The tray opens both windows, switches routing modes,
+toggles the system proxy, refreshes the active subscription and quits.
+Native smoke tests include reopening a closed main window while Dashboard
+and the core remain active. Real-core tests verify that settings queued just
+before quit are still present after restart.
+
+Privileged Service and TUN, Wi-Fi automation, system proxy guard, dynamic tray
+policy menus and login startup remain open, along with sustained performance
+testing and notarized distribution on Apple Silicon and Intel.

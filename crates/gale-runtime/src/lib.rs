@@ -616,6 +616,7 @@ async fn run_mock(
                     AppCommand::SetMode(mode) => settings.mode = mode,
                     AppCommand::SetSystemProxy(enabled) => settings.system_proxy = enabled,
                     AppCommand::SetTun(enabled) => settings.tun = enabled,
+                    AppCommand::UpdateDesktop(setting) => settings.desktop.set(setting),
                     AppCommand::SetLanSharing(enabled) => {
                         settings.lan_proxy = enabled.then(lan::demo).transpose().unwrap_or_default();
                     }

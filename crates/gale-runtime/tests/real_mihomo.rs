@@ -26,6 +26,43 @@ async fn ready(
 
 #[tokio::test]
 #[ignore = "requires GALE_TEST_MIHOMO pointing to a real Mihomo executable"]
+async fn desktop_preferences_survive_runtime_restart() -> Result<(), Box<dyn std::error::Error>> {
+    use gale_domain::{DesktopSetting, LanguagePreference, ThemePreference};
+    let executable =
+        PathBuf::from(std::env::var_os("GALE_TEST_MIHOMO").ok_or("set GALE_TEST_MIHOMO")?);
+    let directory = tempfile::tempdir()?;
+    let start = || {
+        RuntimeEngine::start_options(RuntimeOptions {
+            core_path: Some(executable.clone()),
+            data_home: Some(directory.path().join("gale")),
+            ..Default::default()
+        })
+    };
+    let engine = start()?;
+    ready(&engine.handle, |state| state.connected).await?;
+    for setting in [
+        DesktopSetting::Theme(ThemePreference::Dark),
+        DesktopSetting::Language(LanguagePreference::ZhCn),
+        DesktopSetting::KeepRunning(true),
+        DesktopSetting::MenuBarRates(true),
+    ] {
+        engine.handle.send(AppCommand::UpdateDesktop(setting))?;
+    }
+    // Quit immediately. Already queued preferences are flushed before shutdown.
+    engine.handle.shutdown().await;
+    drop(engine);
+    let restarted = start()?;
+    ready(&restarted.handle, |state| state.connected).await?;
+    let desktop = restarted.handle.settings.borrow().desktop;
+    assert_eq!(desktop.theme, ThemePreference::Dark);
+    assert_eq!(desktop.language, LanguagePreference::ZhCn);
+    assert!(desktop.keep_running && desktop.menu_bar_rates);
+    restarted.handle.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires GALE_TEST_MIHOMO pointing to a real Mihomo executable"]
 async fn editor_validates_reloads_and_retains_previous_configuration()
 -> Result<(), Box<dyn std::error::Error>> {
     let executable =

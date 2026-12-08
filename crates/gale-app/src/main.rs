@@ -41,7 +41,7 @@ struct Cli {
     smoke_test: bool,
 }
 
-actions!(gale, [Quit, Dashboard]);
+actions!(gale, [Quit, Dashboard, CloseWindow]);
 
 #[derive(Default)]
 struct QuitState(bool);
@@ -51,6 +51,30 @@ struct RuntimeOwner {
     _engine: RuntimeEngine,
 }
 impl Global for RuntimeOwner {}
+
+#[derive(Default)]
+struct TrayReady(bool);
+impl Global for TrayReady {}
+
+#[derive(Default)]
+struct MainHandle {
+    handle: Option<AnyWindowHandle>,
+    opening: bool,
+}
+impl Global for MainHandle {}
+
+fn may_keep_running(cx: &App) -> bool {
+    cfg!(target_os = "macos")
+        && cx.global::<TrayReady>().0
+        && !cx.global::<QuitState>().0
+        && cx
+            .global::<AppStores>()
+            .settings
+            .read(cx)
+            .snapshot
+            .desktop
+            .keep_running
+}
 
 fn request_quit(cx: &mut App) {
     if cx.global::<QuitState>().0 {
@@ -62,6 +86,59 @@ fn request_quit(cx: &mut App) {
     cx.spawn(async move |cx| {
         runtime.shutdown().await;
         cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+fn open_main(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<MainWindow>)>> {
+    cx.global_mut::<MainHandle>().opening = true;
+    let stores = cx.global::<AppStores>().clone();
+    gpui_kit::open_window(window_options(false, cx), cx, move |window, cx| {
+        window.set_window_title("Gale");
+        gale_ui::stores::track_window_visibility(window, cx);
+        window.on_window_should_close(cx, |_, cx| {
+            if may_keep_running(cx) {
+                cx.hide();
+                false
+            } else {
+                true
+            }
+        });
+        cx.new(|cx| MainWindow::new(stores, cx))
+    })
+}
+
+fn register_main(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx: &mut App) {
+    cx.set_global(MainHandle {
+        handle: Some(handle),
+        opening: false,
+    });
+    install_shortcuts(handle, main, cx);
+}
+
+fn show_main(cx: &mut App) {
+    let Some(state) = cx.try_global::<MainHandle>() else {
+        return;
+    };
+    if state.opening || cx.global::<QuitState>().0 {
+        return;
+    }
+    let handle = state.handle;
+    cx.activate(true);
+    if handle.is_some_and(|handle| {
+        handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    }) {
+        return;
+    }
+    let task = open_main(cx);
+    cx.spawn(async move |cx| match task.await {
+        Ok((handle, main)) => cx.update(|cx| register_main(handle, &main, cx)),
+        Err(error) => cx.update(|cx| {
+            cx.global_mut::<MainHandle>().opening = false;
+            tracing::error!(%error, "main window could not be reopened");
+        }),
     })
     .detach();
 }
@@ -86,11 +163,15 @@ fn main() -> Result<()> {
     let locale = Locale::from_system(&sys_locale::get_locale().unwrap_or_default());
     let smoke_ok = Arc::new(AtomicBool::new(false));
     let result = smoke_ok.clone();
-    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    app.on_reopen(show_main);
+    app.run(move |cx| {
         gpui_kit::init(cx);
         install_appearance(cx);
         cx.set_global(QuitState::default());
-        let stores = AppStores::install(engine.handle.clone(), locale, cx);
+        cx.set_global(TrayReady::default());
+        cx.set_global(MainHandle::default());
+        AppStores::install(engine.handle.clone(), locale, cx);
         let emergency_shutdown = engine.handle.clone();
         cx.set_global(RuntimeOwner { _engine: engine });
         cx.on_app_quit(move |cx| {
@@ -100,22 +181,28 @@ fn main() -> Result<()> {
         }).detach();
         cx.on_action(|_: &Quit, cx| request_quit(cx));
         cx.on_action(|_: &Dashboard, cx| open_dashboard(cx));
+        cx.on_action(|_: &CloseWindow, cx| {
+            let Some(active) = cx.active_window() else { return };
+            if cx.global::<MainHandle>().handle == Some(active) && may_keep_running(cx) {
+                cx.hide();
+            } else {
+                gale_ui::save_dashboard_placement(cx);
+                let _ = active.update(cx, |_, window, _| window.remove_window());
+            }
+        });
         cx.bind_keys([
             KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None),
             KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-d" } else { "ctrl-shift-d" }, Dashboard, None),
+            KeyBinding::new(if cfg!(target_os = "macos") { "cmd-w" } else { "ctrl-w" }, CloseWindow, None),
         ]);
         cx.on_window_closed(|cx, _| { if cx.windows().is_empty() { request_quit(cx); } }).detach();
-        let task = gpui_kit::open_window(window_options(false, cx), cx, move |window, cx| {
-            window.set_window_title("Gale");
-            gale_ui::stores::track_window_visibility(window, cx);
-            cx.new(|cx| MainWindow::new(stores, cx))
-        });
+        let task = open_main(cx);
         cx.spawn(async move |cx| {
             let main = match task.await {
                 Ok((handle, entity)) => {
-                    cx.update(|cx| install_shortcuts(handle, &entity, cx));
+                    cx.update(|cx| register_main(handle, &entity, cx));
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
-                    cx.update(|cx| tray::install(handle, cx));
+                    cx.update(tray::install);
                     entity
                 },
                 Err(error) => { tracing::error!(%error, "main window failed"); cx.update(|cx| cx.quit()); return; }
@@ -136,15 +223,27 @@ fn main() -> Result<()> {
                     });
                 }
                 cx.background_executor().timer(Duration::from_secs(1)).await;
+                let previous_main = cx.update(|cx| {
+                    let handle = cx.global::<MainHandle>().handle;
+                    if let Some(handle) = handle {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                    handle
+                });
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                cx.update(show_main);
+                cx.background_executor().timer(Duration::from_millis(500)).await;
                 cx.update(|cx| {
                     let stores = cx.global::<AppStores>();
                     let revision = stores.telemetry.read(cx).0.revision;
                     let windows = cx.windows().len();
                     let connected = stores.settings.read(cx).snapshot.connected;
-                    if revision >= 3 && windows == 2 && connected {
+                    let reopened = cx.global::<MainHandle>().handle
+                        .is_some_and(|handle| Some(handle) != previous_main);
+                    if revision >= 3 && windows == 2 && connected && reopened {
                         result.store(true, Ordering::Relaxed);
-                        tracing::info!(revision, windows, connected, "native smoke passed: seven pages, themes, locales, shared telemetry");
-                    } else { tracing::error!(revision, windows, connected, "native smoke failed"); }
+                        tracing::info!(revision, windows, connected, reopened, "native smoke passed: seven pages, themes, locales, shared telemetry, and main window reopening");
+                    } else { tracing::error!(revision, windows, connected, reopened, "native smoke failed"); }
                     request_quit(cx);
                 });
             }

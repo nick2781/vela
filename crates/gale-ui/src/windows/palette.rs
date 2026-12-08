@@ -21,7 +21,15 @@ actions!(gale, [OpenPalette]);
 #[action(namespace = gale, no_json)]
 pub(super) struct NavigatePage(pub(super) Page);
 
+struct ShortcutWindow(AnyWindowHandle, WeakEntity<MainWindow>);
+impl Global for ShortcutWindow {}
+
 pub fn install_shortcuts(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx: &mut App) {
+    let installed = cx.has_global::<ShortcutWindow>();
+    cx.set_global(ShortcutWindow(handle, main.downgrade()));
+    if installed {
+        return;
+    }
     let (show, pages) = if cfg!(target_os = "macos") {
         (
             "cmd-k",
@@ -61,17 +69,19 @@ pub fn install_shortcuts(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx:
             });
         }
     });
-    let main = main.downgrade();
-    let save_view = main.clone();
-    cx.on_action(move |_: &SaveProfileDocument, cx| {
+    cx.on_action(|_: &SaveProfileDocument, cx| {
+        let ShortcutWindow(handle, ref main) = *cx.global::<ShortcutWindow>();
+        let main = main.clone();
         if cx
             .active_window()
             .is_some_and(|active| active.window_id() == handle.window_id())
         {
-            let _ = save_view.update(cx, |main, cx| main.save_profile(cx));
+            let _ = main.update(cx, |main, cx| main.save_profile(cx));
         }
     });
-    cx.on_action(move |action: &NavigatePage, cx| {
+    cx.on_action(|action: &NavigatePage, cx| {
+        let ShortcutWindow(handle, ref main) = *cx.global::<ShortcutWindow>();
+        let main = main.clone();
         let _ = main.update(cx, |main, cx| {
             if main.page != action.0 {
                 main.navigate(action.0, cx);

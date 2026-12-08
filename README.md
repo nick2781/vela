@@ -21,10 +21,18 @@ Open the matching Gale DMG and drag Gale into Applications. The bundle includes
 Mihomo and starts it automatically. Wait for the connected status. To verify the
 local setup, use the built-in Direct profile and turn on System Proxy.
 
-For a subscription, open Profiles, paste its URL or an absolute YAML path, then
-choose Import and Activate. Open Policy to select a node and run a latency test.
+For a subscription, open Profiles, paste its URL, then choose Import and
+Activate. Profiles can also select a local YAML file. To migrate cached
+profiles from Clash Verge Rev, use Settings and review the imported entries
+in Profiles before activating one. Open Policy to select a node and test its
+latency.
 The System Proxy switch routes apps that follow macOS proxy settings. Use
 Cmd+Q to quit and restore the prior system proxy configuration.
+
+Dashboard opens directly on recent requests. Logs & Tools includes DNS,
+cache controls and Hosts overrides. Overview has exit IP and service checks
+and can share a separately authenticated HTTP proxy on your local network.
+Settings remembers appearance, language and menu bar preferences.
 
 Build a local development DMG with `bash scripts/package-macos.sh arm64` or
 `bash scripts/package-macos.sh x86_64`. The default package is ad hoc signed.

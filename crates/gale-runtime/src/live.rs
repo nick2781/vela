@@ -237,6 +237,13 @@ pub(super) async fn run(
                     }
                     continue;
                 }
+                if let AppCommand::UpdateDesktop(setting) = command {
+                    if let Err(error) = live.update_desktop(setting).await {
+                        live.settings.error = Some(error.to_string());
+                    }
+                    live.publish_settings();
+                    continue;
+                }
                 live.settings.busy = true; live.publish_settings();
                 let result = live.execute(command).await;
                 live.settings.busy = false;
@@ -260,15 +267,26 @@ pub(super) async fn run(
         }
     }
     let mut pending_placement = None;
+    let mut desktop = live.settings.desktop;
     while let Ok(command) = commands.try_recv() {
-        if let RuntimeCommand::Action(AppCommand::RememberDashboard(placement)) = command {
-            pending_placement = Some(placement);
+        match command {
+            RuntimeCommand::Action(AppCommand::RememberDashboard(placement)) => {
+                pending_placement = Some(placement);
+            }
+            RuntimeCommand::Action(AppCommand::UpdateDesktop(setting)) => desktop.set(setting),
+            _ => {}
         }
     }
     if let Some(placement) = pending_placement
         && let Err(error) = live.remember_dashboard(placement).await
     {
         tracing::warn!(%error, "dashboard placement could not be saved at shutdown");
+    }
+    if desktop != live.settings.desktop {
+        let repo = live.repo.clone();
+        if let Err(error) = disk(move || repo.save_desktop_preferences(desktop)).await {
+            tracing::warn!(%error, "desktop settings could not be saved at shutdown");
+        }
     }
     for task in streams {
         task.abort();
@@ -294,7 +312,7 @@ async fn initialize(
     let root = options.data_home.map_or_else(data_directory, Ok)?;
     let repo = disk(move || ProfileRepository::open(root)).await?;
     let r = repo.clone();
-    let (snapshot, secret, data_lock, dashboard) = disk(move || {
+    let (snapshot, secret, data_lock, dashboard, desktop) = disk(move || {
         let lock = r.acquire_lock()?;
         if r.snapshot()?.profiles.is_empty() {
             let id = r.import(
@@ -312,6 +330,7 @@ async fn initialize(
             r.controller_secret()?,
             lock,
             r.dashboard_placement(),
+            r.desktop_preferences(),
         ))
     })
     .await?;
@@ -404,6 +423,7 @@ async fn initialize(
         proxy: Arc::new(PlatformSystemProxy::default()),
         settings: SettingsSnapshot {
             dashboard,
+            desktop,
             ..Default::default()
         },
         proxies: ProxySnapshot::default(),
@@ -507,6 +527,16 @@ impl Live {
         disk(move || repo.remember_dashboard(placement)).await?;
         self.settings.dashboard = Some(placement);
         self.publish_settings();
+        Ok(())
+    }
+    async fn update_desktop(&mut self, setting: DesktopSetting) -> Result<(), GaleError> {
+        let mut desktop = self.settings.desktop;
+        desktop.set(setting);
+        if desktop != self.settings.desktop {
+            let repo = self.repo.clone();
+            disk(move || repo.save_desktop_preferences(desktop)).await?;
+            self.settings.desktop = desktop;
+        }
         Ok(())
     }
     fn publish_settings(&self) {
@@ -883,6 +913,7 @@ impl Live {
             }
             AppCommand::Refresh => self.refresh().await?,
             AppCommand::RememberDashboard(placement) => self.remember_dashboard(placement).await?,
+            AppCommand::UpdateDesktop(setting) => self.update_desktop(setting).await?,
         }
         Ok(())
     }

@@ -1,7 +1,7 @@
 use crate::{compose_documents, editor::parse_yaml, encode_yaml};
 use gale_domain::{
-    DashboardPlacement, GaleError, Profile, ProfileDocument, ProfileDocuments, ProfileEdit,
-    ProfileSnapshot, ProfileWorkspace, SubscriptionUsage,
+    DashboardPlacement, DesktopPreferences, GaleError, Profile, ProfileDocument, ProfileDocuments,
+    ProfileEdit, ProfileSnapshot, ProfileWorkspace, SubscriptionUsage,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -305,6 +305,19 @@ impl ProfileRepository {
         let data = serde_json::to_vec(&placement)
             .map_err(|_| invalid("cannot save dashboard placement"))?;
         write_atomic(&self.root.join("dashboard.json"), &data)
+    }
+    pub fn desktop_preferences(&self) -> DesktopPreferences {
+        let path = self.root.join("desktop.json");
+        [path.clone(), path.with_extension("json.bak")]
+            .into_iter()
+            .find_map(|path| serde_json::from_slice(&fs::read(path).ok()?).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_desktop_preferences(&self, settings: DesktopPreferences) -> Result<(), GaleError> {
+        let data = serde_json::to_vec_pretty(&settings)
+            .map_err(|_| invalid("cannot serialize desktop settings"))?;
+        write_atomic(&self.root.join("desktop.json"), &data)
     }
     pub fn acquire_lock(&self) -> Result<fs::File, GaleError> {
         let path = self.root.join("instance.lock");

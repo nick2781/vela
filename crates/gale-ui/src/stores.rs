@@ -1,7 +1,7 @@
 use crate::i18n::Locale;
 use gale_domain::*;
 use gale_runtime::RuntimeHandle;
-use gpui_kit::{App, AppContext, Entity, Global, Window, WindowId};
+use gpui_kit::{App, AppContext, Entity, Global, Window, WindowId, component::theme::ThemeMode};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -32,6 +32,14 @@ pub fn track_window_visibility(window: &mut Window, cx: &mut App) {
             if was_hidden && !activity.visible.is_empty() {
                 let stores = cx.global::<AppStores>().clone();
                 stores.notify_all(cx);
+            }
+        })
+        .detach();
+    window
+        .observe_window_appearance(|window, cx| {
+            let desktop = cx.global::<AppStores>().settings.read(cx).snapshot.desktop;
+            if desktop.theme == ThemePreference::System {
+                crate::windows::apply_theme(ThemeMode::from(window.appearance()), cx);
             }
         })
         .detach();
@@ -76,6 +84,8 @@ impl AppStores {
             cx.global_mut::<UiActivity>().visible.remove(&id);
         })
         .detach();
+        let settings = runtime.settings.borrow().clone();
+        crate::windows::apply_theme_preference(settings.desktop.theme, cx);
         let stores = Self {
             telemetry: cx.new(|_| TelemetryStore(runtime.telemetry.borrow().clone())),
             proxies: cx.new(|_| ProxyStore(runtime.proxies.borrow().clone())),
@@ -84,8 +94,8 @@ impl AppStores {
             profiles: cx.new(|_| ProfileStore(runtime.profiles.borrow().clone())),
             logs: cx.new(|_| LogStore(runtime.logs.borrow().clone())),
             settings: cx.new(|_| SettingsStore {
-                snapshot: runtime.settings.borrow().clone(),
-                locale,
+                locale: preferred_locale(settings.desktop.language, locale),
+                snapshot: settings,
             }),
             runtime,
         };
@@ -130,6 +140,12 @@ impl AppStores {
                 let value = receiver.borrow_and_update().clone();
                 if entity
                     .update(cx, |store, cx| {
+                        if store.snapshot.desktop.theme != value.desktop.theme {
+                            crate::windows::apply_theme_preference(value.desktop.theme, cx);
+                        }
+                        if store.snapshot.desktop.language != value.desktop.language {
+                            store.locale = preferred_locale(value.desktop.language, locale);
+                        }
                         store.snapshot = value;
                         if views_visible(cx) {
                             cx.notify();
@@ -174,5 +190,13 @@ impl AppStores {
             Arc::make_mut(&mut store.snapshot).error = Some(error.to_string());
             cx.notify();
         });
+    }
+}
+
+fn preferred_locale(preference: LanguagePreference, system: Locale) -> Locale {
+    match preference {
+        LanguagePreference::System => system,
+        LanguagePreference::En => Locale::En,
+        LanguagePreference::ZhCn => Locale::ZhCn,
     }
 }

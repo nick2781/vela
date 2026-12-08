@@ -1,8 +1,13 @@
+use super::{Locale, Text, card, column, row, t};
+use crate::stores::AppStores;
+use gale_domain::{
+    AppCommand, DesktopPreferences, DesktopSetting, LanguagePreference, ThemePreference,
+};
 use gpui_kit::{
     component::{
-        ActiveTheme,
-        button::ButtonCustomVariant,
-        theme::{Theme, ThemeConfig},
+        ActiveTheme, Selectable, Sizable,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
+        theme::{Theme, ThemeConfig, ThemeMode},
     },
     *,
 };
@@ -15,6 +20,168 @@ pub fn install_appearance(cx: &mut App) {
         theme.dark_theme = Rc::new(configure((*theme.dark_theme).clone(), true));
     });
     Theme::change(mode, None, cx);
+}
+
+pub(crate) fn apply_theme_preference(preference: ThemePreference, cx: &mut App) {
+    let mode = match preference {
+        ThemePreference::System => ThemeMode::from(cx.window_appearance()),
+        ThemePreference::Light => ThemeMode::Light,
+        ThemePreference::Dark => ThemeMode::Dark,
+    };
+    apply_theme(mode, cx);
+}
+
+pub(crate) fn apply_theme(mode: ThemeMode, cx: &mut App) {
+    if cx.theme().mode != mode {
+        Theme::change(mode, None, cx);
+    }
+}
+
+pub(super) fn desktop_controls(
+    stores: &AppStores,
+    settings: &DesktopPreferences,
+    locale: Locale,
+    cx: &App,
+) -> Div {
+    let themes = [
+        (t(locale, Text::MatchSystem), ThemePreference::System),
+        (t(locale, Text::LightTheme), ThemePreference::Light),
+        (t(locale, Text::DarkTheme), ThemePreference::Dark),
+    ];
+    let languages = [
+        (t(locale, Text::MatchSystem), LanguagePreference::System),
+        ("English", LanguagePreference::En),
+        ("简体中文", LanguagePreference::ZhCn),
+    ];
+    let mut panel = card(cx)
+        .gap_2()
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(t(locale, Text::Appearance)),
+        )
+        .child(
+            column()
+                .gap_0()
+                .child(setting_row(t(locale, Text::AppearanceMode), cx).child(
+                    row().gap_1().children(themes.into_iter().enumerate().map(
+                        |(i, (label, mode))| {
+                            setting_button(
+                                ("desktop-theme", i),
+                                label,
+                                settings.theme == mode,
+                                DesktopSetting::Theme(mode),
+                                stores,
+                                cx,
+                            )
+                        },
+                    )),
+                ))
+                .child(
+                    setting_row(t(locale, Text::InterfaceLanguage), cx).child(
+                        row()
+                            .gap_1()
+                            .children(languages.into_iter().enumerate().map(
+                                |(i, (label, language))| {
+                                    setting_button(
+                                        ("desktop-language", i),
+                                        label,
+                                        settings.language == language,
+                                        DesktopSetting::Language(language),
+                                        stores,
+                                        cx,
+                                    )
+                                },
+                            )),
+                    ),
+                ),
+        );
+    if cfg!(target_os = "macos") {
+        panel = panel.child(
+            column()
+                .gap_0()
+                .child(
+                    setting_row(t(locale, Text::KeepRunning), cx).child(setting_button(
+                        "desktop-background",
+                        t(
+                            locale,
+                            if settings.keep_running {
+                                Text::On
+                            } else {
+                                Text::Off
+                            },
+                        ),
+                        settings.keep_running,
+                        DesktopSetting::KeepRunning(!settings.keep_running),
+                        stores,
+                        cx,
+                    )),
+                )
+                .child(
+                    setting_row(t(locale, Text::MenuBarRates), cx).child(setting_button(
+                        "desktop-menu-rates",
+                        t(
+                            locale,
+                            if settings.menu_bar_rates {
+                                Text::On
+                            } else {
+                                Text::Off
+                            },
+                        ),
+                        settings.menu_bar_rates,
+                        DesktopSetting::MenuBarRates(!settings.menu_bar_rates),
+                        stores,
+                        cx,
+                    )),
+                ),
+        );
+        panel = panel.child(
+            setting_row(t(locale, Text::HideDock), cx).child(setting_button(
+                "desktop-hide-dock",
+                t(
+                    locale,
+                    if settings.hide_dock {
+                        Text::On
+                    } else {
+                        Text::Off
+                    },
+                ),
+                settings.hide_dock,
+                DesktopSetting::HideDock(!settings.hide_dock),
+                stores,
+                cx,
+            )),
+        );
+    }
+    panel
+}
+
+fn setting_row(label: &str, cx: &App) -> Div {
+    row()
+        .justify_between()
+        .min_h(px(33.))
+        .py_1()
+        .text_sm()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(label.to_owned())
+}
+
+fn setting_button(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    selected: bool,
+    setting: DesktopSetting,
+    stores: &AppStores,
+    cx: &App,
+) -> Button {
+    let stores = stores.clone();
+    Button::new(id)
+        .small()
+        .label(label)
+        .selected(selected)
+        .custom(control(cx, selected, cx.theme().accent_foreground))
+        .on_click(move |_, _, cx| stores.send(AppCommand::UpdateDesktop(setting), cx))
 }
 
 fn configure(mut theme: ThemeConfig, dark: bool) -> ThemeConfig {

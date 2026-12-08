@@ -1,0 +1,50 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LanguagePreference {
+    #[default]
+    System,
+    En,
+    ZhCn,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DesktopPreferences {
+    pub theme: ThemePreference,
+    pub language: LanguagePreference,
+    pub keep_running: bool,
+    pub menu_bar_rates: bool,
+    pub hide_dock: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopSetting {
+    Theme(ThemePreference),
+    Language(LanguagePreference),
+    KeepRunning(bool),
+    MenuBarRates(bool),
+    HideDock(bool),
+}
+
+impl DesktopPreferences {
+    pub fn set(&mut self, setting: DesktopSetting) {
+        match setting {
+            DesktopSetting::Theme(theme) => self.theme = theme,
+            DesktopSetting::Language(language) => self.language = language,
+            DesktopSetting::KeepRunning(value) => self.keep_running = value,
+            DesktopSetting::MenuBarRates(value) => self.menu_bar_rates = value,
+            DesktopSetting::HideDock(value) => self.hide_dock = value,
+        }
+    }
+}

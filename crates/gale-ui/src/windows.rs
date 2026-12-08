@@ -10,6 +10,7 @@ mod requests;
 mod rule_management;
 mod telemetry;
 pub use appearance::install_appearance;
+pub(crate) use appearance::{apply_theme, apply_theme_preference};
 pub use dashboard::{open_dashboard, save_dashboard_placement};
 pub use palette::install_shortcuts;
 
@@ -27,7 +28,6 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
         resizable::{h_resizable, resizable_panel},
-        theme::{Theme, ThemeMode},
     },
     prelude::FluentBuilder as _,
     *,
@@ -138,20 +138,25 @@ fn bytes(value: u64) -> String {
         format!("{value} B")
     }
 }
-fn theme_toggle(window: &mut Window, cx: &mut App) {
+fn theme_toggle(cx: &mut App) {
     let mode = if cx.theme().mode.is_dark() {
-        ThemeMode::Light
+        ThemePreference::Light
     } else {
-        ThemeMode::Dark
+        ThemePreference::Dark
     };
-    Theme::change(mode, Some(window), cx);
+    let stores = cx.global::<AppStores>().clone();
+    stores.send(AppCommand::UpdateDesktop(DesktopSetting::Theme(mode)), cx);
 }
 fn locale_toggle(cx: &mut App) {
-    let settings = cx.global::<AppStores>().settings.clone();
-    settings.update(cx, |store, cx| {
-        store.locale = store.locale.toggle();
-        cx.notify();
-    });
+    let stores = cx.global::<AppStores>().clone();
+    let language = match stores.locale(cx).toggle() {
+        Locale::En => LanguagePreference::En,
+        Locale::ZhCn => LanguagePreference::ZhCn,
+    };
+    stores.send(
+        AppCommand::UpdateDesktop(DesktopSetting::Language(language)),
+        cx,
+    );
 }
 
 pub struct MainWindow {
@@ -501,7 +506,7 @@ impl Render for Header {
                             .small()
                             .icon(IconName::SunMoon)
                             .tooltip(t(locale, Text::Theme))
-                            .on_click(|_, window, cx| theme_toggle(window, cx)),
+                            .on_click(|_, _, cx| theme_toggle(cx)),
                     )
                     .child(
                         Button::new("language")
@@ -1186,25 +1191,12 @@ impl Render for PageView {
                 let refresh_stores = self.stores.clone();
                 let data_stores = self.stores.clone();
                 content = content
-                    .child(
-                        card(cx).child(t(locale, Text::Appearance)).child(
-                            row()
-                                .child(
-                                    Button::new("theme")
-                                        .small()
-                                        .icon(IconName::SunMoon)
-                                        .label(t(locale, Text::Theme))
-                                        .on_click(|_, window, cx| theme_toggle(window, cx)),
-                                )
-                                .child(
-                                    Button::new("locale")
-                                        .small()
-                                        .icon(IconName::Languages)
-                                        .label(t(locale, Text::Language))
-                                        .on_click(|_, _, cx| locale_toggle(cx)),
-                                ),
-                        ),
-                    )
+                    .child(appearance::desktop_controls(
+                        &self.stores,
+                        &state.desktop,
+                        locale,
+                        cx,
+                    ))
                     .child(
                         card(cx)
                             .child(t(locale, Text::Core))

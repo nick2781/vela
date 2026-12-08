@@ -1,10 +1,12 @@
 //! Pure contracts shared by the async engine and the desktop. No OS or UI types.
 mod connection_details;
 mod connection_search;
+mod desktop;
 mod network_tools;
 mod profile_editor;
 pub use connection_details::{ConnectionFacet, ConnectionRow, ConnectionStart};
 pub use connection_search::{ConnectionQuery, ConnectionSearch};
+pub use desktop::*;
 pub use network_tools::*;
 pub use profile_editor::*;
 use serde::{Deserialize, Serialize};
@@ -236,6 +238,7 @@ pub struct SettingsSnapshot {
     pub lan_proxy: Option<LanProxy>,
     pub busy: bool,
     pub dashboard: Option<DashboardPlacement>,
+    pub desktop: DesktopPreferences,
     /// An error code or diagnostic; presentation is localized by the UI.
     pub error: Option<String>,
 }
@@ -253,6 +256,7 @@ impl Default for SettingsSnapshot {
             lan_proxy: None,
             busy: false,
             dashboard: None,
+            desktop: DesktopPreferences::default(),
             error: None,
         }
     }
@@ -297,5 +301,6 @@ pub enum AppCommand {
     ClearHistory,
     ClearLogs,
     RememberDashboard(DashboardPlacement),
+    UpdateDesktop(DesktopSetting),
     Refresh,
 }
