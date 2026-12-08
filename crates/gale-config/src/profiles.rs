@@ -319,6 +319,27 @@ impl ProfileRepository {
             .map_err(|_| invalid("cannot serialize desktop settings"))?;
         write_atomic(&self.root.join("desktop.json"), &data)
     }
+    pub fn proxy_journal(&self) -> Result<Option<Vec<u8>>, GaleError> {
+        match fs::read(self.root.join("proxy-ownership.json")) {
+            Ok(data) => Ok(Some(data)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(io(error)),
+        }
+    }
+
+    pub fn save_proxy_journal(&self, data: &[u8]) -> Result<(), GaleError> {
+        write_atomic(&self.root.join("proxy-ownership.json"), data)
+    }
+
+    pub fn remove_proxy_journal(&self) -> Result<(), GaleError> {
+        let path = self.root.join("proxy-ownership.json");
+        ensure_destination(&path)?;
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io(error)),
+        }
+    }
     pub fn acquire_lock(&self) -> Result<fs::File, GaleError> {
         let path = self.root.join("instance.lock");
         ensure_destination(&path)?;

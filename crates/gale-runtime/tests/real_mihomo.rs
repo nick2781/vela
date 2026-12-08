@@ -560,7 +560,7 @@ async fn sidecar_import_validate_reload_switch_and_forward()
     );
     #[cfg(target_os = "macos")]
     let system_proxy_result = if std::env::var_os("GALE_VERIFY_MACOS_SYSTEM_PROXY").is_some() {
-        verify_macos_system_proxy(&handle, &url).await
+        verify_macos_system_proxy(&handle, &repository, &url).await
     } else {
         Ok(())
     };
@@ -657,24 +657,96 @@ async fn authenticates_lan_sharing_and_closes_the_listener()
 
 /// Explicit native acceptance. The default suite never changes OS proxy settings.
 #[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires GALE_VERIFY_MACOS_SYSTEM_PROXY and a host without an active system proxy"]
+async fn restores_macos_proxy_after_runtime_is_dropped() -> Result<(), Box<dyn std::error::Error>> {
+    use gale_platform::{PlatformSystemProxy, SystemProxy as _};
+    if std::env::var_os("GALE_VERIFY_MACOS_SYSTEM_PROXY").is_none() {
+        return Ok(());
+    }
+    let before = read_macos_proxy()?;
+    if macos_proxy_enabled(&before) {
+        return Err("macOS recovery acceptance requires a host with no enabled proxy".into());
+    }
+    let executable =
+        PathBuf::from(std::env::var_os("GALE_TEST_MIHOMO").ok_or("set GALE_TEST_MIHOMO")?);
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("gale");
+    let repo = ProfileRepository::open(root.clone())?;
+    let start = || {
+        RuntimeEngine::start_options(RuntimeOptions {
+            core_path: Some(executable.clone()),
+            data_home: Some(root.clone()),
+            ..Default::default()
+        })
+    };
+    let engine = start()?;
+    ready(&engine.handle, |settings| settings.connected).await?;
+    engine.handle.send(AppCommand::SetSystemProxy(true))?;
+    let result: Result<(), Box<dyn std::error::Error>> = async {
+        ready(&engine.handle, |settings| {
+            settings.system_proxy && !settings.busy || settings.error.is_some()
+        })
+        .await?;
+        if !macos_proxy_enabled(&read_macos_proxy()?) || repo.proxy_journal()?.is_none() {
+            return Err("the test proxy did not start".into());
+        }
+        // Drop the runtime without sending its normal quit command.
+        drop(engine);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if repo.acquire_lock().is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await?;
+        let restarted = start()?;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            ready(&restarted.handle, |settings| settings.connected),
+        )
+        .await??;
+        let restored = repo.proxy_journal()?.is_none() && read_macos_proxy()? == before;
+        restarted.handle.shutdown().await;
+        if !restored {
+            return Err("startup did not recover the original system proxy preferences".into());
+        }
+        Ok(())
+    }
+    .await;
+    if let Some(journal) = repo.proxy_journal()? {
+        PlatformSystemProxy::default().recover(&journal)?;
+        repo.remove_proxy_journal()?;
+    }
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_proxy() -> Result<String, Box<dyn std::error::Error>> {
+    let output = std::process::Command::new("/usr/sbin/scutil")
+        .arg("--proxy")
+        .output()?;
+    if !output.status.success() {
+        return Err("cannot read effective macOS proxy".into());
+    }
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_proxy_enabled(config: &str) -> bool {
+    config
+        .lines()
+        .any(|line| line.contains("Enable") && line.trim_end().ends_with(": 1"))
+}
+
+#[cfg(target_os = "macos")]
 async fn verify_macos_system_proxy(
     handle: &RuntimeHandle,
+    repository: &ProfileRepository,
     url: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    fn effective() -> Result<String, Box<dyn std::error::Error>> {
-        let output = std::process::Command::new("/usr/sbin/scutil")
-            .arg("--proxy")
-            .output()?;
-        if !output.status.success() {
-            return Err("cannot read effective macOS proxy".into());
-        }
-        Ok(String::from_utf8(output.stdout)?)
-    }
-    fn enabled(config: &str) -> bool {
-        config
-            .lines()
-            .any(|line| line.contains("Enable") && line.trim_end().ends_with(": 1"))
-    }
     async fn select(handle: &RuntimeHandle, node: &str) -> Result<(), Box<dyn std::error::Error>> {
         let mut proxies = handle.proxies.clone();
         handle.send(AppCommand::SelectProxy {
@@ -697,7 +769,8 @@ async fn verify_macos_system_proxy(
         Ok(())
     }
 
-    if enabled(&effective()?) {
+    let original = read_macos_proxy()?;
+    if macos_proxy_enabled(&original) {
         return Err("macOS system proxy acceptance requires a host with no enabled proxy".into());
     }
     select(handle, "DIRECT").await?;
@@ -706,8 +779,11 @@ async fn verify_macos_system_proxy(
     if let Some(error) = handle.settings.borrow().error.clone() {
         return Err(error.into());
     }
+    if repository.proxy_journal()?.is_none() {
+        return Err("Gale did not save proxy ownership before enabling system proxy".into());
+    }
     let port = handle.settings.borrow().mixed_port;
-    let config = effective()?;
+    let config = read_macos_proxy()?;
     if !config.contains("HTTPProxy : 127.0.0.1") || !config.contains(&format!("HTTPPort : {port}"))
     {
         return Err("macOS did not apply Gale's proxy endpoint".into());
@@ -735,8 +811,8 @@ async fn verify_macos_system_proxy(
     if let Some(error) = handle.settings.borrow().error.clone() {
         return Err(error.into());
     }
-    if enabled(&effective()?) {
-        return Err("macOS system proxy settings remained enabled".into());
+    if read_macos_proxy()? != original || repository.proxy_journal()?.is_some() {
+        return Err("macOS system proxy settings or journal were not restored".into());
     }
     eprintln!(
         "macOS system proxy passed: applied endpoint, DIRECT/REJECT forwarding through system settings, restored off state"

@@ -262,9 +262,10 @@ pub(super) async fn run(
                 if live.refresh().await.is_err() {
                     live.settings.connected = false;
                     // Never leave our system proxy pointing at an unavailable core.
-                    if live.settings.system_proxy {
-                        let proxy = live.proxy.clone();
-                        if disk(move || proxy.restore()).await.is_ok() { live.settings.system_proxy = false; }
+                    if live.settings.system_proxy
+                        && let Err(error) = live.restore_system_proxy().await
+                    {
+                        live.settings.error = Some(error.to_string());
                     }
                 }
                 live.publish_settings();
@@ -297,8 +298,7 @@ pub(super) async fn run(
         task.abort();
     }
     aggregator.abort();
-    let proxy = live.proxy.clone();
-    if let Err(error) = disk(move || proxy.restore()).await {
+    if let Err(error) = live.restore_system_proxy().await {
         tracing::error!(%error, "system proxy restoration failed");
     }
     if let Some(core) = &mut live.core
@@ -340,6 +340,14 @@ async fn initialize(
         ))
     })
     .await?;
+    let proxy = Arc::new(PlatformSystemProxy::default());
+    let recovery_error = {
+        let repo = repo.clone();
+        let proxy = proxy.clone();
+        disk(move || restore_proxy(proxy.as_ref(), &repo))
+            .await
+            .err()
+    };
     tx.profiles.send_replace(Arc::new(snapshot));
     let explicit_core = options.core_path.is_some();
     #[cfg(unix)]
@@ -426,11 +434,12 @@ async fn initialize(
         _data_lock: data_lock,
         #[cfg(unix)]
         _socket_directory: socket_directory,
-        proxy: Arc::new(PlatformSystemProxy::default()),
+        proxy,
         settings: SettingsSnapshot {
             dashboard,
             desktop,
             login_item,
+            error: recovery_error.map(|error| error.to_string()),
             ..Default::default()
         },
         proxies: ProxySnapshot::default(),
@@ -439,9 +448,9 @@ async fn initialize(
     if auto_start {
         live.settings.busy = true;
         live.publish_settings();
-        live.settings.error = live.start_core().await.err().map(|error| error.to_string());
-        if let Some(error) = &live.settings.error {
+        if let Err(error) = live.start_core().await {
             tracing::warn!(%error, "managed core startup failed");
+            live.settings.error = Some(error.to_string());
         }
         live.settings.busy = false;
         live.publish_settings();
@@ -450,6 +459,14 @@ async fn initialize(
 }
 
 impl Live {
+    async fn restore_system_proxy(&mut self) -> Result<(), GaleError> {
+        let repo = self.repo.clone();
+        let proxy = self.proxy.clone();
+        disk(move || restore_proxy(proxy.as_ref(), &repo)).await?;
+        self.settings.system_proxy = false;
+        Ok(())
+    }
+
     async fn open_editor(&self, id: String) -> Result<ProfileWorkspace, GaleError> {
         let repo = self.repo.clone();
         let injections = self.injections.clone();
@@ -712,9 +729,7 @@ impl Live {
             validate(core.executable(), self.repo.root(), &candidate).await?;
         }
         if self.settings.system_proxy && port != Some(self.settings.mixed_port) {
-            let proxy = self.proxy.clone();
-            disk(move || proxy.restore()).await?;
-            self.settings.system_proxy = false;
+            self.restore_system_proxy().await?;
         }
         let r = self.repo.clone();
         let contents = staged.clone();
@@ -847,13 +862,20 @@ impl Live {
                         "system proxy requires a connected local mixed-port controller".into(),
                     ));
                 }
-                let address = ProxyAddress {
-                    host: "127.0.0.1".into(),
-                    port: self.settings.mixed_port,
-                };
-                let proxy = self.proxy.clone();
-                disk(move || proxy.set_enabled(&address, enabled)).await?;
-                self.settings.system_proxy = enabled;
+                if !enabled {
+                    self.restore_system_proxy().await?;
+                } else if !self.settings.system_proxy {
+                    self.restore_system_proxy().await?;
+                    let address = ProxyAddress {
+                        host: "127.0.0.1".into(),
+                        port: self.settings.mixed_port,
+                    };
+                    let proxy = self.proxy.clone();
+                    let repo = self.repo.clone();
+                    disk(move || proxy.enable(&address, &|data| repo.save_proxy_journal(data)))
+                        .await?;
+                    self.settings.system_proxy = true;
+                }
             }
             AppCommand::SelectProxy { group, node } => {
                 self.client.select_proxy(&group, &node).await?;
@@ -905,9 +927,7 @@ impl Live {
             }
             AppCommand::StartCore => self.start_core().await?,
             AppCommand::StopCore => {
-                let proxy = self.proxy.clone();
-                disk(move || proxy.restore()).await?;
-                self.settings.system_proxy = false;
+                self.restore_system_proxy().await?;
                 if let Some(core) = &mut self.core {
                     core.stop().await?;
                 } else {
@@ -953,6 +973,15 @@ impl Live {
             }
             self.tx.proxies.send_replace(Arc::new(self.proxies.clone()));
         }
+    }
+}
+
+fn restore_proxy(proxy: &dyn SystemProxy, repo: &ProfileRepository) -> Result<(), GaleError> {
+    if let Some(journal) = repo.proxy_journal()? {
+        proxy.recover(&journal)?;
+        repo.remove_proxy_journal()
+    } else {
+        proxy.restore()
     }
 }
 

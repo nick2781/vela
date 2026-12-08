@@ -352,6 +352,12 @@ needed and can open the system controls. A separate temporary bundle verified
 registration and cleanup on this Mac. Automatic opening after a full sign-out
 was not exercised.
 
-Privileged Service and TUN, Wi-Fi automation, system proxy guard, dynamic tray
-policy menus remain open, along with sustained performance
+macOS writes a proxy ownership journal before changing HTTP, HTTPS and SOCKS
+settings. On startup and quit, Gale restores entries still pointing at its
+own endpoint and leaves settings that were changed elsewhere alone. A native
+test stops the runtime without its regular shutdown and verifies that the
+next start recovers the original system proxy settings.
+
+Privileged Service and TUN, Wi-Fi automation, continuous system proxy guard
+and dynamic tray policy menus remain open, along with sustained performance
 testing and notarized distribution on Apple Silicon and Intel.

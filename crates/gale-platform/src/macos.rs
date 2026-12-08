@@ -1,23 +1,48 @@
 use crate::{ProxyAddress, SystemProxy};
 use gale_domain::GaleError;
+use serde::{Deserialize, Serialize};
 use std::{
     io::Write,
     process::{Command, Stdio},
     sync::Mutex,
 };
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+enum ProxyKind {
+    Web,
+    SecureWeb,
+    SocksFirewall,
+}
+
+impl ProxyKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::SecureWeb => "secureweb",
+            Self::SocksFirewall => "socksfirewall",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 struct SavedProxy {
     service: String,
-    kind: &'static str,
+    kind: ProxyKind,
     enabled: bool,
+    authenticated: bool,
     host: String,
     port: String,
 }
 
+#[derive(Deserialize, Serialize)]
+struct ProxyOwnership {
+    address: ProxyAddress,
+    previous: Vec<SavedProxy>,
+}
+
 #[derive(Default)]
 pub struct PlatformSystemProxy {
-    saved: Mutex<Option<Vec<SavedProxy>>>,
+    saved: Mutex<Option<ProxyOwnership>>,
 }
 
 fn run(args: &[&str]) -> Result<String, GaleError> {
@@ -81,7 +106,7 @@ fn active_services() -> Result<Vec<String>, GaleError> {
     Ok(services)
 }
 
-fn parse(service: &str, kind: &'static str, source: &str) -> Result<SavedProxy, GaleError> {
+fn parse(service: &str, kind: ProxyKind, source: &str) -> Result<SavedProxy, GaleError> {
     let field = |key| {
         source
             .lines()
@@ -92,34 +117,46 @@ fn parse(service: &str, kind: &'static str, source: &str) -> Result<SavedProxy, 
     let enabled = field("Enabled")
         .ok_or_else(|| GaleError::Unavailable("cannot read system proxy".into()))?
         == "Yes";
-    if field("Authenticated Proxy Enabled").is_some_and(|v| v == "1" || v == "Yes") {
-        return Err(GaleError::Unavailable(
-            "an authenticated system proxy cannot be replaced safely".into(),
-        ));
-    }
     Ok(SavedProxy {
         service: service.into(),
         kind,
         enabled,
+        authenticated: field("Authenticated Proxy Enabled").is_some_and(|v| v == "1" || v == "Yes"),
         host: field("Server").unwrap_or_default().into(),
         port: field("Port").unwrap_or("0").into(),
     })
 }
 
-fn restore(saved: &[SavedProxy]) -> Result<(), GaleError> {
+fn owns(proxy: &SavedProxy, address: &ProxyAddress) -> bool {
+    proxy.enabled
+        && !proxy.authenticated
+        && proxy.host == address.host
+        && proxy.port.parse().ok() == Some(address.port)
+}
+
+fn restore(saved: &ProxyOwnership) -> Result<(), GaleError> {
     let mut error = None;
-    for proxy in saved {
+    for proxy in &saved.previous {
         let result = (|| {
+            let kind = proxy.kind.name();
+            let current = parse(
+                &proxy.service,
+                proxy.kind,
+                &run(&[&format!("-get{kind}proxy"), &proxy.service])?,
+            )?;
+            if !owns(&current, &saved.address) {
+                return Ok(());
+            }
             // networksetup accepts an empty server and port zero for an unset proxy.
             let server = run(&[
-                &format!("-set{}proxy", proxy.kind),
+                &format!("-set{kind}proxy"),
                 &proxy.service,
                 &proxy.host,
                 &proxy.port,
             ]);
             // Restore enabled state even if the previous server could not be written.
             run(&[
-                &format!("-set{}proxystate", proxy.kind),
+                &format!("-set{kind}proxystate"),
                 &proxy.service,
                 if proxy.enabled { "on" } else { "off" },
             ])?;
@@ -134,10 +171,11 @@ fn restore(saved: &[SavedProxy]) -> Result<(), GaleError> {
 }
 
 impl SystemProxy for PlatformSystemProxy {
-    fn set_enabled(&self, address: &ProxyAddress, enabled: bool) -> Result<(), GaleError> {
-        if !enabled {
-            return self.restore();
-        }
+    fn enable(
+        &self,
+        address: &ProxyAddress,
+        save: &dyn Fn(&[u8]) -> Result<(), GaleError>,
+    ) -> Result<(), GaleError> {
         let mut owned = self
             .saved
             .lock()
@@ -145,40 +183,68 @@ impl SystemProxy for PlatformSystemProxy {
         if owned.is_some() {
             return Ok(());
         }
-        let mut saved = Vec::new();
+        let mut previous = Vec::new();
         for service in active_services()? {
-            for kind in ["web", "secureweb", "socksfirewall"] {
-                saved.push(parse(
+            for kind in [
+                ProxyKind::Web,
+                ProxyKind::SecureWeb,
+                ProxyKind::SocksFirewall,
+            ] {
+                let proxy = parse(
                     &service,
                     kind,
-                    &run(&[&format!("-get{kind}proxy"), &service])?,
-                )?);
+                    &run(&[&format!("-get{}proxy", kind.name()), &service])?,
+                )?;
+                if proxy.authenticated {
+                    return Err(GaleError::Unavailable(
+                        "an authenticated system proxy cannot be replaced safely".into(),
+                    ));
+                }
+                previous.push(proxy);
             }
         }
-        // Record ownership before writes so a failed update can still be restored.
-        *owned = Some(saved.clone());
-        for proxy in &saved {
+        let saved = ProxyOwnership {
+            address: address.clone(),
+            previous,
+        };
+        save(&serde_json::to_vec(&saved).map_err(|_| GaleError::Response)?)?;
+        let saved = owned.insert(saved);
+        for proxy in &saved.previous {
+            let kind = proxy.kind.name();
             let result = (|| {
                 run(&[
-                    &format!("-set{}proxy", proxy.kind),
+                    &format!("-set{kind}proxy"),
                     &proxy.service,
                     &address.host,
                     &address.port.to_string(),
                 ])?;
-                run(&[
-                    &format!("-set{}proxystate", proxy.kind),
-                    &proxy.service,
-                    "on",
-                ])?;
+                run(&[&format!("-set{kind}proxystate"), &proxy.service, "on"])?;
                 Ok::<_, GaleError>(())
             })();
             if let Err(error) = result {
-                if restore(&saved).is_ok() {
+                if restore(saved).is_ok() {
                     *owned = None;
                 }
                 return Err(error);
             }
         }
+        Ok(())
+    }
+    fn recover(&self, data: &[u8]) -> Result<(), GaleError> {
+        let saved: ProxyOwnership =
+            serde_json::from_slice(data).map_err(|_| GaleError::Response)?;
+        if saved.address.host != "127.0.0.1"
+            || saved.address.port == 0
+            || saved.previous.iter().any(|proxy| proxy.authenticated)
+        {
+            return Err(GaleError::Response);
+        }
+        let mut owned = self
+            .saved
+            .lock()
+            .map_err(|_| GaleError::Unavailable("proxy state lock failed".into()))?;
+        restore(&saved)?;
+        *owned = None;
         Ok(())
     }
     fn restore(&self) -> Result<(), GaleError> {
@@ -201,20 +267,27 @@ mod tests {
     fn parses_saved_state_without_touching_host() -> Result<(), GaleError> {
         let parsed = parse(
             "Wi-Fi",
-            "web",
+            ProxyKind::Web,
             "Enabled: Yes\nServer: proxy.example\nPort: 8080\nAuthenticated Proxy Enabled: 0\n",
         )?;
         assert!(parsed.enabled);
         assert_eq!(parsed.port, "8080");
         assert_eq!(parsed.host, "proxy.example");
-        assert!(
-            parse(
-                "Wi-Fi",
-                "web",
-                "Enabled: Yes\nAuthenticated Proxy Enabled: 1"
-            )
-            .is_err()
-        );
+        let owned = ProxyAddress {
+            host: "127.0.0.1".into(),
+            port: 7890,
+        };
+        let mut current = parse(
+            "Wi-Fi",
+            ProxyKind::Web,
+            "Enabled: Yes\nServer: 127.0.0.1\nPort: 7890\nAuthenticated Proxy Enabled: 0",
+        )?;
+        assert!(owns(&current, &owned));
+        current.authenticated = true;
+        assert!(!owns(&current, &owned));
+        current.authenticated = false;
+        current.port = "7891".into();
+        assert!(!owns(&current, &owned));
         Ok(())
     }
 }

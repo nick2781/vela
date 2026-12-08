@@ -72,10 +72,11 @@ fn notify() -> Result<(), GaleError> {
     Ok(())
 }
 impl SystemProxy for PlatformSystemProxy {
-    fn set_enabled(&self, address: &ProxyAddress, enabled: bool) -> Result<(), GaleError> {
-        if !enabled {
-            return self.restore();
-        }
+    fn enable(
+        &self,
+        address: &ProxyAddress,
+        _: &dyn Fn(&[u8]) -> Result<(), GaleError>,
+    ) -> Result<(), GaleError> {
         let mut saved = self
             .saved
             .lock()

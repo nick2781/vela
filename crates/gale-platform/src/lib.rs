@@ -34,14 +34,22 @@ mod windows;
 pub use windows::PlatformSystemProxy;
 
 #[derive(Clone, Debug)]
+#[cfg_attr(target_os = "macos", derive(serde::Serialize, serde::Deserialize))]
 pub struct ProxyAddress {
     pub host: String,
     pub port: u16,
 }
 
 pub trait SystemProxy: Send + Sync {
-    fn set_enabled(&self, address: &ProxyAddress, enabled: bool) -> Result<(), GaleError>;
+    fn enable(
+        &self,
+        address: &ProxyAddress,
+        save: &dyn Fn(&[u8]) -> Result<(), GaleError>,
+    ) -> Result<(), GaleError>;
     fn restore(&self) -> Result<(), GaleError>;
+    fn recover(&self, _: &[u8]) -> Result<(), GaleError> {
+        Ok(())
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -50,7 +58,11 @@ pub struct PlatformSystemProxy;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 impl SystemProxy for PlatformSystemProxy {
-    fn set_enabled(&self, _: &ProxyAddress, _: bool) -> Result<(), GaleError> {
+    fn enable(
+        &self,
+        _: &ProxyAddress,
+        _: &dyn Fn(&[u8]) -> Result<(), GaleError>,
+    ) -> Result<(), GaleError> {
         Err(GaleError::Unavailable(
             "system proxy controller is not implemented".into(),
         ))
