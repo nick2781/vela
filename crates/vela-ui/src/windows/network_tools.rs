@@ -302,7 +302,7 @@ impl Render for Logs {
                 Button::new("export-logs")
                     .small()
                     .ghost()
-                    .icon(IconName::Download)
+                    .icon(IconName::Upload)
                     .tooltip(t(locale, Text::ExportLogs))
                     .disabled(self.exporting || count == 0)
                     .on_click(

@@ -488,7 +488,7 @@ impl Render for RulesView {
                     Button::new("import-rules")
                         .small()
                         .ghost()
-                        .icon(IconName::Upload)
+                        .icon(IconName::Download)
                         .label(t(locale, Text::ImportRules))
                         .disabled(self.importing || self.exporting)
                         .on_click(cx.listener(|view, _, _, cx| view.import(cx))),
@@ -510,7 +510,7 @@ impl Render for RulesView {
                     Button::new("export-rules")
                         .small()
                         .ghost()
-                        .icon(IconName::Download)
+                        .icon(IconName::Upload)
                         .label(t(locale, Text::ExportRules))
                         .disabled(self.exporting || self.importing || export_rules.is_empty())
                         .on_click(

@@ -1284,7 +1284,7 @@ impl Render for PageView {
                                     Button::new("browse-profile")
                                         .small()
                                         .ghost()
-                                        .icon(IconName::Upload)
+                                        .icon(IconName::Download)
                                         .label(t(locale, Text::ImportFile))
                                         .tooltip(t(locale, Text::BrowseFile))
                                         .accessibility_label(t(locale, Text::ImportFile))
@@ -1361,8 +1361,22 @@ impl Render for PageView {
                                 )
                                 .child(
                                     Button::new(("activate", index))
-                                        .small()
-                                        .label(t(
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(if selected {
+                                            IconName::CircleCheck
+                                        } else {
+                                            IconName::Play
+                                        })
+                                        .tooltip(t(
+                                            locale,
+                                            if selected {
+                                                Text::Active
+                                            } else {
+                                                Text::Activate
+                                            },
+                                        ))
+                                        .accessibility_label(t(
                                             locale,
                                             if selected {
                                                 Text::Active
@@ -1408,12 +1422,14 @@ impl Render for PageView {
                     let rename_id = profile.id.clone();
                     let profile_name = profile.name.clone();
                     let mut actions = row()
-                        .flex_wrap()
+                        .gap_1()
                         .child(
                             Button::new(("rename", index))
                                 .ghost()
-                                .small()
-                                .label(t(locale, Text::Rename))
+                                .xsmall()
+                                .icon(IconName::Pencil)
+                                .tooltip(t(locale, Text::Rename))
+                                .accessibility_label(t(locale, Text::Rename))
                                 .disabled(state.mock || state.busy)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     let input = cx.new(|cx| {
@@ -1427,9 +1443,10 @@ impl Render for PageView {
                         .child(
                             Button::new(("export-profile", index))
                                 .ghost()
-                                .small()
-                                .icon(IconName::Download)
-                                .label(t(locale, Text::ExportProfile))
+                                .xsmall()
+                                .icon(IconName::Upload)
+                                .tooltip(t(locale, Text::ExportProfile))
+                                .accessibility_label(t(locale, Text::ExportProfile))
                                 .disabled(state.busy)
                                 .on_click(move |_, _, cx| {
                                     let safe: String = export_name
@@ -1471,9 +1488,10 @@ impl Render for PageView {
                         .child(
                             Button::new(("reset-overrides", index))
                                 .ghost()
-                                .small()
+                                .xsmall()
                                 .icon(IconName::RotateCw)
-                                .label(t(locale, Text::ResetOverrides))
+                                .tooltip(t(locale, Text::ResetOverrides))
+                                .accessibility_label(t(locale, Text::ResetOverrides))
                                 .disabled(state.busy)
                                 .on_click(move |_, window, cx| {
                                     confirm_reset_overrides(
@@ -1491,8 +1509,10 @@ impl Render for PageView {
                         actions = actions.child(
                             Button::new(("refresh-profile", index))
                                 .ghost()
-                                .small()
-                                .label(t(locale, Text::Refresh))
+                                .xsmall()
+                                .icon(IconName::RefreshCw)
+                                .tooltip(t(locale, Text::Refresh))
+                                .accessibility_label(t(locale, Text::Refresh))
                                 .disabled(state.busy)
                                 .on_click(move |_, _, cx| {
                                     stores.send(
@@ -1508,8 +1528,10 @@ impl Render for PageView {
                         actions = actions.child(
                             Button::new(("remove-profile", index))
                                 .ghost()
-                                .small()
-                                .label(t(locale, Text::Remove))
+                                .xsmall()
+                                .icon(IconName::Trash)
+                                .tooltip(t(locale, Text::Remove))
+                                .accessibility_label(t(locale, Text::Remove))
                                 .disabled(state.busy)
                                 .on_click(move |_, _, cx| {
                                     stores.send(
