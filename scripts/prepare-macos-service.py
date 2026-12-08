@@ -15,7 +15,12 @@ DIGESTS = {
     "arm64": ("aarch64", "eb8384ab45f98b6e55af731ad6c459416aabdf6e2f8d1331ea4948d70447f67f"),
     "x86_64": ("x86_64", "3e972e4f5fdc85643e7ea4ffa33a90bcfec0e8cb4747637233a459cecd91f671"),
 }
-FILES = {"clash-verge-service", "clash-verge-service-install", "LICENSE"}
+FILES = {
+    "clash-verge-service",
+    "clash-verge-service-install",
+    "clash-verge-service-uninstall",
+    "LICENSE",
+}
 
 
 def prepare(architecture, resources):

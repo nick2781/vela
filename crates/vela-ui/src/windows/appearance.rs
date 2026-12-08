@@ -1,16 +1,18 @@
-use super::{Locale, Text, card, column, row, t};
+use super::{Locale, Text, card, column, data_text, muted, row, t};
 use crate::stores::AppStores;
 use gpui_kit::{
+    assets::IconName,
     component::{
-        ActiveTheme, Disableable, Selectable, Sizable,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         theme::{Theme, ThemeMode, ThemeRegistry},
     },
+    prelude::FluentBuilder as _,
     *,
 };
 use vela_domain::{
-    AppCommand, DesktopPreferences, DesktopSetting, LanguagePreference, LoginItemStatus,
-    ThemePreference, VelaError,
+    AppCommand, DesktopPreferences, DesktopSetting, EnhancedServiceState, LanguagePreference,
+    LoginItemStatus, SettingsSnapshot, ThemePreference, VelaError,
 };
 
 pub fn install_appearance(cx: &mut App) -> Result<(), VelaError> {
@@ -145,24 +147,24 @@ pub(super) fn desktop_controls(
                         stores,
                         cx,
                     )),
+                )
+                .child(
+                    setting_row(t(locale, Text::HideDock), cx).child(setting_button(
+                        "desktop-hide-dock",
+                        t(
+                            locale,
+                            if settings.hide_dock {
+                                Text::On
+                            } else {
+                                Text::Off
+                            },
+                        ),
+                        settings.hide_dock,
+                        DesktopSetting::HideDock(!settings.hide_dock),
+                        stores,
+                        cx,
+                    )),
                 ),
-        );
-        panel = panel.child(
-            setting_row(t(locale, Text::HideDock), cx).child(setting_button(
-                "desktop-hide-dock",
-                t(
-                    locale,
-                    if settings.hide_dock {
-                        Text::On
-                    } else {
-                        Text::Off
-                    },
-                ),
-                settings.hide_dock,
-                DesktopSetting::HideDock(!settings.hide_dock),
-                stores,
-                cx,
-            )),
         );
     }
     panel
@@ -170,13 +172,15 @@ pub(super) fn desktop_controls(
 
 fn setting_row(label: &str, cx: &App) -> Div {
     row()
+        .flex_wrap()
         .justify_between()
-        .min_h(px(33.))
-        .py_1()
+        .gap_3()
+        .min_h(px(40.))
+        .py_1p5()
         .text_sm()
         .border_t_1()
         .border_color(cx.theme().border)
-        .child(label.to_owned())
+        .child(div().min_w_0().child(label.to_owned()))
 }
 
 pub(super) fn login_controls(
@@ -216,7 +220,7 @@ pub(super) fn login_controls(
         }
         _ => {}
     }
-    card(cx).p_3().child(
+    card(cx).p_4().child(
         row()
             .justify_between()
             .child(
@@ -228,9 +232,9 @@ pub(super) fn login_controls(
                 controls.child(
                     Button::new("login-item")
                         .small()
-                        .ghost()
                         .label(t(locale, if enabled { Text::On } else { Text::Off }))
                         .selected(enabled)
+                        .custom(control(cx, enabled, cx.theme().accent_foreground))
                         .disabled(busy || status == LoginItemStatus::Unavailable)
                         .on_click(move |_, _, cx| {
                             toggle.send(AppCommand::SetLoginItem(!enabled), cx)
@@ -242,13 +246,13 @@ pub(super) fn login_controls(
 
 pub(super) fn proxy_guard_controls(
     stores: &AppStores,
-    state: &vela_domain::SettingsSnapshot,
+    state: &SettingsSnapshot,
     locale: Locale,
     cx: &App,
 ) -> Div {
     let enabled = state.desktop.system_proxy_guard;
     card(cx)
-        .p_3()
+        .p_4()
         .gap_1()
         .child(
             row()
@@ -280,6 +284,113 @@ pub(super) fn proxy_guard_controls(
         ))
 }
 
+pub(super) fn service_controls(
+    stores: &AppStores,
+    state: &SettingsSnapshot,
+    locale: Locale,
+    cx: &App,
+) -> Div {
+    let info = &state.enhanced_service;
+    let (status_label, status_color) = match info.state {
+        EnhancedServiceState::Ready => (Text::ServiceReady, cx.theme().success),
+        EnhancedServiceState::NotInstalled => {
+            (Text::ServiceNotInstalled, cx.theme().muted_foreground)
+        }
+        EnhancedServiceState::NeedsUpdate => (Text::ServiceNeedsUpdate, cx.theme().warning),
+        EnhancedServiceState::Incompatible => (Text::ServiceIncompatible, cx.theme().danger),
+        EnhancedServiceState::Busy => (Text::ServiceBusy, cx.theme().warning),
+        EnhancedServiceState::Unavailable => {
+            (Text::ServiceUnavailable, cx.theme().muted_foreground)
+        }
+    };
+    let installed = matches!(
+        info.state,
+        EnhancedServiceState::Ready
+            | EnhancedServiceState::NeedsUpdate
+            | EnhancedServiceState::Incompatible
+            | EnhancedServiceState::Busy
+    );
+    let version_text = match (&info.installed_version, &info.bundled_version) {
+        (Some(inst), Some(bundled)) if inst != bundled => format!("v{inst} → v{bundled}"),
+        (Some(inst), _) => format!("v{inst}"),
+        (None, Some(bundled)) => format!("v{bundled}"),
+        (None, None) => String::new(),
+    };
+    let reinstall_stores = stores.clone();
+    let uninstall_stores = stores.clone();
+    let mut actions = row().gap_1p5();
+    if info.can_install {
+        let label = if installed {
+            Text::ServiceUpdateAction
+        } else {
+            Text::ServiceInstallAction
+        };
+        actions = actions.child(
+            Button::new("service-reinstall")
+                .small()
+                .ghost()
+                .icon(IconName::RefreshCw)
+                .label(t(locale, label))
+                .disabled(state.busy || info.state == EnhancedServiceState::Busy)
+                .on_click(move |_, _, cx| reinstall_stores.send(AppCommand::ReinstallService, cx)),
+        );
+    }
+    if installed && info.can_uninstall {
+        actions = actions.child(
+            Button::new("service-uninstall")
+                .small()
+                .danger()
+                .icon(IconName::Trash)
+                .label(t(locale, Text::ServiceUninstallAction))
+                .disabled(state.busy || info.state == EnhancedServiceState::Busy)
+                .on_click(move |_, _, cx| uninstall_stores.send(AppCommand::UninstallService, cx)),
+        );
+    }
+    let mut section = column()
+        .gap_1()
+        .pt_2()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(
+            row()
+                .flex_wrap()
+                .justify_between()
+                .gap_2()
+                .child(
+                    row()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(t(locale, Text::PrivilegedService)),
+                        )
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(4.))
+                                .bg(status_color.opacity(0.16))
+                                .text_xs()
+                                .text_color(status_color)
+                                .child(t(locale, status_label)),
+                        )
+                        .when(!version_text.is_empty(), |r| {
+                            r.child(
+                                data_text(version_text, cx)
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                        }),
+                )
+                .child(actions),
+        );
+    if info.core_outdated {
+        section = section.child(muted(t(locale, Text::ServiceCoreOutdated), cx));
+    }
+    section
+}
+
 fn setting_button(
     id: impl Into<ElementId>,
     label: &'static str,
@@ -297,26 +408,98 @@ fn setting_button(
         .on_click(move |_, _, cx| stores.send(AppCommand::UpdateDesktop(setting), cx))
 }
 
-pub(super) fn control(cx: &App, selected: bool, color: Hsla) -> ButtonCustomVariant {
+pub(super) fn icon_badge(icon: IconName, color: Hsla) -> Div {
+    div()
+        .size(px(34.))
+        .flex_none()
+        .rounded(px(9.))
+        .bg(color.opacity(0.14))
+        .border_1()
+        .border_color(color.opacity(0.24))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(Icon::new(icon).small().text_color(color))
+}
+
+pub(super) fn segment_group(cx: &App) -> Div {
+    row()
+        .gap_0p5()
+        .p(px(2.))
+        .rounded(px(8.))
+        .bg(cx.theme().muted)
+        .border_1()
+        .border_color(cx.theme().border.opacity(0.75))
+}
+
+pub(super) fn segment_control(cx: &App, selected: bool) -> ButtonCustomVariant {
     let theme = cx.theme();
     ButtonCustomVariant::new(cx)
-        .color(if selected { color } else { theme.transparent })
+        .color(if selected {
+            theme.group_box
+        } else {
+            theme.transparent
+        })
         .foreground(if selected {
-            color
+            theme.foreground
         } else {
             theme.muted_foreground
         })
+        .hover_foreground(theme.foreground)
+        .hover(if selected {
+            theme.group_box
+        } else {
+            theme.list_hover
+        })
+        .active(theme.group_box)
+}
+
+pub(super) fn sidebar_control(cx: &App, selected: bool) -> ButtonCustomVariant {
+    let theme = cx.theme();
+    ButtonCustomVariant::new(cx)
+        .color(if selected {
+            theme.sidebar_accent
+        } else {
+            theme.transparent
+        })
+        .foreground(if selected {
+            theme.sidebar_accent_foreground
+        } else {
+            theme.sidebar_foreground
+        })
+        .hover_foreground(if selected {
+            theme.sidebar_accent_foreground
+        } else {
+            theme.foreground
+        })
+        .hover(if selected {
+            theme.sidebar_accent
+        } else {
+            theme.list_hover
+        })
+        .active(theme.sidebar_accent)
+}
+
+pub(super) fn control(cx: &App, selected: bool, color: Hsla) -> ButtonCustomVariant {
+    let theme = cx.theme();
+    ButtonCustomVariant::new(cx)
+        .color(if selected {
+            theme.accent
+        } else {
+            theme.transparent
+        })
+        .foreground(if selected {
+            color
+        } else {
+            theme.foreground.opacity(0.75)
+        })
         .hover_foreground(if selected { color } else { theme.foreground })
         .hover(if selected {
-            color.opacity(0.19)
-        } else {
-            theme.muted
-        })
-        .active(if selected {
-            color.opacity(0.25)
-        } else {
             theme.accent
+        } else {
+            theme.list_hover
         })
+        .active(theme.accent)
 }
 
 pub(super) fn status_dot(connected: bool, cx: &App) -> Div {

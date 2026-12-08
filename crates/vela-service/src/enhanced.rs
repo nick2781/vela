@@ -5,16 +5,20 @@ use clash_verge_service_ipc::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use std::{
-    os::unix::fs::MetadataExt as _,
+    fs,
+    os::unix::fs::{MetadataExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
+    process::Command,
     time::Duration,
 };
 use uuid::Uuid;
-use vela_domain::VelaError;
+use vela_domain::{EnhancedServiceInfo, EnhancedServiceState, VelaError};
 
 const CORE_NAME: &str = "verge-mihomo";
 pub const SESSION_FILE: &str = "enhanced-session.json";
+const BUNDLED_SERVICE_VERSION: &str = ipc::VERSION;
 
 pub struct Service {
     credentials: OwnerCredentials,
@@ -41,6 +45,241 @@ fn bundled_resource(name: &str) -> Option<PathBuf> {
 
 pub fn available() -> bool {
     ipc::is_ipc_path_exists() || bundled_resource("clash-verge-service-install").is_some()
+}
+
+fn launch_daemon_plist() -> PathBuf {
+    Path::new("/Library/LaunchDaemons").join(format!("{}.plist", ipc::MACOS_SERVICE_ID))
+}
+
+fn resolve_core_source(core_override: Option<&Path>) -> Option<PathBuf> {
+    core_override
+        .filter(|path| path.is_file())
+        .map(Path::to_path_buf)
+        .or_else(|| bundled_resource("mihomo"))
+}
+
+fn file_sha256_hex(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    let digest = Sha256::digest(&bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Some(hex)
+}
+
+fn shell_single_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// Inspects the installed Clash Verge privileged service, protocol compatibility,
+/// and whether the approved Mihomo core matches the active/bundled binary.
+pub async fn inspect(core_override: Option<PathBuf>) -> EnhancedServiceInfo {
+    let can_install = bundled_resource("clash-verge-service-install").is_some()
+        && resolve_core_source(core_override.as_deref()).is_some();
+    let can_uninstall = bundled_resource("clash-verge-service-uninstall").is_some();
+    let bundled_version = can_install.then(|| BUNDLED_SERVICE_VERSION.to_owned());
+    let plist_present = tokio::fs::try_exists(launch_daemon_plist())
+        .await
+        .unwrap_or(false);
+    let ipc_present = ipc::is_ipc_path_exists();
+
+    if !ipc_present && !plist_present {
+        return EnhancedServiceInfo {
+            state: if can_install {
+                EnhancedServiceState::NotInstalled
+            } else {
+                EnhancedServiceState::Unavailable
+            },
+            installed_version: None,
+            bundled_version,
+            core_outdated: false,
+            can_install,
+            can_uninstall,
+        };
+    }
+
+    let Ok(version) = ipc::get_version().await else {
+        return EnhancedServiceInfo {
+            state: EnhancedServiceState::Incompatible,
+            installed_version: None,
+            bundled_version,
+            core_outdated: false,
+            can_install,
+            can_uninstall,
+        };
+    };
+
+    let Some(info) = version.data else {
+        return EnhancedServiceInfo {
+            state: EnhancedServiceState::Incompatible,
+            installed_version: None,
+            bundled_version,
+            core_outdated: false,
+            can_install,
+            can_uninstall,
+        };
+    };
+
+    let installed_version = Some(info.build_version.clone());
+    let supported = info.supports_client(
+        ipc::ProtocolVersion::current(),
+        ipc::MIN_REQUIRED_SERVICE_REVISION,
+    );
+    if !supported {
+        return EnhancedServiceInfo {
+            state: EnhancedServiceState::Incompatible,
+            installed_version,
+            bundled_version,
+            core_outdated: false,
+            can_install,
+            can_uninstall,
+        };
+    }
+
+    let expected_sha256 = if let Some(core_path) = resolve_core_source(core_override.as_deref()) {
+        tokio::task::spawn_blocking(move || file_sha256_hex(&core_path))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+
+    let requirements = [CoreRequirement {
+        name: CORE_NAME.into(),
+        sha256: expected_sha256,
+    }];
+    let Ok(installation) = ipc::inspect_installation(&requirements).await else {
+        return EnhancedServiceInfo {
+            state: EnhancedServiceState::Incompatible,
+            installed_version,
+            bundled_version,
+            core_outdated: false,
+            can_install,
+            can_uninstall,
+        };
+    };
+
+    if installation.core_busy {
+        return EnhancedServiceInfo {
+            state: EnhancedServiceState::Busy,
+            installed_version,
+            bundled_version,
+            core_outdated: false,
+            can_install,
+            can_uninstall,
+        };
+    }
+
+    let core_ready = installation
+        .cores
+        .iter()
+        .any(|core| core.name == CORE_NAME && core.availability == CoreAvailability::Ready);
+    let version_outdated = info.build_version != BUNDLED_SERVICE_VERSION;
+    let state = if version_outdated || !core_ready {
+        EnhancedServiceState::NeedsUpdate
+    } else {
+        EnhancedServiceState::Ready
+    };
+
+    EnhancedServiceInfo {
+        state,
+        installed_version,
+        bundled_version,
+        core_outdated: !core_ready,
+        can_install,
+        can_uninstall,
+    }
+}
+
+/// Reinstalls or updates the privileged service and approves the active/bundled Mihomo core.
+pub async fn reinstall(home: &Path, core_override: Option<PathBuf>) -> Result<(), VelaError> {
+    let home = tokio::fs::canonicalize(home)
+        .await
+        .map_err(|_| service_error("Vela’s data directory is unavailable"))?;
+    let metadata = tokio::fs::metadata(&home)
+        .await
+        .map_err(|_| service_error("Vela’s data directory is unavailable"))?;
+    let gid = metadata.gid();
+    tokio::task::spawn_blocking(move || {
+        let missing = || service_error("Install Vela.app in Applications to update the privileged service");
+        let installer = bundled_resource("clash-verge-service-install").ok_or_else(missing)?;
+        let path = resolve_core_source(core_override.as_deref()).ok_or_else(missing)?;
+        let core = management::CoreSource {
+            name: CORE_NAME.into(),
+            path,
+        };
+        management::install(
+            &installer,
+            &[core],
+            false,
+            Some(gid),
+            "Allow Vela to install or update the privileged network service for Enhanced Mode.",
+        )
+        .map_err(|_| {
+            service_error(
+                "Privileged service update did not complete. Approve the macOS authorization prompt to continue.",
+            )
+        })
+    })
+    .await
+    .map_err(|_| service_error("Could not launch the privileged service installer"))??;
+    Ok(())
+}
+
+/// Uninstalls the privileged LaunchDaemon, helper bundle, and approved core directory.
+pub async fn uninstall() -> Result<(), VelaError> {
+    tokio::task::spawn_blocking(|| {
+        let uninstaller = bundled_resource("clash-verge-service-uninstall").ok_or_else(|| {
+            service_error("Install Vela.app in Applications to uninstall the privileged service")
+        })?;
+        let staging = tempfile::Builder::new()
+            .prefix("vela-service-uninstall-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .map_err(|_| service_error("Could not stage the privileged service uninstaller"))?;
+        let staged_bin = staging.path().join("clash-verge-service-uninstall");
+        fs::copy(&uninstaller, &staged_bin)
+            .map_err(|_| service_error("Could not stage the privileged service uninstaller"))?;
+        fs::set_permissions(&staged_bin, fs::Permissions::from_mode(0o755))
+            .map_err(|_| service_error("Could not prepare the privileged service uninstaller"))?;
+
+        let command = format!(
+            "cd /; {}",
+            shell_single_quote(&staged_bin.to_string_lossy())
+        );
+        let prompt = "Allow Vela to uninstall the privileged network service.";
+        let output = Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                "on run argv\ndo shell script (item 1 of argv) with administrator privileges with prompt (item 2 of argv)\nend run",
+                &command,
+                prompt,
+            ])
+            .output()
+            .map_err(|_| service_error("Could not launch the macOS authorization prompt"))?;
+        if !output.status.success() {
+            return Err(service_error(
+                "Privileged service removal did not complete. Approve the macOS authorization prompt to continue.",
+            ));
+        }
+        Ok::<_, VelaError>(())
+    })
+    .await
+    .map_err(|_| service_error("Could not launch the privileged service uninstaller"))??;
+
+    if ipc::is_ipc_path_exists()
+        && tokio::fs::try_exists(launch_daemon_plist())
+            .await
+            .unwrap_or(false)
+    {
+        return Err(service_error(
+            "The privileged service still appears installed after removal",
+        ));
+    }
+    Ok(())
 }
 
 impl Service {
@@ -273,4 +512,15 @@ fn bundle(
         remote_providers,
         core_path: core.to_string_lossy().into_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_single_quote_escapes_embedded_quotes() {
+        assert_eq!(shell_single_quote("/tmp/a b/bin"), "'/tmp/a b/bin'");
+        assert_eq!(shell_single_quote("/tmp/it's/bin"), "'/tmp/it'\\''s/bin'");
+    }
 }

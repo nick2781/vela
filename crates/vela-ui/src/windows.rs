@@ -4,6 +4,7 @@ mod dashboard;
 mod egress;
 mod hosts;
 mod migration;
+mod network_settings;
 mod network_tools;
 mod palette;
 mod policy;
@@ -21,7 +22,9 @@ use crate::{
     i18n::{Locale, Text, t},
     stores::AppStores,
 };
-use appearance::{control, status_dot};
+use appearance::{
+    control, icon_badge, segment_control, segment_group, sidebar_control, status_dot,
+};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -77,11 +80,11 @@ impl Page {
     fn icon(self) -> IconName {
         match self {
             Self::Overview => IconName::LayoutDashboard,
-            Self::Policy => IconName::Layers,
-            Self::Requests => IconName::Activity,
+            Self::Policy => IconName::Waypoints,
+            Self::Requests => IconName::ArrowLeftRight,
             Self::Rules => IconName::ListFilter,
-            Self::Profiles => IconName::FileText,
-            Self::Logs => IconName::Terminal,
+            Self::Profiles => IconName::FileSliders,
+            Self::Logs => IconName::SquareTerminal,
             Self::Settings => IconName::Settings,
         }
     }
@@ -116,9 +119,9 @@ fn row() -> Div {
 fn card(cx: &App) -> Div {
     column()
         .p_4()
-        .rounded(px(16.))
+        .rounded(px(12.))
         .border_1()
-        .border_color(cx.theme().border.opacity(0.7))
+        .border_color(cx.theme().border)
         .bg(cx.theme().group_box)
         .shadow_sm()
 }
@@ -128,12 +131,21 @@ fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
 }
-fn data_text(text: impl Into<SharedString>, cx: &App) -> Div {
+fn error_text(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_sm()
+        .text_color(cx.theme().danger)
+        .child(text.into())
+}
+pub(super) fn tabular_figures() -> FontFeatures {
     static FIGURES: LazyLock<FontFeatures> =
         LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1), ("zero".into(), 0)])));
+    FIGURES.clone()
+}
+fn data_text(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .font_family(cx.theme().font_family.clone())
-        .font_features(FIGURES.clone())
+        .font_features(tabular_figures())
         .child(text.into())
 }
 
@@ -145,7 +157,7 @@ fn outbound_mode_label(mode: OutboundMode) -> Text {
     }
 }
 
-fn toolbar_pill(id: &'static str, enabled: bool, cx: &App) -> Button {
+fn toolbar_pill(id: &'static str, enabled: bool, disabled: bool, cx: &App) -> Button {
     let theme = cx.theme();
     let tokens = &theme.tokens;
     let (base, hover, pressed, border, foreground) = if enabled {
@@ -153,7 +165,7 @@ fn toolbar_pill(id: &'static str, enabled: bool, cx: &App) -> Button {
             &tokens.button_success,
             &tokens.button_success_hover,
             &tokens.button_success_active,
-            theme.success,
+            theme.success.opacity(0.85),
             theme.button_success_foreground,
         )
     } else {
@@ -165,31 +177,53 @@ fn toolbar_pill(id: &'static str, enabled: bool, cx: &App) -> Button {
             theme.button_secondary_foreground,
         )
     };
-    Button::new(id)
+    let mut btn = Button::new(id)
         .small()
         .rounded(px(14.))
         .custom(
             ButtonCustomVariant::new(cx)
-                .color(border)
-                .foreground(foreground)
+                .color(if disabled {
+                    base.color.opacity(0.75)
+                } else {
+                    base.color
+                })
+                .foreground(if disabled {
+                    foreground.opacity(0.72)
+                } else {
+                    foreground
+                })
                 .hover(hover.color)
                 .active(pressed.color),
         )
-        .bg(base.background)
         .border_1()
-        .border_color(border)
+        .border_color(if disabled {
+            border.opacity(0.7)
+        } else {
+            border
+        });
+    if !disabled {
+        btn = btn.bg(base.background);
+    }
+    btn.disabled(disabled)
 }
 
-fn status_pill(id: &'static str, label: &'static str, enabled: bool, cx: &App) -> Button {
+fn status_pill(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    disabled: bool,
+    cx: &App,
+) -> Button {
     let (icon, color) = if enabled {
         (IconName::CircleCheck, cx.theme().success)
     } else {
         (IconName::Circle, cx.theme().muted_foreground)
     };
-    toolbar_pill(id, enabled, cx)
+    let icon_color = if disabled { color.opacity(0.7) } else { color };
+    toolbar_pill(id, enabled, disabled, cx)
         .accessibility_label(label)
         .toggled(enabled)
-        .child(Icon::new(icon).xsmall().text_color(color))
+        .child(Icon::new(icon).xsmall().text_color(icon_color))
         .child(label)
 }
 
@@ -208,9 +242,8 @@ pub struct MainWindow {
     stores: AppStores,
     collapsed: bool,
     page: Page,
+    pages: [Option<Entity<PageView>>; 7],
     content: Entity<PageView>,
-    profiles: Entity<PageView>,
-    network_tools: Entity<PageView>,
     header: Entity<Header>,
     active_requests: usize,
     _subscriptions: Vec<Subscription>,
@@ -227,12 +260,14 @@ impl MainWindow {
                 }
             }),
         ];
+        let overview = cx.new(|cx| PageView::new(Page::Overview, stores.clone(), cx));
+        let mut pages: [Option<Entity<PageView>>; 7] = Default::default();
+        pages[Page::Overview as usize] = Some(overview.clone());
         Self {
             collapsed: false,
             page: Page::Overview,
-            content: cx.new(|cx| PageView::new(Page::Overview, stores.clone(), cx)),
-            profiles: cx.new(|cx| PageView::new(Page::Profiles, stores.clone(), cx)),
-            network_tools: cx.new(|cx| PageView::new(Page::Logs, stores.clone(), cx)),
+            pages,
+            content: overview,
             header: cx.new(|cx| Header::new(stores.clone(), cx)),
             active_requests: stores.telemetry.read(cx).0.active_connections,
             stores,
@@ -240,13 +275,19 @@ impl MainWindow {
         }
     }
 
+    fn page_entity(&mut self, page: Page, cx: &mut Context<Self>) -> Entity<PageView> {
+        let slot = &mut self.pages[page as usize];
+        if let Some(existing) = slot {
+            return existing.clone();
+        }
+        let created = cx.new(|cx| PageView::new(page, self.stores.clone(), cx));
+        *slot = Some(created.clone());
+        created
+    }
+
     pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
-        self.content = match page {
-            Page::Profiles => self.profiles.clone(),
-            Page::Logs => self.network_tools.clone(),
-            _ => cx.new(|cx| PageView::new(page, self.stores.clone(), cx)),
-        };
+        self.content = self.page_entity(page, cx);
         cx.notify();
     }
 
@@ -261,7 +302,8 @@ impl MainWindow {
         name: String,
         cx: &mut Context<Self>,
     ) {
-        self.profiles.update(cx, |view, cx| {
+        let profiles = self.page_entity(Page::Profiles, cx);
+        profiles.update(cx, |view, cx| {
             view.subscription = Some(SubscriptionDraft {
                 source,
                 origin,
@@ -274,7 +316,8 @@ impl MainWindow {
 
     fn save_profile(&mut self, cx: &mut Context<Self>) {
         if self.page == Page::Profiles
-            && let Some(editor) = self.profiles.read(cx).profile_editor.clone()
+            && let Some(profiles) = &self.pages[Page::Profiles as usize]
+            && let Some(editor) = profiles.read(cx).profile_editor.clone()
         {
             editor.update(cx, |editor, cx| editor.save(cx));
         }
@@ -299,21 +342,22 @@ impl Render for MainWindow {
         let locale = self.stores.locale(cx);
         let state = &self.stores.settings.read(cx).snapshot;
         let mut sidebar = column()
-            .w(px(if self.collapsed { 56. } else { 210. }))
+            .w(px(if self.collapsed { 60. } else { 224. }))
             .h_full()
             .flex_shrink_0()
-            .gap_1()
-            .px_2p5()
-            .py_3()
+            .gap_1p5()
+            .px_3()
+            .py_3p5()
             .border_r_1()
             .border_color(cx.theme().sidebar_border)
             .bg(cx.theme().sidebar);
         for (index, page) in Page::ALL.into_iter().enumerate() {
             let selected = self.page == page;
             let mut button = Button::new(("nav", index))
-                .custom(control(cx, selected, cx.theme().sidebar_accent_foreground))
-                .h(px(34.))
+                .custom(sidebar_control(cx, selected))
+                .h(px(36.))
                 .w_full()
+                .rounded(px(8.))
                 .icon(page.icon())
                 .selected(selected)
                 .tooltip(t(locale, page.label()));
@@ -330,9 +374,19 @@ impl Render for MainWindow {
                     button = button.child(
                         data_text(self.active_requests.to_string(), cx)
                             .px_1p5()
-                            .rounded(px(4.))
-                            .text_size(px(10.))
-                            .bg(cx.theme().group_box),
+                            .py_0p5()
+                            .rounded(px(5.))
+                            .text_size(px(12.))
+                            .bg(if selected {
+                                cx.theme().sidebar_accent_foreground.opacity(0.22)
+                            } else {
+                                cx.theme().group_box
+                            })
+                            .text_color(if selected {
+                                cx.theme().sidebar_accent_foreground
+                            } else {
+                                cx.theme().foreground
+                            }),
                     );
                 }
             }
@@ -343,7 +397,9 @@ impl Render for MainWindow {
                 .child(button.on_click(cx.listener(move |this, _, _, cx| this.navigate(page, cx))));
         }
         let mut dashboard = Button::new("dashboard")
-            .ghost()
+            .custom(sidebar_control(cx, false))
+            .h(px(36.))
+            .rounded(px(8.))
             .icon(IconName::Gauge)
             .w_full()
             .tooltip(t(locale, Text::Dashboard))
@@ -366,14 +422,14 @@ impl Render for MainWindow {
                 .border_t_1()
                 .border_color(cx.theme().sidebar_border)
                 .mt_1()
-                .pt_2()
+                .pt_2p5()
                 .when(!self.collapsed, |view| {
                     view.pl_1().child(status_dot(state.connected, cx)).child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(11.))
+                            .text_size(px(13.))
                             .text_color(cx.theme().muted_foreground)
                             .child(status),
                     )
@@ -440,8 +496,9 @@ impl Render for Header {
         let profile_menu = Button::new("profile-switcher")
             .small()
             .ghost()
-            .max_w(px(134.))
-            .icon(IconName::FileText)
+            .max_w(px(180.))
+            .overflow_hidden()
+            .icon(IconName::FileSliders)
             .label(profile)
             .child(Icon::new(IconName::ChevronDown).small())
             .disabled(settings.busy || profiles.profiles.is_empty())
@@ -462,11 +519,26 @@ impl Render for Header {
             });
         let mode_stores = self.stores.clone();
         let current_mode = settings.mode;
-        let outbound_menu = toolbar_pill("outbound-mode", false, cx)
-            .icon(IconName::Route)
+        let mode_disabled = !settings.connected || settings.busy;
+        let mode_dot_color = match current_mode {
+            OutboundMode::Direct => cx.theme().success,
+            OutboundMode::Rule => cx.theme().primary,
+            OutboundMode::Global => cx.theme().chart_3,
+        };
+        let outbound_menu = toolbar_pill("outbound-mode", false, mode_disabled, cx)
+            .child(
+                div()
+                    .size(px(7.))
+                    .rounded_full()
+                    .bg(if mode_disabled {
+                        mode_dot_color.opacity(0.65)
+                    } else {
+                        mode_dot_color
+                    })
+                    .flex_none(),
+            )
             .label(t(locale, outbound_mode_label(current_mode)))
             .child(Icon::new(IconName::ChevronDown).xsmall())
-            .disabled(!settings.connected || settings.busy)
             .dropdown_menu(move |menu, _, _| {
                 [
                     OutboundMode::Direct,
@@ -484,34 +556,26 @@ impl Render for Header {
                 })
             });
         let system_proxy = settings.system_proxy;
+        let sysproxy_disabled = settings.busy || (!settings.connected && !system_proxy);
         let tun = settings.tun;
         let can_toggle_tun = settings.can_toggle_tun();
         let proxy_stores = self.stores.clone();
         let tun_stores = self.stores.clone();
         TitleBar::new()
-            .h(px(46.))
+            .h(px(44.))
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.theme().title_bar_border)
             .child(
                 row()
                     .w_full()
-                    .gap_1()
+                    .gap_2()
                     .pr_2()
                     .child(
-                        row()
-                            .gap_1p5()
+                        div()
                             .pr_2()
-                            .child(
-                                Icon::new(IconName::Wind)
-                                    .small()
-                                    .text_color(cx.theme().primary),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("Vela"),
-                            ),
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Vela"),
                     )
                     .child(profile_menu)
                     .child(
@@ -525,15 +589,19 @@ impl Render for Header {
                     .child(div().flex_1())
                     .child(outbound_menu)
                     .child(
-                        status_pill("sysproxy", t(locale, Text::SystemProxy), system_proxy, cx)
-                            .disabled(settings.busy || (!settings.connected && !system_proxy))
-                            .on_click(move |_, _, cx| {
-                                proxy_stores.send(AppCommand::SetSystemProxy(!system_proxy), cx)
-                            }),
+                        status_pill(
+                            "sysproxy",
+                            t(locale, Text::SystemProxy),
+                            system_proxy,
+                            sysproxy_disabled,
+                            cx,
+                        )
+                        .on_click(move |_, _, cx| {
+                            proxy_stores.send(AppCommand::SetSystemProxy(!system_proxy), cx)
+                        }),
                     )
                     .child(
-                        status_pill("tun", t(locale, Text::Tun), tun, cx)
-                            .disabled(!can_toggle_tun)
+                        status_pill("tun", t(locale, Text::Tun), tun, !can_toggle_tun, cx)
                             .on_click(move |_, _, cx| {
                                 tun_stores.send(AppCommand::SetTun(!tun), cx)
                             }),
@@ -553,6 +621,7 @@ struct PageView {
     policy: Option<Entity<policy::PolicyView>>,
     profile_editor: Option<Entity<ProfileEditorView>>,
     network_tools: Option<Entity<NetworkTools>>,
+    network_settings: Option<Entity<network_settings::NetworkSettingsView>>,
     migration: Option<Entity<migration::MigrationView>>,
     subscription: Option<SubscriptionDraft>,
     profile_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
@@ -596,6 +665,9 @@ impl PageView {
                 .then(|| cx.new(|cx| ProfileEditorView::new(stores.clone(), cx))),
             network_tools: (page == Page::Logs)
                 .then(|| cx.new(|cx| NetworkTools::new(stores.clone(), cx))),
+            network_settings: (page == Page::Settings).then(|| {
+                cx.new(|cx| network_settings::NetworkSettingsView::new(stores.clone(), cx))
+            }),
             migration: (page == Page::Settings)
                 .then(|| cx.new(|cx| migration::MigrationView::new(stores.clone(), cx))),
             stores,
@@ -681,7 +753,7 @@ impl PageView {
             });
         let caption = |label| {
             div()
-                .text_size(px(11.))
+                .text_size(px(12.5))
                 .text_color(cx.theme().muted_foreground)
                 .child(t(locale, label))
         };
@@ -690,33 +762,30 @@ impl PageView {
         } else {
             &state.core_version
         };
-        let mut profile_card = card(cx)
-            .flex_1()
-            .min_w_0()
-            .p_3()
-            .gap_2()
-            .child(
-                row()
-                    .child(
-                        Icon::new(IconName::FileText)
-                            .small()
-                            .text_color(cx.theme().chart_1),
-                    )
-                    .child(caption(Text::Selected))
-                    .child(div().flex_1())
-                    .child(open_profiles),
-            )
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(17.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(
-                        profile
-                            .map_or(t(locale, Text::NoProfile), |profile| &profile.name)
-                            .to_owned(),
-                    ),
-            );
+        let mut profile_card = card(cx).flex_1().min_w_0().p_4().gap_3().child(
+            row()
+                .gap_3()
+                .child(icon_badge(IconName::FileSliders, cx.theme().primary))
+                .child(
+                    column()
+                        .gap_0p5()
+                        .flex_1()
+                        .min_w_0()
+                        .child(caption(Text::Selected))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(
+                                    profile
+                                        .map_or(t(locale, Text::NoProfile), |profile| &profile.name)
+                                        .to_owned(),
+                                ),
+                        ),
+                )
+                .child(open_profiles),
+        );
         if let Some(usage) = profile.and_then(|profile| profile.subscription.as_ref()) {
             let used = usage.upload.saturating_add(usage.download);
             profile_card = profile_card.child(
@@ -729,13 +798,13 @@ impl PageView {
                         ),
                         cx,
                     )
-                    .text_size(px(11.)),
+                    .text_size(px(13.)),
                 ),
             );
             if let Some(total) = usage.total.filter(|&total| total > 0) {
                 profile_card = profile_card.child(
                     div()
-                        .h(px(4.))
+                        .h(px(5.))
                         .w_full()
                         .rounded_full()
                         .bg(cx.theme().muted)
@@ -751,45 +820,97 @@ impl PageView {
         }
         row()
             .items_stretch()
-            .gap_3()
+            .gap_4()
             .flex_shrink_0()
             .child(profile_card)
             .child(
                 card(cx)
                     .flex_1()
                     .min_w_0()
-                    .p_3()
-                    .gap_2()
-                    .child(
-                        row()
-                            .gap_1p5()
-                            .child(status_dot(state.connected, cx))
-                            .child(caption(Text::CoreStatus)),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(17.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(version.to_owned()),
-                    )
+                    .p_4()
+                    .gap_3()
                     .child(
                         row()
                             .gap_3()
-                            .child(caption(Text::OutboundMode))
-                            .child(div().text_size(px(11.)).child(t(locale, mode)))
-                            .child(caption(Text::MixedPort))
+                            .child(icon_badge(
+                                IconName::Server,
+                                if state.connected {
+                                    cx.theme().success
+                                } else {
+                                    cx.theme().muted_foreground
+                                },
+                            ))
                             .child(
-                                data_text(
-                                    if state.mixed_port > 0 && state.connected {
-                                        state.mixed_port.to_string()
-                                    } else {
-                                        "—".into()
-                                    },
-                                    cx,
+                                column()
+                                    .gap_0p5()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(caption(Text::CoreStatus))
+                                    .child(
+                                        data_text(version.to_owned(), cx)
+                                            .truncate()
+                                            .text_size(px(16.))
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    ),
+                            )
+                            .child(status_dot(state.connected, cx)),
+                    )
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                row()
+                                    .gap_1p5()
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded(px(6.))
+                                    .bg(cx.theme().muted)
+                                    .child(caption(Text::OutboundMode))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(t(locale, mode)),
+                                    ),
+                            )
+                            .child(
+                                row()
+                                    .gap_1p5()
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded(px(6.))
+                                    .bg(cx.theme().muted)
+                                    .child(caption(Text::MixedPort))
+                                    .child(
+                                        data_text(
+                                            if state.mixed_port > 0 && state.connected {
+                                                state.mixed_port.to_string()
+                                            } else {
+                                                "—".into()
+                                            },
+                                            cx,
+                                        )
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM),
+                                    ),
+                            )
+                            .when_some(state.active_automation_rule.as_ref(), |r, rule| {
+                                r.child(
+                                    div()
+                                        .px_2p5()
+                                        .py_1()
+                                        .rounded(px(6.))
+                                        .bg(cx.theme().accent)
+                                        .text_color(cx.theme().accent_foreground)
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(format!(
+                                            "{}: {rule}",
+                                            t(locale, Text::MatchedRuleActive)
+                                        )),
                                 )
-                                .text_size(px(11.)),
-                            ),
+                            }),
                     ),
             )
     }
@@ -797,37 +918,55 @@ impl PageView {
     fn network_access(&self, state: &SettingsSnapshot, locale: Locale, cx: &App) -> Div {
         let system_proxy = self.stores.clone();
         let enhanced = self.stores.clone();
-        let control_card = |icon, label, detail, toggle| {
+        let control_card = |icon, label, detail, active: bool, toggle| {
+            let accent = if active {
+                cx.theme().success
+            } else {
+                cx.theme().primary
+            };
             card(cx)
                 .flex_1()
                 .min_w_0()
-                .gap_1()
+                .gap_1p5()
                 .px_3()
-                .py_2()
+                .py_2p5()
+                .when(active, |card| {
+                    card.border_color(cx.theme().success.opacity(0.75))
+                })
                 .child(
                     row()
-                        .child(Icon::new(icon).small().text_color(cx.theme().primary))
+                        .min_w_0()
+                        .gap_2()
+                        .child(icon_badge(icon, accent))
                         .child(
-                            div()
+                            column()
+                                .gap_0()
                                 .flex_1()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(t(locale, label)),
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(t(locale, label)),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(px(13.))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(t(locale, detail)),
+                                ),
                         )
                         .child(toggle),
                 )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(t(locale, detail)),
-                )
         };
         column()
-            .gap_1p5()
+            .gap_2()
             .flex_none()
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(cx.theme().muted_foreground)
                     .child(t(locale, Text::NetworkAccess)),
@@ -835,11 +974,12 @@ impl PageView {
             .child(
                 row()
                     .items_stretch()
-                    .gap_3()
+                    .gap_4()
                     .child(control_card(
-                        IconName::Network,
+                        IconName::Globe,
                         Text::SystemProxy,
                         Text::SystemProxyHint,
+                        state.system_proxy,
                         Switch::new("activity-system-proxy")
                             .small()
                             .accessibility_label(t(locale, Text::SystemProxy))
@@ -850,7 +990,11 @@ impl PageView {
                             }),
                     ))
                     .child(control_card(
-                        IconName::Route,
+                        if state.tun {
+                            IconName::ShieldCheck
+                        } else {
+                            IconName::Shield
+                        },
                         Text::Tun,
                         if state.managed_tun_available && !state.tun {
                             Text::EnhancedAuthorization
@@ -860,6 +1004,7 @@ impl PageView {
                         } else {
                             Text::EnhancedHint
                         },
+                        state.tun,
                         Switch::new("activity-enhanced-mode")
                             .small()
                             .accessibility_label(t(locale, Text::Tun))
@@ -882,15 +1027,20 @@ impl Render for PageView {
             .justify_between()
             .child(
                 div()
-                    .text_size(px(27.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(24.))
+                    .font_weight(FontWeight::BOLD)
                     .child(t(locale, self.page.label())),
             )
             .when(state.mock, |heading| {
                 heading.child(
                     div()
-                        .text_size(px(11.))
-                        .text_color(cx.theme().muted_foreground)
+                        .px_2p5()
+                        .py_1()
+                        .rounded(px(6.))
+                        .bg(cx.theme().accent)
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(cx.theme().accent_foreground)
                         .child(t(locale, Text::DemoNotice)),
                 )
             });
@@ -899,28 +1049,60 @@ impl Render for PageView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .px_5()
-            .py_4()
+            .gap_4()
+            .px_6()
+            .py_5()
             .overflow_hidden()
             .child(heading);
         if !state.mock && !state.connected {
-            content = content.child(muted(t(locale, Text::Waiting), cx));
+            content = content.child(
+                row()
+                    .flex_none()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(cx.theme().warning.opacity(0.45))
+                    .bg(cx.theme().warning.opacity(0.12))
+                    .child(
+                        Icon::new(IconName::CircleAlert)
+                            .small()
+                            .text_color(cx.theme().warning),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().foreground)
+                            .child(t(locale, Text::Waiting)),
+                    ),
+            );
         }
         if let Some(error) = &state.error {
-            content = content.child(muted(format!("{}: {error}", t(locale, Text::Error)), cx));
+            content = content.child(
+                row()
+                    .flex_none()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(cx.theme().danger.opacity(0.45))
+                    .bg(cx.theme().danger.opacity(0.12))
+                    .child(
+                        Icon::new(IconName::CircleX)
+                            .small()
+                            .text_color(cx.theme().danger),
+                    )
+                    .child(error_text(
+                        format!("{}: {error}", t(locale, Text::Error)),
+                        cx,
+                    )),
+            );
         }
         if state.busy {
             content = content.child(muted(t(locale, Text::Working), cx));
         }
-        if !matches!(
-            self.page,
-            Page::Overview
-                | Page::Requests
-                | Page::Rules
-                | Page::Logs
-                | Page::Profiles
-                | Page::Policy
-        ) {
+        if matches!(self.page, Page::Overview | Page::Settings) {
             content = content.overflow_y_scroll();
         }
         match self.page {
@@ -949,20 +1131,22 @@ impl Render for PageView {
                     .overflow_y_scroll()
                     .gap_2()
                     .pr_2();
-                let (name, source) = self
-                    .profile_inputs
-                    .get_or_insert_with(|| {
-                        let name = cx.new(|cx| InputState::new(window, cx));
-                        let source = cx.new(|cx| InputState::new(window, cx));
-                        cx.subscribe(&source, |_, _, event: &InputEvent, cx| {
+                let (name, source) = if let Some(inputs) = &self.profile_inputs {
+                    inputs.clone()
+                } else {
+                    let name = cx.new(|cx| InputState::new(window, cx));
+                    let source = cx.new(|cx| InputState::new(window, cx));
+                    self._subscriptions.push(cx.subscribe(
+                        &source,
+                        |_, _, event: &InputEvent, cx| {
                             if matches!(event, InputEvent::Change) {
                                 cx.notify();
                             }
-                        })
-                        .detach();
-                        (name, source)
-                    })
-                    .clone();
+                        },
+                    ));
+                    self.profile_inputs = Some((name.clone(), source.clone()));
+                    (name, source)
+                };
                 if self.profile_input_locale != Some(locale) {
                     name.update(cx, |input, cx| {
                         input.set_placeholder(t(locale, Text::ProfileNamePlaceholder), window, cx);
@@ -1072,6 +1256,7 @@ impl Render for PageView {
                                     Button::new(("profile-edit", index))
                                         .ghost()
                                         .small()
+                                        .overflow_hidden()
                                         .icon(IconName::FileText)
                                         .label(profile.name.clone())
                                         .tooltip(t(locale, Text::EditProfile))
@@ -1122,24 +1307,74 @@ impl Render for PageView {
                         );
                     }
                     let stores = self.stores.clone();
+                    let export_stores = self.stores.clone();
+                    let export_id = profile.id.clone();
+                    let export_name = profile.name.clone();
                     let refresh_id = profile.id.clone();
                     let remove_id = profile.id.clone();
                     let rename_id = profile.id.clone();
                     let profile_name = profile.name.clone();
-                    let mut actions = row().child(
-                        Button::new(("rename", index))
-                            .ghost()
-                            .small()
-                            .label(t(locale, Text::Rename))
-                            .disabled(state.mock || state.busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let input = cx.new(|cx| {
-                                    InputState::new(window, cx).default_value(profile_name.clone())
-                                });
-                                this.profile_rename = Some((rename_id.clone(), input));
-                                cx.notify();
-                            })),
-                    );
+                    let mut actions = row()
+                        .flex_wrap()
+                        .child(
+                            Button::new(("rename", index))
+                                .ghost()
+                                .small()
+                                .label(t(locale, Text::Rename))
+                                .disabled(state.mock || state.busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let input = cx.new(|cx| {
+                                        InputState::new(window, cx)
+                                            .default_value(profile_name.clone())
+                                    });
+                                    this.profile_rename = Some((rename_id.clone(), input));
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new(("export-profile", index))
+                                .ghost()
+                                .small()
+                                .icon(IconName::Download)
+                                .label(t(locale, Text::ExportProfile))
+                                .disabled(state.busy)
+                                .on_click(move |_, _, cx| {
+                                    let safe: String = export_name
+                                        .chars()
+                                        .map(|ch| {
+                                            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'
+                                            {
+                                                ch
+                                            } else {
+                                                '-'
+                                            }
+                                        })
+                                        .collect();
+                                    let suggested = format!(
+                                        "{}.yaml",
+                                        if safe.trim_matches('-').is_empty() {
+                                            "vela-profile"
+                                        } else {
+                                            safe.trim_matches('-')
+                                        }
+                                    );
+                                    let dest = cx.prompt_for_new_path(
+                                        std::path::Path::new("."),
+                                        Some(&suggested),
+                                    );
+                                    let stores = export_stores.clone();
+                                    let id = export_id.clone();
+                                    cx.spawn(async move |cx| {
+                                        if let Ok(Ok(Some(path))) = dest.await
+                                            && let Err(error) =
+                                                stores.runtime.export_profile(id, path).await
+                                        {
+                                            cx.update(|cx| stores.report_error(error, cx));
+                                        }
+                                    })
+                                    .detach();
+                                }),
+                        );
                     if profile.refreshable {
                         let stores = stores.clone();
                         actions = actions.child(
@@ -1184,7 +1419,7 @@ impl Render for PageView {
                         let entry = input.clone();
                         profile_card = profile_card.child(
                             row()
-                                .child(div().flex_1().child(Input::new(&input)))
+                                .child(div().flex_1().min_w_0().child(Input::new(&input).small()))
                                 .child(
                                     Button::new(("save-profile-name", index))
                                         .small()
@@ -1260,7 +1495,11 @@ impl Render for PageView {
                         card(cx).child(
                             row()
                                 .justify_between()
-                                .child(muted(app_info::version_label(locale), cx))
+                                .child(
+                                    data_text(app_info::version_label(locale), cx)
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground),
+                                )
                                 .child(
                                     Button::new("check-app-updates")
                                         .small()
@@ -1286,58 +1525,88 @@ impl Render for PageView {
                                 cx,
                             ))
                     })
+                    .children(self.network_settings.clone())
                     .child(
                         card(cx)
-                            .child(t(locale, Text::Core))
-                            .child(data_text(state.core_version.clone(), cx))
+                            .child(
+                                row()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(t(locale, Text::Core)),
+                                    )
+                                    .child(
+                                        data_text(state.core_version.clone(), cx)
+                                            .text_sm()
+                                            .text_color(cx.theme().muted_foreground),
+                                    ),
+                            )
                             .when(cfg!(target_os = "macos") && state.managed_core, |card| {
                                 card.child(core_channels(&self.stores, &state, locale, cx))
-                            }),
-                    )
-                    .child(
-                        row()
+                                    .child(appearance::service_controls(
+                                        &self.stores,
+                                        &state,
+                                        locale,
+                                        cx,
+                                    ))
+                            })
                             .child(
-                                Button::new("start-core")
-                                    .small()
-                                    .label(t(locale, Text::StartCore))
-                                    .disabled(state.mock || state.busy)
-                                    .on_click(move |_, _, cx| {
-                                        start_stores.send(AppCommand::StartCore, cx)
-                                    }),
-                            )
-                            .child(
-                                Button::new("stop-core")
-                                    .small()
-                                    .label(t(locale, Text::StopCore))
-                                    .disabled(state.mock || state.busy)
-                                    .on_click(move |_, _, cx| {
-                                        stop_stores.send(AppCommand::StopCore, cx)
-                                    }),
-                            )
-                            .child(
-                                Button::new("refresh")
-                                    .small()
-                                    .label(t(locale, Text::Refresh))
-                                    .disabled(state.busy)
-                                    .on_click(move |_, _, cx| {
-                                        refresh_stores.send(AppCommand::Refresh, cx)
-                                    }),
+                                row()
+                                    .pt_2()
+                                    .border_t_1()
+                                    .border_color(cx.theme().border)
+                                    .child(
+                                        Button::new("start-core")
+                                            .small()
+                                            .label(t(locale, Text::StartCore))
+                                            .disabled(state.mock || state.busy)
+                                            .on_click(move |_, _, cx| {
+                                                start_stores.send(AppCommand::StartCore, cx)
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("stop-core")
+                                            .small()
+                                            .label(t(locale, Text::StopCore))
+                                            .disabled(state.mock || state.busy)
+                                            .on_click(move |_, _, cx| {
+                                                stop_stores.send(AppCommand::StopCore, cx)
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("refresh")
+                                            .small()
+                                            .ghost()
+                                            .icon(IconName::RefreshCw)
+                                            .label(t(locale, Text::Refresh))
+                                            .disabled(state.busy)
+                                            .on_click(move |_, _, cx| {
+                                                refresh_stores.send(AppCommand::Refresh, cx)
+                                            }),
+                                    ),
                             ),
                     )
                     .child(
                         card(cx)
-                            .child(t(locale, Text::Data))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(t(locale, Text::Data)),
+                            )
                             .child(muted(t(locale, Text::DataHint), cx))
                             .child(
-                                Button::new("settings-data-folder")
-                                    .small()
-                                    .ghost()
-                                    .icon(IconName::FolderOpen)
-                                    .label(t(locale, Text::OpenDataDirectory))
-                                    .disabled(state.mock)
-                                    .on_click(move |_, _, cx| {
-                                        data_stores.send(AppCommand::OpenDataDirectory, cx)
-                                    }),
+                                row().child(
+                                    Button::new("settings-data-folder")
+                                        .small()
+                                        .ghost()
+                                        .icon(IconName::FolderOpen)
+                                        .label(t(locale, Text::OpenDataDirectory))
+                                        .disabled(state.mock)
+                                        .on_click(move |_, _, cx| {
+                                            data_stores.send(AppCommand::OpenDataDirectory, cx)
+                                        }),
+                                ),
                             ),
                     )
                     .children(self.migration.clone());
@@ -1370,6 +1639,8 @@ fn core_channels(stores: &AppStores, state: &SettingsSnapshot, locale: Locale, c
                 let selected = state.core_preference.channel == channel && custom_name.is_none();
                 let downloaded = state.core_preference.installed(channel).is_some();
                 row()
+                    .flex_wrap()
+                    .gap_2()
                     .min_h(px(34.))
                     .border_t_1()
                     .border_color(cx.theme().border)
@@ -1412,6 +1683,8 @@ fn core_channels(stores: &AppStores, state: &SettingsSnapshot, locale: Locale, c
         )
         .child(
             row()
+                .flex_wrap()
+                .gap_2()
                 .min_h(px(34.))
                 .border_t_1()
                 .border_color(cx.theme().border)
@@ -1422,7 +1695,7 @@ fn core_channels(stores: &AppStores, state: &SettingsSnapshot, locale: Locale, c
                         .child(t(locale, Text::CustomCore)),
                 )
                 .child(div().flex_1().min_w_0().children(
-                    custom_name.map(|name| data_text(name, cx).text_size(px(11.)).truncate()),
+                    custom_name.map(|name| data_text(name, cx).text_size(px(13.)).truncate()),
                 ))
                 .child(
                     Button::new("choose-core-executable")

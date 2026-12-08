@@ -1,4 +1,7 @@
-use super::{Locale, RequestsView, Text, bytes, column, control, data_text, row, t};
+use super::{
+    Locale, RequestsView, Text, bytes, column, control, data_text, row, segment_control,
+    segment_group, t,
+};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -68,19 +71,23 @@ pub(super) fn facets(
 ) -> AnyElement {
     let facet = view.facet;
     let scope = view.scope;
-    let mut tabs = row().gap_0().p(px(2.)).bg(cx.theme().muted).rounded(px(6.));
-    for (index, (kind, label)) in [(Facet::Process, Text::Process), (Facet::Domain, Text::Host)]
-        .into_iter()
-        .enumerate()
+    let mut tabs = segment_group(cx);
+    for (index, (kind, label)) in [
+        (Facet::Process, Text::Process),
+        (Facet::Domain, Text::Domain),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let selected = facet == kind;
         tabs = tabs.child(
             Button::new(("request-facet", index))
                 .xsmall()
-                .w(px(58.))
+                .flex_1()
+                .min_w_0()
                 .label(t(locale, label))
                 .selected(selected)
-                .custom(control(cx, selected, cx.theme().accent_foreground))
+                .custom(segment_control(cx, selected))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     if view.facet != kind {
                         view.facet = kind;
@@ -179,18 +186,20 @@ fn facet_button(
 ) -> Button {
     Button::new(id)
         .xsmall()
-        .h(px(26.))
+        .h(px(30.))
         .w_full()
+        .overflow_hidden()
         .icon(icon)
         .accessibility_label(label.clone())
         .label(label.clone())
         .tooltip(label)
-        .custom(control(cx, selected, cx.theme().sidebar_accent_foreground))
+        .custom(control(cx, selected, cx.theme().accent_foreground))
         .selected(selected)
         .child(div().flex_1())
         .child(
             data_text(count.to_string(), cx)
-                .text_size(px(10.))
+                .flex_none()
+                .text_size(px(12.))
                 .text_color(cx.theme().muted_foreground),
         )
 }
@@ -258,7 +267,7 @@ impl DetailedColumns {
                 Text::Policy => div()
                     .text_color(theme.accent_foreground)
                     .child(connection.chains.first().cloned().unwrap_or_default()),
-                Text::Rules => div().child(connection.rule.clone()),
+                Text::Rule => div().child(connection.rule.clone()),
                 Text::Download => data_text(bytes(connection.download), cx),
                 Text::Upload => data_text(bytes(connection.upload), cx),
                 Text::Elapsed => data_text(
@@ -272,7 +281,7 @@ impl DetailedColumns {
             cx,
         );
         if selected {
-            request = request.bg(theme.list_active).relative().child(
+            request = request.bg(theme.accent).relative().child(
                 div()
                     .absolute()
                     .left_0()
@@ -282,39 +291,39 @@ impl DetailedColumns {
                     .bg(theme.primary),
             );
         } else if !index.is_multiple_of(2) {
-            request = request.bg(theme.muted.opacity(0.56));
+            request = request.bg(theme.list_even);
         }
         request.id(SharedString::from(connection.id.clone()))
     }
 
     fn grid(self, cell: impl Fn(Text) -> Div, cx: &App) -> Div {
         row()
-            .h(px(26.))
+            .h(px(31.))
             .w_full()
             .flex_none()
-            .px_2()
+            .px_2p5()
             .gap_2()
-            .text_size(px(11.))
-            .bg(cx.theme().group_box)
-            .child(cell(Text::Started).w(px(55.)).flex_none())
+            .text_size(px(12.5))
+            .bg(cx.theme().colors.list)
+            .child(cell(Text::Started).w(px(60.)).flex_none())
             .child(cell(Text::Host).flex_1().min_w_0().truncate())
             .when(self.process, |row| {
                 row.child(cell(Text::Process).w(px(79.)).flex_none().truncate())
             })
             .when(self.protocol, |row| {
-                row.child(cell(Text::Protocol).w(px(46.)).flex_none().truncate())
+                row.child(cell(Text::Protocol).w(px(54.)).flex_none().truncate())
             })
             .when(self.policy, |row| {
                 row.child(cell(Text::Policy).w(px(80.)).flex_none().truncate())
             })
             .when(self.rule, |row| {
-                row.child(cell(Text::Rules).w(px(73.)).flex_none().truncate())
+                row.child(cell(Text::Rule).w(px(73.)).flex_none().truncate())
             })
             .when(self.traffic, |row| {
-                row.child(cell(Text::Upload).w(px(64.)).flex_none().text_right())
+                row.child(cell(Text::Upload).w(px(68.)).flex_none().text_right())
             })
             .child(cell(Text::Download).w(px(68.)).flex_none().text_right())
-            .child(cell(Text::Elapsed).w(px(50.)).flex_none().text_right())
+            .child(cell(Text::Elapsed).w(px(56.)).flex_none().text_right())
     }
 }
 

@@ -17,21 +17,35 @@ fn views_visible(cx: &App) -> bool {
 
 pub fn track_window_visibility(window: &mut Window, cx: &mut App) {
     let id = window.window_handle().window_id();
+    let desktop = cx.global::<AppStores>().settings.read(cx).snapshot.desktop;
+    if desktop.theme == ThemePreference::System {
+        crate::windows::apply_theme(ThemeMode::from(window.appearance()), cx);
+    }
     if window.is_visible() {
-        cx.global_mut::<UiActivity>().visible.insert(id);
+        let activity = cx.global_mut::<UiActivity>();
+        let was_hidden = activity.visible.is_empty();
+        activity.visible.insert(id);
+        if was_hidden {
+            let stores = cx.global::<AppStores>().clone();
+            stores.notify_all(cx);
+        }
     }
     window
-        .observe_window_visibility(move |visibility, _, cx| {
+        .observe_window_visibility(move |visibility, window, cx| {
             let activity = cx.global_mut::<UiActivity>();
-            let was_hidden = activity.visible.is_empty();
             if visibility.is_visible() {
-                activity.visible.insert(id);
+                let inserted = activity.visible.insert(id);
+                let desktop = cx.global::<AppStores>().settings.read(cx).snapshot.desktop;
+                if desktop.theme == ThemePreference::System {
+                    crate::windows::apply_theme(ThemeMode::from(window.appearance()), cx);
+                }
+                if inserted {
+                    let stores = cx.global::<AppStores>().clone();
+                    stores.notify_all(cx);
+                    window.refresh();
+                }
             } else {
                 activity.visible.remove(&id);
-            }
-            if was_hidden && !activity.visible.is_empty() {
-                let stores = cx.global::<AppStores>().clone();
-                stores.notify_all(cx);
             }
         })
         .detach();

@@ -1,6 +1,6 @@
 use crate::live::disk;
 use std::{fmt::Write as _, path::PathBuf, sync::Arc};
-use vela_domain::{DnsAnswer, DnsRecordType, DnsResponse, LogFilter, LogSnapshot, VelaError};
+use vela_domain::{DnsAnswer, DnsRecordType, DnsResponse, LogFilter, LogSnapshot, Rule, VelaError};
 
 pub(super) fn mock_query(name: &str, kind: DnsRecordType) -> Result<DnsResponse, VelaError> {
     let name = vela_mihomo::query_name(name, kind)?;
@@ -48,6 +48,31 @@ pub(super) async fn export_logs(
         vela_config::write_atomic(&path, output.as_bytes())
     })
     .await
+}
+
+pub(super) async fn export_text(path: PathBuf, content: String) -> Result<(), VelaError> {
+    disk(move || vela_config::write_atomic(&path, content.as_bytes())).await
+}
+
+pub(super) async fn export_rules(path: PathBuf, rules: Vec<Rule>) -> Result<(), VelaError> {
+    disk(move || {
+        let mut output = String::from("rules:\n");
+        for rule in &rules {
+            let line = format_rule_entry(rule);
+            let encoded = serde_json::to_string(&line).unwrap_or_else(|_| format!("\"{line}\""));
+            let _ = writeln!(output, "  - {encoded}");
+        }
+        vela_config::write_atomic(&path, output.as_bytes())
+    })
+    .await
+}
+
+fn format_rule_entry(rule: &Rule) -> String {
+    if rule.payload.is_empty() {
+        format!("{},{}", rule.kind, rule.policy)
+    } else {
+        format!("{},{},{}", rule.kind, rule.payload, rule.policy)
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -125,6 +150,35 @@ mod tests {
             tokio::fs::read_to_string(path).await?,
             "000002  WARN   Retry in progress\n"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn exports_rules_as_valid_yaml_list() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("vela-rules.yaml");
+        export_rules(
+            path.clone(),
+            vec![
+                Rule {
+                    kind: "DOMAIN-SUFFIX".into(),
+                    payload: "github.com".into(),
+                    policy: "Proxy".into(),
+                    disabled: false,
+                },
+                Rule {
+                    kind: "MATCH".into(),
+                    payload: String::new(),
+                    policy: "DIRECT".into(),
+                    disabled: false,
+                },
+            ],
+        )
+        .await?;
+        let text = tokio::fs::read_to_string(path).await?;
+        assert!(text.contains("rules:\n"));
+        assert!(text.contains("DOMAIN-SUFFIX,github.com,Proxy"));
+        assert!(text.contains("MATCH,DIRECT"));
         Ok(())
     }
 }

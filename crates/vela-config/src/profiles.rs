@@ -9,8 +9,9 @@ use std::{
 };
 use uuid::Uuid;
 use vela_domain::{
-    CorePreference, DashboardPlacement, DesktopPreferences, Profile, ProfileDocument,
-    ProfileDocuments, ProfileEdit, ProfileSnapshot, ProfileWorkspace, SubscriptionUsage, VelaError,
+    CorePreference, DashboardPlacement, DesktopPreferences, NetworkAutomationSettings, Profile,
+    ProfileDocument, ProfileDocuments, ProfileEdit, ProfileSnapshot, ProfileWorkspace,
+    ProxyBypassSettings, SubscriptionUsage, VelaError,
 };
 
 mod verge;
@@ -327,6 +328,40 @@ impl ProfileRepository {
         let data = serde_json::to_vec_pretty(&settings)
             .map_err(|_| invalid("cannot serialize desktop settings"))?;
         write_atomic(&self.root.join("desktop.json"), &data)
+    }
+
+    pub fn proxy_bypass_settings(&self) -> ProxyBypassSettings {
+        let path = self.root.join("proxy-bypass.json");
+        [path.clone(), path.with_extension("json.bak")]
+            .into_iter()
+            .find_map(|path| serde_json::from_slice(&fs::read(path).ok()?).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_proxy_bypass_settings(
+        &self,
+        settings: &ProxyBypassSettings,
+    ) -> Result<(), VelaError> {
+        let data = serde_json::to_vec_pretty(settings)
+            .map_err(|_| invalid("cannot serialize proxy bypass settings"))?;
+        write_atomic(&self.root.join("proxy-bypass.json"), &data)
+    }
+
+    pub fn network_automation(&self) -> NetworkAutomationSettings {
+        let path = self.root.join("network-automation.json");
+        [path.clone(), path.with_extension("json.bak")]
+            .into_iter()
+            .find_map(|path| serde_json::from_slice(&fs::read(path).ok()?).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_network_automation(
+        &self,
+        settings: &NetworkAutomationSettings,
+    ) -> Result<(), VelaError> {
+        let data = serde_json::to_vec_pretty(settings)
+            .map_err(|_| invalid("cannot serialize network automation settings"))?;
+        write_atomic(&self.root.join("network-automation.json"), &data)
     }
     pub fn core_preference(&self) -> CorePreference {
         fs::read(self.root.join("core.json"))

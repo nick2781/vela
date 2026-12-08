@@ -1,127 +1,62 @@
 # Vela
 
-A native, Surge-inspired desktop proxy and network observability client for **Mihomo (Clash.Meta)** & **Clash Verge Rev** ecosystems, built with **Rust**, **GPUI**, and **`gpui-kit`**.
+**Vela** 是一款基于 **Mihomo（Clash.Meta）** 内核打造的原生桌面代理与网络观测客户端，提供接近 Surge 风格的简洁界面、实时流量可视化与高效日常代理控制体验。
 
-- **Target Platforms**: macOS & Windows (Linux deferred behind platform trait boundaries)
-- **UI & UX**: Surge 5/6-inspired Main Window, System Tray / Menubar, Independent Dashboard Window, and Built-in Profile/Override Editor
-- **Bilingual**: English & Simplified Chinese (`en` / `zh-CN`)
-- **Zero Custom UI Icons**: All in-app UI icons exclusively use `gpui-kit`'s built-in Lucide icon catalog (`gpui_kit::assets::AllAssets`)
+> 当前已完成 **macOS（Apple Silicon / Intel）** 主力可用构建与打包；Windows 端正在持续适配中。
 
-## Repository Status
+---
 
-The macOS client supports a managed Mihomo core, subscriptions and local
-profiles, system proxy, a native menu bar, and an independent Dashboard.
-The macOS bundle includes the privileged helper for Enhanced Mode. Windows
-native acceptance is pending. See the
-[phase-by-phase implementation status](docs/SPEC.md#实施进度).
+## 核心产品功能
 
-### macOS quick start
+### 1. 灵活的代理与网络接管
+- **出站模式一键切换**：随时在「按规则代理（Rule）」「全局代理（Global）」「直接连接（Direct）」之间切换，支持主窗口标题栏、菜单栏与命令面板多处操作。
+- **系统代理与忽略列表（Bypass）**：独立控制 macOS 系统代理，支持自动恢复原始代理配置、开启「系统代理守护」防篡改，并可自定义不经代理的域名、通配符与内网 CIDR 忽略列表。
+- **增强模式（TUN）**：通过独立开关按需开启基于 Mihomo TUN 的全局接管；内置特权服务安装、更新/重装与卸载管理，无需以管理员身份运行主界面。
+- **Wi-Fi 与网络自动联动**：支持按当前 Wi-Fi SSID、默认网关 IP 或网络服务自动切换出站模式与系统代理开关，并支持一键填入当前网络环境。
 
-Download `macos-arm64.dmg` for Apple Silicon or `macos-x64.dmg` for Intel from
-[GitHub Releases](https://github.com/nick2781/vela/releases). Each installer
-has a companion `.sha256` file. Sign in with access to the repository to
-download files from the private release page.
+### 2. 策略组管理与节点测速
+- **清晰直观的策略视图**：分组展示所有策略组与解析后的实际代理链，支持按名称/协议实时搜索、一键全部展开/折叠、按延迟排序、紧凑视图切换，以及单节点/全量并发延迟测试。
+- **节点提供器（Proxy Providers）**：查看订阅节点数、流量用量与更新时间，支持按需刷新。
 
-Open the matching Vela DMG and drag Vela into Applications. The bundle includes
-Mihomo and starts it automatically. Wait for the connected status. To verify the
-local setup, use the built-in Direct profile and turn on System Proxy.
+### 3. 实时流量观测与独立监控面板（Dashboard）
+- **活动总览（Activity）**：实时展示上下行速率、累计流量、活跃连接数、内核内存占用与 1 分钟 / 5 分钟吞吐曲线。
+- **实时请求与详情检查器（Requests）**：支持活跃/历史请求检索（`host:` / `process:` / `rule:` / `policy:`）、暂停刷新、单条/一键断开连接；右侧详情面板展示命中规则、代理链、源/目标地址、流量统计，并可一键复制地址或生成规则草稿。
+- **独立监控面板窗口（Dashboard）**：支持独立打开与窗口置顶，默认直达实时请求流，提供按**进程 / 域名 / 策略**的实时流量排行、DNS 诊断与日志视图；点击菜单栏「流量排行」中的进程可直接锁定该进程的活跃连接。
 
-When upgrading from a build with the earlier bundle ID, quit it before replacing
-the app. Vela reuses the existing data directory if the new one does not exist.
-If you used Launch at Login, register it again from Vela's Settings after updating.
+### 4. 规则管理、测试与导出
+- **规则浏览与筛选**：按类型与关键词快速检索生效规则，清晰区分直连、拒绝与代理策略，同时支持查看和更新规则提供器（Rule Providers）。
+- **规则测试器（Rule Tester）**：输入任意域名或 IP，立即预览命中的规则与目标策略。
+- **规则导出**：支持将当前规则列表或筛选结果导出为标准 YAML 规则文件。
 
-For a subscription, open Profiles, paste its URL, then choose Import and
-Activate. Profiles can also select a local YAML file. To migrate cached
-profiles from Clash Verge Rev, use Settings and review the imported entries
-in Profiles before activating one. Open Policy to select a node and test its
-latency.
-The System Proxy switch routes apps that follow macOS proxy settings. Use
-Cmd+Q to quit and restore the prior system proxy configuration.
-Enable System Proxy Guard in Settings if you want Vela to reapply its
-settings when the active network changes or the proxy is turned off elsewhere.
-Enhanced Mode uses a separate TUN switch. The first enable on macOS may ask
-for administrator approval to install Clash Verge Service. In this mode Vela
-uses the service's approved stable Mihomo core. Turn off Enhanced Mode to
-return to the regular sidecar and its configured core.
+### 5. 配置管理、覆写编辑与迁移
+- **多配置管理**：支持导入 HTTP(S) 订阅链接（含用量与到期信息展示）、本地 YAML 文件及 `clash://` / `vela://` 订阅链接确认导入，支持配置重命名、刷新、启用与**一键导出 YAML**。
+- **内置配置与覆写编辑器**：同屏编辑配置 YAML、全局/单配置 YAML 合并覆写、JavaScript 覆写脚本与只读生效配置预览；保存前自动校验并展示报错定位，校验不通过时保留原运行配置。
+- **从 Clash Verge Rev 迁移**：支持只读扫描并一键导入现有 Clash Verge Rev 的配置与覆写，不修改原软件目录。
 
-Dashboard opens directly on recent requests. Logs & Tools includes DNS,
-cache controls and Hosts overrides. Overview has exit IP and service checks
-and can share a separately authenticated HTTP proxy on your local network.
-Settings remembers appearance, language and menu bar preferences. It can
-download and verify Stable or Alpha Mihomo or use a custom executable.
-On macOS, open Settings with **⌘,**. **Check for Updates** in the Vela menu
-and Settings compares the installed Vela version with the latest stable
-GitHub release using your existing GitHub CLI sign-in when available.
-**Update and Restart** downloads the matching DMG and checksum from that
-release, verifies the bundle, replaces Vela.app and reopens it. The previous
-bundle is retained in the update staging directory beside Vela.app.
-On macOS, the menu bar badge shows the outbound mode. Upload and download are
-stacked on its right and share a right edge. The rate column fits the longer
-line. Settings can hide the rates. Closing the main window
-with background operation enabled leaves Vela in the menu bar. Activity has
-separate switches for System Proxy and Enhanced Mode.
+### 6. 网络诊断工具与局域网共享
+- **出口 IP 与服务检测**：通过本地代理检测当前出口 IP、地理位置、ASN 及常见服务端点连通状态。
+- **局域网共享（LAN Sharing）**：一键开启带独立认证凭据的局域网 HTTP 代理并生成二维码，方便手机等局域网设备扫码接入。
+- **DNS、本地 Hosts 与运行日志**：内置 DNS 解析查询、FakeIP/DNS 缓存清理、本地 Hosts 覆写编辑，以及支持级别过滤、搜索与导出的实时运行日志。
 
-Build a local development DMG with `bash scripts/package-macos.sh arm64` or
-`bash scripts/package-macos.sh x86_64`. The default package is ad hoc signed.
-Developer ID signing and notarization are separate release steps.
+### 7. 原生 macOS 体验与快捷操作
+- **原生菜单栏常驻**：状态栏图标以 `D / R / G` 角标显示当前出站模式，右侧实时显示双行上下行速率（可隐藏）；关闭主窗口后自动驻留后台并可按偏好隐藏 Dock 图标。
+- **明暗主题与中英双语**：内置浅色 / 深色主题（支持跟随系统）与简体中文 / English 实时切换。
+- **效率快捷键与自更新**：`⌘K` 唤起全局命令面板、`⌘,` 打开设置、`⌘⇧D` 打开监控面板；支持应用内检查与更新 Vela 版本，以及在设置中切换/下载 Mihomo 正式版、Alpha 版或自定义内核。
 
-### Publish a release
+---
 
-Commit the intended workspace version in `Cargo.toml` and its updated
-`Cargo.lock`. Push the commit and a matching `v`-prefixed tag. For example,
-workspace version `0.1.0` uses tag `v0.1.0`.
+## 快速上手（macOS）
 
-```sh
-git push origin main
-git tag -a v0.1.0 -m 'Vela 0.1.0'
-git push origin v0.1.0
-```
+1. 前往 [GitHub Releases](https://github.com/nick2781/vela/releases) 下载对应架构的安装包（Apple Silicon 选 `macos-arm64.dmg`，Intel 选 `macos-x64.dmg`）。
+2. 打开 DMG 并将 **Vela** 拖入「应用程序（Applications）」。安装包已内置 Mihomo 内核，启动后会自动运行。
+3. 打开「配置（Profiles）」导入你的订阅链接或本地 YAML 文件，或前往「设置（Settings）」从 Clash Verge Rev 一键导入，启用后即可在「策略（Policy）」中选择节点。
+4. 在顶部标题栏或菜单栏打开「系统代理」或「增强模式（TUN）」即可开始使用。
 
-The macOS workflow tests both architectures, verifies each DMG, and publishes
-the installers and checksums to GitHub Releases after both builds pass. Tags
-such as `v0.2.0-rc.1` publish as prereleases. An interrupted publication can be
-retried from the original Actions run. To rebuild a tag using the current
-workflow, run **macOS** from `main` and enter the existing tag in `release_tag`.
+---
 
-### Development
+## 开发者与文档
 
-The desktop application is Vela. Cargo commands use the `vela-app` crate,
-and its executable is named `vela`.
-
-```sh
-export PATH="$HOME/.cargo/bin:$PATH"
-cargo run -p vela-app -- --mock
-```
-
-Use `--mock --smoke-test` for a bounded native smoke run. `Cmd/Ctrl+Shift+D`
-opens the Dashboard; `Cmd/Ctrl+Q` quits. Mock proxy and TUN switches are simulated.
-Builds without a bundled or locally installed core start disconnected.
-
-```sh
-# Start and own a Mihomo sidecar (download the executable separately).
-cargo run -p vela-app -- --core /absolute/path/to/mihomo
-
-# Connect to an existing controller; its secret is read from VELA_CONTROLLER_SECRET.
-cargo run -p vela-app -- --controller http://127.0.0.1:9090
-cargo run -p vela-app -- --controller unix:///absolute/path/to/mihomo.sock
-# Windows: --controller pipe://vela-mihomo
-```
-
-Set `VELA_HOME` to override Vela's isolated data directory. Profiles accepts
-HTTP(S) subscription URLs and absolute local YAML paths; activate an imported
-profile to validate and reload it. Managed cores use `bin/mihomo` (or
-`bin/mihomo-alpha` with `--alpha`) under Vela's data directory unless `--core`
-supplies a custom executable. Use the macOS app bundle to install the Enhanced
-Mode helper on first use.
-
-Apple Silicon macOS packaging, native startup, and real system proxy forwarding
-and restoration passed. Windows native acceptance remains pending.
-
-See [implementation and verification](docs/IMPLEMENTATION.md) for API receipts,
-acceptance commands, and the remaining platform and feature work.
-
-## Key Documents
-
-- [Architecture & Phased Implementation Blueprint](docs/SPEC.md)
-- [Engineering & Codex Guardrails](AGENTS.md)
-- [Rust Toolchain Pin](rust-toolchain.toml)
+- [架构设计与实施进度](docs/SPEC.md)
+- [开发规范与验收记录](AGENTS.md) · [详细验证记录](docs/IMPLEMENTATION.md)
+- 本地离线演示：`cargo run --locked -p vela-app -- --mock`
+- 构建 macOS DMG：`bash scripts/package-macos.sh arm64`

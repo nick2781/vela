@@ -96,7 +96,61 @@ impl Live {
             self.resume_sidecar(mode, &selection).await?;
             return Err(error);
         }
+        self.refresh_service_status().await;
         Ok(())
+    }
+
+    pub(super) async fn refresh_service_status(&mut self) {
+        if !self.settings.managed_core {
+            return;
+        }
+        let core_path = self
+            .core
+            .as_ref()
+            .map(|core| core.executable().to_path_buf());
+        let info = vela_service::enhanced::inspect(core_path).await;
+        self.settings.managed_tun_available = vela_service::enhanced::available();
+        self.settings.enhanced_service = info;
+    }
+
+    pub(super) async fn reinstall_service(&mut self) -> Result<(), VelaError> {
+        if !self.settings.managed_core {
+            return Err(VelaError::Unavailable(
+                "Privileged service management requires a Vela-managed core".into(),
+            ));
+        }
+        let was_enhanced = self.enhanced.is_some();
+        let selection = self.proxies.clone();
+        let mode = self.settings.mode;
+        if was_enhanced {
+            self.stop_enhanced().await?;
+            self.resume_sidecar(mode, &selection).await?;
+        }
+        let core_path = self
+            .core
+            .as_ref()
+            .map(|core| core.executable().to_path_buf());
+        let result = vela_service::enhanced::reinstall(self.repo.root(), core_path).await;
+        self.refresh_service_status().await;
+        result
+    }
+
+    pub(super) async fn uninstall_service(&mut self) -> Result<(), VelaError> {
+        if !self.settings.managed_core {
+            return Err(VelaError::Unavailable(
+                "Privileged service management requires a Vela-managed core".into(),
+            ));
+        }
+        let was_enhanced = self.enhanced.is_some();
+        let selection = self.proxies.clone();
+        let mode = self.settings.mode;
+        if was_enhanced {
+            self.stop_enhanced().await?;
+            self.resume_sidecar(mode, &selection).await?;
+        }
+        let result = vela_service::enhanced::uninstall().await;
+        self.refresh_service_status().await;
+        result
     }
 
     pub(super) async fn stop_enhanced(&mut self) -> Result<(), VelaError> {

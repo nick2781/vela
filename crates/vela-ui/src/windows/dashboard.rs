@@ -1,7 +1,7 @@
 use super::{
     RequestsView, TelemetryPanel, bytes, column, control, data_text, muted,
     network_tools::{DnsTools, Logs},
-    rate, row, status_dot, window_options,
+    rate, row, segment_control, segment_group, status_dot, window_options,
 };
 use crate::{
     i18n::{Locale, Text, t},
@@ -28,10 +28,14 @@ enum DashboardTab {
 
 impl DashboardTab {
     const ALL: [(Self, Text, IconName); 4] = [
-        (Self::Requests, Text::Requests, IconName::ListFilter),
-        (Self::Traffic, Text::TrafficStatistics, IconName::Activity),
+        (Self::Requests, Text::Requests, IconName::ArrowLeftRight),
+        (
+            Self::Traffic,
+            Text::TrafficStatistics,
+            IconName::ChartSpline,
+        ),
         (Self::Dns, Text::DnsTools, IconName::Globe),
-        (Self::Logs, Text::Logs, IconName::Terminal),
+        (Self::Logs, Text::Logs, IconName::SquareTerminal),
     ];
 }
 
@@ -184,8 +188,9 @@ fn create_dashboard(pinned: bool, replace: Option<AnyWindowHandle>, cx: &mut App
     } else {
         WindowKind::Normal
     };
+    let title = format!("Vela {}", t(stores.locale(cx), Text::Dashboard));
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
-        window.set_window_title("Vela Dashboard");
+        window.set_window_title(&title);
         window.on_window_should_close(cx, |window, cx| {
             remember_window(window, cx);
             true
@@ -298,15 +303,16 @@ impl DashboardWindow {
             .bg(cx.theme().group_box)
             .child(
                 rank_row(cx)
-                    .text_size(px(11.))
+                    .text_size(px(12.5))
                     .bg(cx.theme().list_head)
                     .text_color(cx.theme().muted_foreground)
                     .child(div().flex_1().child(label))
                     .child(
                         div()
-                            .w(px(92.))
+                            .w(px(76.))
                             .text_right()
-                            .child(t(locale, Text::Connections)),
+                            .truncate()
+                            .child(t(locale, Text::ConnectionsCount)),
                     )
                     .child(
                         div()
@@ -331,15 +337,22 @@ impl DashboardWindow {
                 uniform_list("dashboard-ranking", count, move |range, _, cx| {
                     let ranking = tab.ranking(&snapshot);
                     range
-                        .filter_map(|index| ranking.get(index))
-                        .map(|entry| {
+                        .filter_map(|index| ranking.get(index).map(|entry| (index, entry)))
+                        .map(|(index, entry)| {
                             let name = if entry.name.is_empty() {
                                 t(locale, Text::Unknown)
                             } else {
                                 &entry.name
                             };
+                            let bg = if index.is_multiple_of(2) {
+                                cx.theme().colors.list
+                            } else {
+                                cx.theme().list_even
+                            };
                             rank_row(cx)
-                                .text_size(px(11.))
+                                .text_size(px(13.))
+                                .bg(bg)
+                                .hover(|r| r.bg(cx.theme().list_hover))
                                 .child(
                                     div()
                                         .flex_1()
@@ -349,7 +362,7 @@ impl DashboardWindow {
                                 )
                                 .child(
                                     data_text(entry.connections.to_string(), cx)
-                                        .w(px(92.))
+                                        .w(px(76.))
                                         .text_right(),
                                 )
                                 .child(data_text(bytes(entry.upload), cx).w(px(105.)).text_right())
@@ -380,7 +393,7 @@ fn rank_row(cx: &App) -> Div {
     row()
         .w_full()
         .px_3()
-        .h(px(31.))
+        .h(px(34.))
         .border_b_1()
         .border_color(cx.theme().border)
 }
@@ -410,17 +423,17 @@ impl Render for DashboardStatus {
         let telemetry = &self.stores.telemetry.read(cx).0;
         let theme = cx.theme();
         row()
-            .h(px(29.))
+            .h(px(32.))
             .flex_none()
             .px_3()
-            .gap_2()
+            .gap_2p5()
             .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar)
-            .text_size(px(11.))
+            .border_color(theme.status_bar_border)
+            .bg(theme.status_bar)
+            .text_size(px(12.5))
             .text_color(theme.muted_foreground)
             .child(status_dot(state.connected, cx))
-            .child(t(
+            .child(div().min_w_0().truncate().child(t(
                 locale,
                 if state.mock {
                     Text::DemoNotice
@@ -429,7 +442,7 @@ impl Render for DashboardStatus {
                 } else {
                     Text::Disconnected
                 },
-            ))
+            )))
             .child(div().flex_1())
             .child(
                 data_text(format!("↓ {}", rate(telemetry.traffic.download)), cx)
@@ -453,10 +466,10 @@ impl Render for DashboardWindow {
         let locale = self.stores.locale(cx);
         let pinned = self.pinned;
         let mut tabs = row()
-            .h(px(36.))
+            .h(px(40.))
             .flex_none()
-            .gap_1()
-            .px_2()
+            .gap_1p5()
+            .px_3()
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().title_bar);
@@ -479,7 +492,7 @@ impl Render for DashboardWindow {
         let content = match self.tab {
             DashboardTab::Requests => self.requests.clone().into_any_element(),
             DashboardTab::Traffic => {
-                let mut dimensions = row().gap_0().bg(cx.theme().muted).rounded(px(6.)).p(px(2.));
+                let mut dimensions = segment_group(cx);
                 for (index, (dimension, label)) in TrafficDimension::ALL.into_iter().enumerate() {
                     let selected = self.traffic_dimension == dimension;
                     dimensions = dimensions.child(
@@ -487,7 +500,7 @@ impl Render for DashboardWindow {
                             .small()
                             .label(t(locale, label))
                             .selected(selected)
-                            .custom(control(cx, selected, cx.theme().accent_foreground))
+                            .custom(segment_control(cx, selected))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.traffic_dimension = dimension;
                                 cx.global_mut::<DashboardState>().traffic_dimension = dimension;
@@ -530,9 +543,9 @@ impl Render for DashboardWindow {
             .text_color(cx.theme().foreground)
             .child(
                 TitleBar::new()
-                    .h(px(42.))
+                    .h(px(40.))
                     .border_b_1()
-                    .border_color(cx.theme().border)
+                    .border_color(cx.theme().title_bar_border)
                     .child(
                         row()
                             .w_full()

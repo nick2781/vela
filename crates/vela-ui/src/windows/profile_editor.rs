@@ -1,4 +1,4 @@
-use super::{Locale, Text, column, control, muted, row, t};
+use super::{Locale, Text, column, control, data_text, muted, row, t, tabular_figures};
 use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
@@ -314,6 +314,66 @@ impl ProfileEditorView {
         self.mark_diagnostics(cx);
     }
 
+    fn export_current(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        let (content, extension) = if let Some(document) = self.current_document() {
+            let source = self
+                .buffers
+                .iter()
+                .find(|buffer| buffer.document == document)
+                .map(|buffer| buffer.editor.read(cx).value().to_string())
+                .unwrap_or_else(|| workspace.documents[document].clone());
+            (source, if document.is_script() { "js" } else { "yaml" })
+        } else if let Some(effective) = &workspace.effective {
+            (effective.clone(), "yaml")
+        } else {
+            return;
+        };
+        let safe_name: String = workspace
+            .name
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                    ch
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let suggested = format!(
+            "{}.{extension}",
+            if safe_name.trim_matches('-').is_empty() {
+                "vela-profile"
+            } else {
+                safe_name.trim_matches('-')
+            }
+        );
+        let destination = cx.prompt_for_new_path(std::path::Path::new("."), Some(&suggested));
+        let runtime = self.stores.runtime.clone();
+        self.notice = None;
+        self.error = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = match destination.await {
+                Ok(Ok(Some(path))) => Some(runtime.export_text(path, content).await),
+                Ok(Ok(None)) => None,
+                Ok(Err(error)) => Some(Err(vela_domain::VelaError::Io(error.to_string()))),
+                Err(_) => None,
+            };
+            let _ = view.update(cx, |view, cx| {
+                match result {
+                    Some(Ok(())) => view.notice = Some(Text::ProfileExported),
+                    Some(Err(error)) => view.error = Some(error.to_string()),
+                    None => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(document) = self.current_document() else {
             return;
@@ -366,9 +426,26 @@ impl ProfileEditorView {
 
     fn diagnostic_panel(&self, locale: Locale, cx: &mut Context<Self>) -> Div {
         let count = self.diagnostics.len() + usize::from(self.error.is_some());
+        let has_errors = self.error.is_some()
+            || self
+                .diagnostics
+                .iter()
+                .any(|entry| entry.level == DiagnosticLevel::Error);
+        let has_warnings = self
+            .diagnostics
+            .iter()
+            .any(|entry| entry.level == DiagnosticLevel::Warning);
+        let header_color = if has_errors {
+            cx.theme().danger
+        } else if has_warnings {
+            cx.theme().warning
+        } else {
+            cx.theme().muted_foreground
+        };
         let mut panel = column()
             .gap_0()
             .flex_none()
+            .bg(cx.theme().tab_bar)
             .border_t_1()
             .border_color(cx.theme().border)
             .child(
@@ -380,7 +457,10 @@ impl ProfileEditorView {
                     } else {
                         IconName::ChevronRight
                     })
-                    .label(format!("{} · {count}", t(locale, Text::Diagnostics)))
+                    .child(
+                        data_text(format!("{} · {count}", t(locale, Text::Diagnostics)), cx)
+                            .text_color(header_color),
+                    )
                     .child(div().flex_1())
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.diagnostics_open = !view.diagnostics_open;
@@ -416,8 +496,10 @@ impl ProfileEditorView {
                         Button::new(("profile-diagnostic", index))
                             .small()
                             .ghost()
-                            .label(format!("{line}:{column}  {message}"))
-                            .text_color(color)
+                            .child(
+                                data_text(format!("{line}:{column}  {message}"), cx)
+                                    .text_color(color),
+                            )
                             .child(div().flex_1())
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.jump(document, line, column, window, cx)
@@ -425,7 +507,7 @@ impl ProfileEditorView {
                             .into_any_element()
                     } else {
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(13.))
                             .text_color(color)
                             .child(message)
                             .into_any_element()
@@ -496,26 +578,43 @@ impl Render for ProfileEditorView {
                 .any(|buffer| buffer.document == document && buffer.dirty)
         });
         let workspace_id = workspace.id.clone();
-        let mut toolbar = row().min_w_0().px_2().py_1().gap_1().child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(workspace.name.clone()),
-        );
+        let mut toolbar = row()
+            .min_w_0()
+            .px_3()
+            .py_1p5()
+            .gap_1p5()
+            .bg(cx.theme().tab_bar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(workspace.name.clone()),
+            );
         if let Some(notice) = self.notice {
             toolbar = toolbar.child(
                 div()
+                    .max_w(px(180.))
                     .min_w_0()
                     .truncate()
-                    .text_size(px(10.))
+                    .text_size(px(12.))
                     .text_color(cx.theme().muted_foreground)
                     .child(t(locale, notice)),
             );
         }
         toolbar = toolbar
+            .child(
+                Button::new("editor-export-document")
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::Download)
+                    .tooltip(t(locale, Text::ExportDocument))
+                    .accessibility_label(t(locale, Text::ExportDocument))
+                    .disabled(self.busy || (document.is_none() && workspace.effective.is_none()))
+                    .on_click(cx.listener(|view, _, _, cx| view.export_current(cx))),
+            )
             .child(
                 Button::new("editor-reload-source")
                     .xsmall()
@@ -546,9 +645,11 @@ impl Render for ProfileEditorView {
             );
         panel = panel.child(toolbar);
         let mut tabs = row()
+            .flex_wrap()
             .gap_0()
             .px_1()
             .pb_1()
+            .bg(cx.theme().tab_bar)
             .border_b_1()
             .border_color(cx.theme().border);
         for (index, tab) in Tab::ALL.into_iter().enumerate() {
@@ -629,6 +730,7 @@ impl Render for ProfileEditorView {
                     Editor::new(&editor)
                         .h(relative(1.))
                         .small()
+                        .font_features(tabular_figures())
                         .bordered(false)
                         .readonly(document.is_none() || self.busy)
                         .aria_label(t(locale, self.tab.label()))

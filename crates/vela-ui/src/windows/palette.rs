@@ -190,14 +190,14 @@ fn entries(stores: &AppStores, locale: Locale, cx: &App) -> Vec<Entry> {
         Entry::new(
             locale,
             &[Text::SystemProxy],
-            IconName::Network,
+            IconName::Globe,
             Choice::SystemProxy,
         )
         .checked(settings.system_proxy),
     ]);
     if settings.can_toggle_tun() {
         entries.push(
-            Entry::new(locale, &[Text::Tun], IconName::Route, Choice::Tun)
+            Entry::new(locale, &[Text::Tun], IconName::Shield, Choice::Tun)
                 .detail("TUN")
                 .checked(settings.tun),
         );
@@ -222,7 +222,7 @@ fn entries(stores: &AppStores, locale: Locale, cx: &App) -> Vec<Entry> {
             Entry::new(
                 locale,
                 &[Text::Activate, Text::Profile],
-                IconName::FileText,
+                IconName::FileSliders,
                 Choice::Runtime(AppCommand::ActivateProfile {
                     id: profile.id.clone(),
                 }),
@@ -250,7 +250,7 @@ fn entries(stores: &AppStores, locale: Locale, cx: &App) -> Vec<Entry> {
                 Entry::new(
                     locale,
                     &[Text::Policy],
-                    IconName::Layers,
+                    IconName::Waypoints,
                     Choice::Runtime(AppCommand::SelectProxy {
                         group: group.name.clone(),
                         node: node.name.clone(),

@@ -1,4 +1,4 @@
-use super::{Locale, Text, column, muted, t};
+use super::{Locale, Text, column, data_text, muted, row, t};
 use crate::stores::AppStores;
 use gpui_kit::{
     component::{
@@ -7,9 +7,20 @@ use gpui_kit::{
     },
     *,
 };
+use std::sync::{Arc, LazyLock};
 use vela_runtime::{AppUpdate, RuntimeHandle};
 
 actions!(vela, [RestartForAppUpdate]);
+
+fn app_icon() -> Arc<Image> {
+    static ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../../../../assets/macos/vela-app.png").to_vec(),
+        ))
+    });
+    ICON.clone()
+}
 
 pub(super) fn version_label(locale: Locale) -> String {
     format!(
@@ -25,10 +36,35 @@ pub fn open_about(window: &mut Window, cx: &mut App) {
     }
     let locale = cx.global::<AppStores>().locale(cx);
     window.open_dialog(cx, move |dialog, _, cx| {
-        dialog
-            .w(px(360.))
-            .title(t(locale, Text::AboutVela))
-            .child(muted(version_label(locale), cx))
+        dialog.w(px(380.)).title(t(locale, Text::AboutVela)).child(
+            column()
+                .w_full()
+                .items_center()
+                .gap_3()
+                .py_3()
+                .child(img(app_icon()).size(px(68.)).rounded(px(15.)).shadow_md())
+                .child(
+                    column()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(20.))
+                                .font_weight(FontWeight::BOLD)
+                                .child("Vela"),
+                        )
+                        .child(
+                            data_text(version_label(locale), cx)
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(
+                            muted(t(locale, Text::AboutTagline), cx)
+                                .text_center()
+                                .pt_1(),
+                        ),
+                ),
+        )
     });
 }
 
@@ -36,15 +72,19 @@ pub fn open_update_check(window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
-    let stores = cx.global::<AppStores>();
+    let stores = cx.global::<AppStores>().clone();
     let runtime = stores.runtime.clone();
     let locale = stores.locale(cx);
-    let content = cx.new(|_| ReleaseStatus {
-        locale,
-        result: None,
-        installing: false,
-        error: None,
-        runtime: runtime.clone(),
+    let content = cx.new(|cx| {
+        let subscription = cx.observe(&stores.settings, |_, _, cx| cx.notify());
+        ReleaseStatus {
+            stores,
+            result: None,
+            installing: false,
+            error: None,
+            runtime: runtime.clone(),
+            _subscription: subscription,
+        }
     });
     let pending = content.downgrade();
     window.open_dialog(cx, move |dialog, _, _| {
@@ -64,16 +104,17 @@ pub fn open_update_check(window: &mut Window, cx: &mut App) {
 }
 
 struct ReleaseStatus {
-    locale: Locale,
+    stores: AppStores,
     result: Option<AppUpdate>,
     installing: bool,
     error: Option<String>,
     runtime: RuntimeHandle,
+    _subscription: Subscription,
 }
 
 impl Render for ReleaseStatus {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let locale = self.locale;
+        let locale = self.stores.locale(cx);
         let (status, version) = match &self.result {
             None => (Text::CheckingForUpdates, None),
             Some(AppUpdate::UpToDate) => (Text::UpToDate, None),
@@ -127,11 +168,17 @@ impl Render for ReleaseStatus {
             None
         };
         column()
-            .child(muted(version_label(locale), cx))
+            .child(
+                data_text(version_label(locale), cx)
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground),
+            )
             .child(t(locale, status))
-            .children(visible_version)
+            .children(
+                visible_version.map(|v| data_text(v, cx).text_sm().font_weight(FontWeight::MEDIUM)),
+            )
             .children(error)
             .children(platform_note)
-            .children(install_button)
+            .children(install_button.map(|btn| row().child(btn)))
     }
 }

@@ -24,13 +24,15 @@ pub(super) struct PolicyView {
     collapsed: HashSet<String>,
     sort_by_delay: bool,
     compact: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl PolicyView {
     pub(super) fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
-        cx.observe(&stores.proxies, |_, _, cx| cx.notify()).detach();
-        cx.observe(&stores.settings, |_, _, cx| cx.notify())
-            .detach();
+        let subscriptions = vec![
+            cx.observe(&stores.proxies, |_, _, cx| cx.notify()),
+            cx.observe(&stores.settings, |_, _, cx| cx.notify()),
+        ];
         Self {
             stores,
             providers: None,
@@ -40,6 +42,7 @@ impl PolicyView {
             collapsed: HashSet::new(),
             sort_by_delay: false,
             compact: false,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -49,17 +52,20 @@ impl PolicyView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
-        let search = self.search.get_or_insert_with(|| {
+        let search = if let Some(existing) = &self.search {
+            existing.clone()
+        } else {
             let search = cx.new(|cx| InputState::new(window, cx));
-            cx.subscribe(&search, |view, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    view.collapsed.clear();
-                    cx.notify();
-                }
-            })
-            .detach();
+            self._subscriptions
+                .push(cx.subscribe(&search, |view, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        view.collapsed.clear();
+                        cx.notify();
+                    }
+                }));
+            self.search = Some(search.clone());
             search
-        });
+        };
         if self.locale != Some(locale) {
             search.update(cx, |input, cx| {
                 input.set_placeholder(t(locale, Text::SearchPolicy), window, cx)
@@ -81,6 +87,8 @@ impl PolicyView {
         let key = group.name.clone();
         let chain = selected_chain(group, all);
         let header = row()
+            .min_w_0()
+            .gap_2()
             .child(
                 Button::new(SharedString::from(format!("policy-group-{}", group.name)))
                     .small()
@@ -98,18 +106,25 @@ impl PolicyView {
                         cx.notify();
                     })),
             )
-            .child(muted(group.kind.clone(), cx).text_size(px(11.)))
-            .child(div().flex_1())
+            .child(
+                muted(group.kind.clone(), cx)
+                    .text_size(px(12.5))
+                    .flex_none(),
+            )
+            .child(div().flex_1().min_w(px(8.)))
             .child(
                 div()
+                    .min_w_0()
+                    .max_w(px(280.))
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(cx.theme().accent_foreground)
                     .child(chain),
             );
         card(cx)
-            .p_2()
-            .gap_2()
+            .p_3()
+            .gap_2p5()
             .child(header)
             .when(!collapsed, |card| {
                 card.child(
@@ -208,9 +223,13 @@ impl Render for PolicyView {
             .child(
                 Button::new("policy-sort-latency")
                     .small()
-                    .ghost()
                     .label(t(locale, Text::SortByDelay))
                     .selected(self.sort_by_delay)
+                    .custom(control(
+                        cx,
+                        self.sort_by_delay,
+                        cx.theme().accent_foreground,
+                    ))
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.sort_by_delay = !view.sort_by_delay;
                         cx.notify();
@@ -219,9 +238,9 @@ impl Render for PolicyView {
             .child(
                 Button::new("policy-density")
                     .small()
-                    .ghost()
                     .label(t(locale, Text::CompactPolicies))
                     .selected(self.compact)
+                    .custom(control(cx, self.compact, cx.theme().accent_foreground))
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.compact = !view.compact;
                         cx.notify();
@@ -230,7 +249,7 @@ impl Render for PolicyView {
             .child(
                 Button::new("test-all")
                     .small()
-                    .icon(IconName::Activity)
+                    .icon(IconName::Zap)
                     .label(t(locale, Text::TestAll))
                     .disabled(!ready)
                     .on_click(cx.listener(|view, _, _, cx| {
@@ -320,9 +339,10 @@ fn node_card(
         .delay_ms
         .map_or("—".into(), |delay| format!("{delay} ms"));
     row()
-        .gap_0()
-        .w(relative(if compact { 0.235 } else { 0.32 }))
-        .min_w(px(146.))
+        .gap_1()
+        .w(px(if compact { 196. } else { 244. }))
+        .max_w_full()
+        .overflow_hidden()
         .p_1()
         .rounded(px(6.))
         .border_1()
@@ -341,10 +361,13 @@ fn node_card(
                 .gap_0()
                 .flex_1()
                 .min_w_0()
+                .overflow_hidden()
                 .child(
                     Button::new(SharedString::from(format!("policy-node-{key}")))
                         .small()
                         .ghost()
+                        .w_full()
+                        .overflow_hidden()
                         .disabled(!ready && !selected)
                         .label(node.name.clone())
                         .tooltip(node.name.clone())
@@ -354,7 +377,7 @@ fn node_card(
                 .when(!compact, |body| {
                     body.child(
                         muted(node.protocol.clone(), cx)
-                            .text_size(px(10.))
+                            .text_size(px(12.))
                             .px_2()
                             .truncate(),
                     )
@@ -362,14 +385,22 @@ fn node_card(
         )
         .child(
             data_text(delay, cx)
-                .text_size(px(11.))
+                .flex_none()
+                .min_w(px(58.))
+                .px_2()
+                .py_0p5()
+                .rounded(px(5.))
+                .bg(delay_style.opacity(0.13))
+                .text_right()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(delay_style),
         )
         .child(
             Button::new(SharedString::from(format!("policy-delay-{key}")))
                 .xsmall()
                 .ghost()
-                .icon(IconName::Activity)
+                .icon(IconName::Zap)
                 .tooltip(t(locale, Text::TestDelay))
                 .accessibility_label(t(locale, Text::TestDelay))
                 .disabled(!ready)

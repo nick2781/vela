@@ -54,6 +54,7 @@ struct Live {
     proxy: Arc<dyn SystemProxy>,
     settings: SettingsSnapshot,
     proxies: ProxySnapshot,
+    last_network_env: Option<NetworkEnvironment>,
     tx: Publishers,
     events: mpsc::Sender<Event>,
     sensitive: String,
@@ -243,6 +244,30 @@ pub(super) async fn run(
                         });
                         continue;
                     }
+                    RuntimeCommand::ExportRules { path, rules, reply } => {
+                        tokio::spawn(async move {
+                            let _ = reply.send(tools::export_rules(path, rules).await);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::ExportProfile { id, path, reply } => {
+                        let repo = live.repo.clone();
+                        tokio::spawn(async move {
+                            let result = async {
+                                let workspace = disk(move || repo.editor_workspace(&id)).await?;
+                                tools::export_text(path, workspace.documents.base).await
+                            }
+                            .await;
+                            let _ = reply.send(result);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::ExportText { path, content, reply } => {
+                        tokio::spawn(async move {
+                            let _ = reply.send(tools::export_text(path, content).await);
+                        });
+                        continue;
+                    }
                 };
                 if let AppCommand::RememberDashboard(placement) = command {
                     if let Err(error) = live.remember_dashboard(placement).await {
@@ -266,6 +291,7 @@ pub(super) async fn run(
                 }
                 live.settings.busy = false;
                 live.settings.error = result.err().map(|e| e.to_string());
+                live.poll_network_environment().await;
                 live.publish_settings();
             }
             _ = maintenance.tick() => {
@@ -294,6 +320,7 @@ pub(super) async fn run(
                     }
                     live.settings.proxy_guard_paused = result.is_err();
                 }
+                live.poll_network_environment().await;
                 live.publish_settings();
             }
         }
@@ -358,6 +385,9 @@ async fn initialize(
         data_lock,
         dashboard,
         desktop,
+        proxy_bypass,
+        network_automation,
+        network_env,
         login_item,
         mut core_preference,
         recovery_error,
@@ -387,6 +417,9 @@ async fn initialize(
             lock,
             r.dashboard_placement(),
             r.desktop_preferences(),
+            r.proxy_bypass_settings(),
+            r.network_automation(),
+            vela_platform::network_environment(),
             vela_platform::login_item_status(),
             r.core_preference(),
             recovery_error,
@@ -470,8 +503,14 @@ async fn initialize(
     let client = MihomoClient::new(endpoint, controller_secret)?;
     let managed_core = core.is_some();
     #[cfg(target_os = "macos")]
-    let managed_tun_available =
-        managed_core && disk(|| Ok(vela_service::enhanced::available())).await?;
+    let (managed_tun_available, enhanced_service) = if managed_core {
+        let avail = disk(|| Ok(vela_service::enhanced::available())).await?;
+        let core_path = core.as_ref().map(|core| core.executable().to_path_buf());
+        let info = vela_service::enhanced::inspect(core_path).await;
+        (avail, info)
+    } else {
+        (false, EnhancedServiceInfo::default())
+    };
     let mut live = Live {
         #[cfg(target_os = "macos")]
         normal_client: client.clone(),
@@ -488,9 +527,15 @@ async fn initialize(
         #[cfg(unix)]
         _socket_directory: socket_directory,
         proxy,
+        last_network_env: None,
         settings: SettingsSnapshot {
             dashboard,
             desktop,
+            proxy_bypass,
+            #[cfg(target_os = "macos")]
+            enhanced_service,
+            network_env,
+            network_automation,
             login_item,
             core_preference,
             managed_core,
@@ -510,6 +555,7 @@ async fn initialize(
             live.settings.error = Some(error.to_string());
         }
         live.settings.busy = false;
+        live.apply_network_automation_if_matched().await;
         live.publish_settings();
     }
     Ok(live)
@@ -546,6 +592,7 @@ impl Live {
             let address = ProxyAddress {
                 host: "127.0.0.1".into(),
                 port: self.settings.mixed_port,
+                bypass: self.settings.proxy_bypass.effective_domains(),
             };
             let proxy = self.proxy.clone();
             let repo = self.repo.clone();
@@ -788,6 +835,98 @@ impl Live {
             }
         }
         Ok(())
+    }
+
+    async fn update_proxy_bypass(&mut self, bypass: ProxyBypassSettings) -> Result<(), VelaError> {
+        if bypass != self.settings.proxy_bypass {
+            let repo = self.repo.clone();
+            let to_save = bypass.clone();
+            disk(move || repo.save_proxy_bypass_settings(&to_save)).await?;
+            self.settings.proxy_bypass = bypass;
+            if self.settings.system_proxy {
+                let effective = self.settings.proxy_bypass.effective_domains();
+                let proxy = self.proxy.clone();
+                let repo = self.repo.clone();
+                disk(move || {
+                    proxy.update_bypass(&effective, &|data| repo.save_proxy_journal(data))
+                })
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn update_network_automation(
+        &mut self,
+        automation: NetworkAutomationSettings,
+    ) -> Result<(), VelaError> {
+        if automation != self.settings.network_automation {
+            let repo = self.repo.clone();
+            let to_save = automation.clone();
+            disk(move || repo.save_network_automation(&to_save)).await?;
+            self.settings.network_automation = automation;
+            if !self.settings.network_automation.enabled {
+                self.settings.active_automation_rule = None;
+            } else {
+                self.apply_network_automation_if_matched().await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn poll_network_environment(&mut self) {
+        let Ok(env) = disk(|| Ok(vela_platform::network_environment())).await else {
+            return;
+        };
+        let changed = self.last_network_env.as_ref() != Some(&env);
+        self.settings.network_env = env.clone();
+        if changed {
+            self.last_network_env = Some(env);
+            self.apply_network_automation_if_matched().await;
+        }
+    }
+
+    async fn apply_network_automation_if_matched(&mut self) {
+        self.last_network_env = Some(self.settings.network_env.clone());
+        let Some(rule) = self
+            .settings
+            .network_automation
+            .first_match(&self.settings.network_env)
+            .cloned()
+        else {
+            self.settings.active_automation_rule = None;
+            return;
+        };
+        let label = if rule.name.trim().is_empty() {
+            rule.pattern.clone()
+        } else {
+            rule.name.clone()
+        };
+        self.settings.active_automation_rule = Some(label);
+        if !self.settings.connected {
+            return;
+        }
+        if let Some(mode) = rule.mode
+            && self.settings.mode != mode
+        {
+            if let Err(error) = self.client.set_mode(mode).await {
+                tracing::warn!(%error, "network automation failed to switch outbound mode");
+            } else {
+                self.settings.mode = mode;
+            }
+        }
+        if let Some(proxy_enabled) = rule.system_proxy
+            && self.settings.system_proxy != proxy_enabled
+        {
+            let result = if proxy_enabled {
+                self.enable_system_proxy().await
+            } else {
+                self.restore_system_proxy().await
+            };
+            if let Err(error) = result {
+                tracing::warn!(%error, "network automation failed to update system proxy");
+            }
+        }
     }
     fn publish_settings(&self) {
         self.tx.settings.send_if_modified(|value| {
@@ -1199,6 +1338,34 @@ impl Live {
             AppCommand::Refresh => self.refresh().await?,
             AppCommand::RememberDashboard(placement) => self.remember_dashboard(placement).await?,
             AppCommand::UpdateDesktop(setting) => self.update_desktop(setting).await?,
+            AppCommand::UpdateProxyBypass(bypass) => self.update_proxy_bypass(bypass).await?,
+            AppCommand::UpdateNetworkAutomation(automation) => {
+                self.update_network_automation(automation).await?
+            }
+            AppCommand::ReinstallService => {
+                #[cfg(target_os = "macos")]
+                {
+                    self.reinstall_service().await?;
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    return Err(VelaError::Unavailable(
+                        "Privileged service management is not implemented on this platform".into(),
+                    ));
+                }
+            }
+            AppCommand::UninstallService => {
+                #[cfg(target_os = "macos")]
+                {
+                    self.uninstall_service().await?;
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    return Err(VelaError::Unavailable(
+                        "Privileged service management is not implemented on this platform".into(),
+                    ));
+                }
+            }
             AppCommand::SetLoginItem(enabled) => {
                 self.settings.login_item =
                     disk(move || vela_platform::set_login_item(enabled)).await?;

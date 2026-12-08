@@ -1,4 +1,4 @@
-use super::{Text, card, column, muted, row, t};
+use super::{Text, card, column, muted, row, t, tabular_figures};
 use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
@@ -19,23 +19,24 @@ pub(super) struct HostsView {
     busy: bool,
     notice: Option<Text>,
     message: Option<String>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl HostsView {
     pub(super) fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
-        cx.observe(&stores.settings, |_, _, cx| cx.notify())
-            .detach();
-        cx.observe(&stores.profiles, |view, _, cx| {
-            let current = view
-                .workspace
-                .as_ref()
-                .map(|workspace| workspace.id.as_str());
-            let selected = view.stores.profiles.read(cx).0.selected.as_deref();
-            if current != selected && !view.dirty(cx) {
-                view.load(cx);
-            }
-        })
-        .detach();
+        let subscriptions = vec![
+            cx.observe(&stores.settings, |_, _, cx| cx.notify()),
+            cx.observe(&stores.profiles, |view, _, cx| {
+                let current = view
+                    .workspace
+                    .as_ref()
+                    .map(|workspace| workspace.id.as_str());
+                let selected = view.stores.profiles.read(cx).0.selected.as_deref();
+                if current != selected && !view.dirty(cx) {
+                    view.load(cx);
+                }
+            }),
+        ];
         let mut view = Self {
             stores,
             workspace: None,
@@ -44,6 +45,7 @@ impl HostsView {
             busy: false,
             notice: None,
             message: None,
+            _subscriptions: subscriptions,
         };
         view.load(cx);
         view
@@ -225,23 +227,28 @@ impl Render for HostsView {
         let Some(workspace) = &self.workspace else {
             return content;
         };
-        let draft = self.draft.get_or_insert_with(|| {
-            let initial = workspace.documents[ProfileDocument::LocalHosts].clone();
-            let editor = cx.new(|cx| {
-                EditorState::new(window, cx)
-                    .language("yaml")
-                    .default_value(initial)
-            });
-            cx.subscribe(&editor, |view, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    view.message = None;
-                    view.notice = None;
-                    cx.notify();
-                }
-            })
-            .detach();
-            editor
-        });
+        let draft = match &self.draft {
+            Some(draft) => draft,
+            None => {
+                let initial = workspace.documents[ProfileDocument::LocalHosts].clone();
+                let editor = cx.new(|cx| {
+                    EditorState::new(window, cx)
+                        .language("yaml")
+                        .default_value(initial)
+                });
+                self._subscriptions.push(cx.subscribe(
+                    &editor,
+                    |view, _, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            view.message = None;
+                            view.notice = None;
+                            cx.notify();
+                        }
+                    },
+                ));
+                self.draft.insert(editor)
+            }
+        };
         let effective = workspace
             .effective_hosts
             .as_deref()
@@ -275,6 +282,7 @@ impl Render for HostsView {
                     Editor::new(&editor)
                         .h(relative(1.))
                         .small()
+                        .font_features(tabular_figures())
                         .readonly(true)
                         .aria_label(t(locale, Text::EffectiveHosts)),
                 ),
@@ -307,6 +315,7 @@ impl Render for HostsView {
                             Editor::new(draft)
                                 .h(relative(1.))
                                 .small()
+                                .font_features(tabular_figures())
                                 .readonly(self.busy)
                                 .aria_label(t(locale, Text::LocalHosts)),
                         ),

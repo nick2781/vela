@@ -3,12 +3,14 @@ mod connection_details;
 mod connection_search;
 mod core;
 mod desktop;
+mod network;
 mod network_tools;
 mod profile_editor;
 pub use connection_details::{ConnectionFacet, ConnectionRow, ConnectionStart};
 pub use connection_search::{ConnectionQuery, ConnectionSearch};
 pub use core::*;
 pub use desktop::*;
+pub use network::*;
 pub use network_tools::*;
 pub use profile_editor::*;
 use serde::{Deserialize, Serialize};
@@ -248,6 +250,11 @@ pub struct SettingsSnapshot {
     pub busy: bool,
     pub dashboard: Option<DashboardPlacement>,
     pub desktop: DesktopPreferences,
+    pub proxy_bypass: ProxyBypassSettings,
+    pub enhanced_service: EnhancedServiceInfo,
+    pub network_env: NetworkEnvironment,
+    pub network_automation: NetworkAutomationSettings,
+    pub active_automation_rule: Option<String>,
     pub login_item: LoginItemStatus,
     /// An error code or diagnostic; presentation is localized by the UI.
     pub error: Option<String>,
@@ -279,6 +286,11 @@ impl Default for SettingsSnapshot {
             busy: false,
             dashboard: None,
             desktop: DesktopPreferences::default(),
+            proxy_bypass: ProxyBypassSettings::default(),
+            enhanced_service: EnhancedServiceInfo::default(),
+            network_env: NetworkEnvironment::default(),
+            network_automation: NetworkAutomationSettings::default(),
+            active_automation_rule: None,
             login_item: LoginItemStatus::Unavailable,
             error: None,
         }
@@ -328,6 +340,10 @@ pub enum AppCommand {
     ClearLogs,
     RememberDashboard(DashboardPlacement),
     UpdateDesktop(DesktopSetting),
+    UpdateProxyBypass(ProxyBypassSettings),
+    UpdateNetworkAutomation(NetworkAutomationSettings),
+    ReinstallService,
+    UninstallService,
     SetLoginItem(bool),
     OpenLoginItemsSettings,
     Refresh,

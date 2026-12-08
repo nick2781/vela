@@ -64,6 +64,21 @@ enum RuntimeCommand {
         filter: LogFilter,
         reply: oneshot::Sender<Result<(), VelaError>>,
     },
+    ExportRules {
+        path: PathBuf,
+        rules: Vec<Rule>,
+        reply: oneshot::Sender<Result<(), VelaError>>,
+    },
+    ExportProfile {
+        id: String,
+        path: PathBuf,
+        reply: oneshot::Sender<Result<(), VelaError>>,
+    },
+    ExportText {
+        path: PathBuf,
+        content: String,
+        reply: oneshot::Sender<Result<(), VelaError>>,
+    },
 }
 
 #[derive(Clone)]
@@ -188,6 +203,31 @@ impl RuntimeHandle {
                 path,
                 snapshot,
                 filter,
+                reply,
+            })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn export_rules(&self, path: PathBuf, rules: Vec<Rule>) -> Result<(), VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ExportRules { path, rules, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn export_profile(&self, id: String, path: PathBuf) -> Result<(), VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ExportProfile { id, path, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn export_text(&self, path: PathBuf, content: String) -> Result<(), VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ExportText {
+                path,
+                content,
                 reply,
             })
             .map_err(|_| VelaError::CommandUnavailable)?;
@@ -490,6 +530,27 @@ async fn run_mock(
         mock: true,
         connected: true,
         managed_core: true,
+        managed_tun_available: cfg!(target_os = "macos"),
+        enhanced_service: if cfg!(target_os = "macos") {
+            EnhancedServiceInfo {
+                state: EnhancedServiceState::Ready,
+                installed_version: Some("2.8.2".into()),
+                bundled_version: Some("2.8.2".into()),
+                core_outdated: false,
+                can_install: true,
+                can_uninstall: true,
+            }
+        } else {
+            EnhancedServiceInfo::default()
+        },
+        network_env: NetworkEnvironment {
+            service: Some("Wi-Fi".into()),
+            interface: Some("en0".into()),
+            ssid: Some("Vela-Office".into()),
+            gateway: Some("192.168.10.1".into()),
+            is_wifi: true,
+            ssid_redacted: false,
+        },
         core_version: if stress {
             "Mihomo · Mock stress".into()
         } else {
@@ -642,12 +703,67 @@ async fn run_mock(
                         });
                         continue;
                     }
+                    RuntimeCommand::ExportRules { path, rules, reply } => {
+                        tokio::spawn(async move {
+                            let _ = reply.send(tools::export_rules(path, rules).await);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::ExportProfile { path, reply, .. } => {
+                        let content = demo_documents.base.clone();
+                        tokio::spawn(async move {
+                            let _ = reply.send(tools::export_text(path, content).await);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::ExportText { path, content, reply } => {
+                        tokio::spawn(async move {
+                            let _ = reply.send(tools::export_text(path, content).await);
+                        });
+                        continue;
+                    }
                 };
                 match command {
                     AppCommand::SetMode(mode) => settings.mode = mode,
                     AppCommand::SetSystemProxy(enabled) => settings.system_proxy = enabled,
                     AppCommand::SetTun(enabled) => settings.tun = enabled,
                     AppCommand::UpdateDesktop(setting) => settings.desktop.set(setting),
+                    AppCommand::UpdateProxyBypass(bypass) => settings.proxy_bypass = bypass,
+                    AppCommand::UpdateNetworkAutomation(automation) => {
+                        settings.network_automation = automation;
+                        if let Some(rule) = settings
+                            .network_automation
+                            .first_match(&settings.network_env)
+                            .cloned()
+                        {
+                            settings.active_automation_rule = Some(if rule.name.trim().is_empty() {
+                                rule.pattern
+                            } else {
+                                rule.name
+                            });
+                            if let Some(mode) = rule.mode {
+                                settings.mode = mode;
+                            }
+                            if let Some(proxy_enabled) = rule.system_proxy {
+                                settings.system_proxy = proxy_enabled;
+                            }
+                        } else {
+                            settings.active_automation_rule = None;
+                        }
+                    }
+                    AppCommand::ReinstallService => {
+                        settings.enhanced_service.state = EnhancedServiceState::Ready;
+                        settings.enhanced_service.installed_version =
+                            settings.enhanced_service.bundled_version.clone();
+                        settings.enhanced_service.core_outdated = false;
+                        settings.managed_tun_available = true;
+                    }
+                    AppCommand::UninstallService => {
+                        settings.tun = false;
+                        settings.enhanced_service.state = EnhancedServiceState::NotInstalled;
+                        settings.enhanced_service.installed_version = None;
+                        settings.enhanced_service.core_outdated = false;
+                    }
                     AppCommand::DownloadCore(channel) => {
                         settings.core_preference.remember(channel, "mock".into());
                     }

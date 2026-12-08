@@ -1,4 +1,6 @@
-use super::{Locale, Page, Text, card, data_text, muted, palette::NavigatePage, row, t};
+use super::{
+    Locale, Page, Text, card, data_text, error_text, muted, palette::NavigatePage, row, t,
+};
 use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
@@ -23,12 +25,13 @@ pub(super) fn choose_path(
         multiple: false,
         prompt: Some(t(locale, label).into()),
     });
+    let picker_error = t(locale, Text::FilePickerFailed);
     async move {
         selection
             .await
             .map_err(|_| VelaError::CommandUnavailable)?
             .map(|paths| paths.and_then(|paths| paths.into_iter().next()))
-            .map_err(|_| VelaError::Unavailable("Could not open the file picker".into()))
+            .map_err(|_| VelaError::Unavailable(picker_error.into()))
     }
 }
 
@@ -36,16 +39,17 @@ pub(super) struct MigrationView {
     stores: AppStores,
     pending: bool,
     result: Option<Result<ProfileMigration, VelaError>>,
+    _subscription: Subscription,
 }
 
 impl MigrationView {
     pub(super) fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
-        cx.observe(&stores.settings, |_, _, cx| cx.notify())
-            .detach();
+        let subscription = cx.observe(&stores.settings, |_, _, cx| cx.notify());
         Self {
             stores,
             pending: false,
             result: None,
+            _subscription: subscription,
         }
     }
 
@@ -139,17 +143,20 @@ impl Render for MigrationView {
                 }
                 if report.imported + report.existing > 0 {
                     panel = panel.child(
-                        Button::new("review-migrated-profiles")
-                            .small()
-                            .ghost()
-                            .label(t(locale, Text::ReviewProfiles))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(NavigatePage(Page::Profiles)), cx)
-                            }),
+                        row().child(
+                            Button::new("review-migrated-profiles")
+                                .small()
+                                .ghost()
+                                .label(t(locale, Text::ReviewProfiles))
+                                .on_click(|_, window, cx| {
+                                    window
+                                        .dispatch_action(Box::new(NavigatePage(Page::Profiles)), cx)
+                                }),
+                        ),
                     );
                 }
             }
-            Some(Err(error)) => panel = panel.child(muted(error.to_string(), cx)),
+            Some(Err(error)) => panel = panel.child(error_text(error.to_string(), cx)),
             None => {}
         }
         panel

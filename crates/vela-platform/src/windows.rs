@@ -7,9 +7,16 @@ use windows_sys::Win32::Networking::WinInet::{
 };
 
 const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+
+struct SavedWindowsProxy {
+    enabled: Option<String>,
+    server: Option<String>,
+    override_list: Option<String>,
+}
+
 #[derive(Default)]
 pub struct PlatformSystemProxy {
-    saved: Mutex<Option<(Option<String>, Option<String>)>>,
+    saved: Mutex<Option<SavedWindowsProxy>>,
 }
 
 fn read(name: &str) -> Result<Option<String>, VelaError> {
@@ -43,6 +50,19 @@ fn write(name: &str, kind: &str, value: Option<&str>) -> Result<(), VelaError> {
         ));
     }
     Ok(())
+}
+fn format_windows_override(bypass: &[String]) -> Option<String> {
+    if bypass.is_empty() {
+        return None;
+    }
+    let mut entries: Vec<String> = bypass.to_vec();
+    if !entries
+        .iter()
+        .any(|entry| entry.eq_ignore_ascii_case("<local>"))
+    {
+        entries.push("<local>".into());
+    }
+    Some(entries.join(";"))
 }
 fn notify() -> Result<(), VelaError> {
     // SAFETY: WinINet documents a null session and no buffer for these options.
@@ -84,32 +104,56 @@ impl SystemProxy for PlatformSystemProxy {
         if saved.is_some() {
             return Ok(());
         }
-        *saved = Some((read("ProxyEnable")?, read("ProxyServer")?));
+        *saved = Some(SavedWindowsProxy {
+            enabled: read("ProxyEnable")?,
+            server: read("ProxyServer")?,
+            override_list: read("ProxyOverride")?,
+        });
+        let bypass = format_windows_override(&address.bypass);
         if let Err(error) = write(
             "ProxyServer",
             "REG_SZ",
             Some(&format!("{}:{}", address.host, address.port)),
         )
+        .and_then(|_| write("ProxyOverride", "REG_SZ", bypass.as_deref()))
         .and_then(|_| write("ProxyEnable", "REG_DWORD", Some("1")))
         .and_then(|_| notify())
         {
-            if let Some((enabled, server)) = saved.as_ref() {
-                let _ = write("ProxyServer", "REG_SZ", server.as_deref());
-                let _ = write("ProxyEnable", "REG_DWORD", enabled.as_deref());
+            if let Some(prev) = saved.as_ref() {
+                let _ = write("ProxyServer", "REG_SZ", prev.server.as_deref());
+                let _ = write("ProxyOverride", "REG_SZ", prev.override_list.as_deref());
+                let _ = write("ProxyEnable", "REG_DWORD", prev.enabled.as_deref());
                 let _ = notify();
             }
             return Err(error);
         }
         Ok(())
     }
+    fn update_bypass(
+        &self,
+        bypass: &[String],
+        _: &dyn Fn(&[u8]) -> Result<(), VelaError>,
+    ) -> Result<(), VelaError> {
+        let saved = self
+            .saved
+            .lock()
+            .map_err(|_| VelaError::Unavailable("proxy state lock failed".into()))?;
+        if saved.is_none() {
+            return Ok(());
+        }
+        let formatted = format_windows_override(bypass);
+        write("ProxyOverride", "REG_SZ", formatted.as_deref())?;
+        notify()
+    }
     fn restore(&self) -> Result<(), VelaError> {
         let mut saved = self
             .saved
             .lock()
             .map_err(|_| VelaError::Unavailable("proxy state lock failed".into()))?;
-        if let Some((enabled, server)) = saved.as_ref() {
-            write("ProxyServer", "REG_SZ", server.as_deref())?;
-            write("ProxyEnable", "REG_DWORD", enabled.as_deref())?;
+        if let Some(prev) = saved.as_ref() {
+            write("ProxyServer", "REG_SZ", prev.server.as_deref())?;
+            write("ProxyOverride", "REG_SZ", prev.override_list.as_deref())?;
+            write("ProxyEnable", "REG_DWORD", prev.enabled.as_deref())?;
             notify()?;
             *saved = None;
         }

@@ -1,7 +1,8 @@
 mod browser;
 
 use super::{
-    Locale, Page, Text, bytes, column, control, data_text, muted, palette::NavigatePage, row, t,
+    Locale, Page, Text, bytes, column, control, data_text, muted, palette::NavigatePage, row,
+    segment_control, segment_group, t,
 };
 use crate::stores::AppStores;
 use browser::{DetailedColumns, Facet, Scope, elapsed};
@@ -52,12 +53,12 @@ impl Render for OverviewActivity {
             .overflow_hidden()
             .child(
                 row()
-                    .h(px(35.))
-                    .px_3()
+                    .h(px(40.))
+                    .px_4()
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t(locale, Text::LiveRequests)),
                     )
@@ -201,7 +202,7 @@ impl RequestsView {
         locale: Locale,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut tabs = row().gap_0().p(px(2.)).rounded(px(6.)).bg(cx.theme().muted);
+        let mut tabs = segment_group(cx);
         for (scope, id, label) in [
             (Scope::Recent, "recent", Text::RecentRequests),
             (Scope::Active, "active", Text::Active),
@@ -215,7 +216,7 @@ impl RequestsView {
                 Button::new(id)
                     .small()
                     .label(t(locale, label))
-                    .custom(control(cx, selected, cx.theme().accent_foreground))
+                    .custom(segment_control(cx, selected))
                     .selected(selected)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.scope = scope;
@@ -224,7 +225,7 @@ impl RequestsView {
             );
         }
         let paused = self.paused.is_some();
-        let mut tools = row().gap_1p5().px_2().py_1p5().flex_none();
+        let mut tools = row().flex_wrap().gap_1p5().px_2().py_1p5().flex_none();
         if self.dashboard {
             let label = t(locale, Text::ToggleRequestFilters);
             tools = tools.child(
@@ -253,7 +254,7 @@ impl RequestsView {
                     },
                     cx,
                 )
-                .text_size(px(11.))
+                .text_size(px(12.5))
                 .text_color(cx.theme().muted_foreground),
             )
             .child(
@@ -558,12 +559,12 @@ impl Columns {
             label(Text::Upload),
             label(Text::Download),
         )
-        .h(px(29.))
+        .h(px(32.))
         .flex_none()
         .border_b_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().list_head)
-        .text_size(px(11.))
+        .text_size(px(12.5))
         .text_color(cx.theme().muted_foreground)
         .font_weight(FontWeight::MEDIUM)
     }
@@ -578,11 +579,11 @@ impl Columns {
     ) -> Stateful<Div> {
         let theme = cx.theme();
         let background = if selected {
-            theme.list_active
+            theme.accent
         } else if index.is_multiple_of(2) {
-            theme.background
+            theme.colors.list
         } else {
-            theme.muted.opacity(0.55)
+            theme.list_even
         };
         self.layout(
             row()
@@ -592,15 +593,16 @@ impl Columns {
             div().truncate().child(connection.process.clone()),
             div()
                 .truncate()
+                .text_color(theme.accent_foreground)
                 .child(connection.chains.first().cloned().unwrap_or_default()),
             data_text(bytes(connection.upload), cx),
             data_text(bytes(connection.download), cx),
         )
         .id(SharedString::from(connection.id.clone()))
         .relative()
-        .h(px(31.))
+        .h(px(34.))
         .flex_none()
-        .text_size(px(11.))
+        .text_size(px(13.))
         .bg(background)
         .when(selected, |row| {
             row.child(
@@ -610,7 +612,7 @@ impl Columns {
                     .top_0()
                     .bottom_0()
                     .w(px(2.))
-                    .bg(theme.list_active_border),
+                    .bg(theme.primary),
             )
         })
     }
@@ -631,20 +633,24 @@ fn detail(label: Text, value: String, locale: Locale, cx: &App) -> Div {
             | Text::SourceAddress
             | Text::ResolvedAddress
             | Text::RemoteAddress
+            | Text::Payload
+            | Text::Inbound
     ) {
         data_text(value, cx)
     } else {
         div().child(value)
     };
     column()
-        .gap_0()
+        .gap_0p5()
+        .min_w_0()
+        .overflow_hidden()
         .child(
             div()
-                .text_size(px(10.))
+                .text_size(px(12.))
                 .text_color(cx.theme().muted_foreground)
                 .child(t(locale, label)),
         )
-        .child(text.text_size(px(12.)))
+        .child(text.text_size(px(13.5)).min_w_0().overflow_hidden())
 }
 
 fn inspector(
@@ -657,7 +663,7 @@ fn inspector(
 ) -> AnyElement {
     let mut heading = row()
         .gap_2()
-        .h(px(29.))
+        .h(px(34.))
         .flex_none()
         .px_3()
         .bg(cx.theme().list_head)
@@ -665,7 +671,7 @@ fn inspector(
         .border_color(cx.theme().border)
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(px(13.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(t(locale, Text::Inspector)),
         )
@@ -681,10 +687,13 @@ fn inspector(
         let copy_address = address.clone();
         let id = connection.id.clone();
         let stores = stores.clone();
-        let style = if history {
-            cx.theme().muted_foreground
+        let (badge_bg, badge_fg) = if history {
+            (cx.theme().muted, cx.theme().muted_foreground)
         } else {
-            cx.theme().success
+            (
+                cx.theme().tokens.button_success.color,
+                cx.theme().button_success_foreground,
+            )
         };
         heading = heading.child(
             Button::new("copy-address")
@@ -735,24 +744,26 @@ fn inspector(
             );
         }
         let content = column()
-            .gap_1p5()
+            .gap_2p5()
             .flex_none()
             .child(
                 data_text(address, cx)
-                    .text_size(px(13.))
+                    .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate(),
             )
             .child(
                 row()
-                    .gap_1p5()
+                    .gap_2()
                     .child(
                         div()
-                            .text_size(px(10.))
-                            .rounded(px(4.))
-                            .px_1p5()
-                            .bg(style.opacity(0.16))
-                            .text_color(style)
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .rounded(px(5.))
+                            .px_2()
+                            .py_0p5()
+                            .bg(badge_bg)
+                            .text_color(badge_fg)
                             .child(t(
                                 locale,
                                 if history {
@@ -762,7 +773,7 @@ fn inspector(
                                 },
                             )),
                     )
-                    .child(muted(connection.network.to_uppercase(), cx).text_size(px(10.))),
+                    .child(muted(connection.network.to_uppercase(), cx).text_size(px(12.))),
             )
             .child(
                 row()
@@ -778,7 +789,7 @@ fn inspector(
                 locale,
                 cx,
             ))
-            .child(detail(Text::Rules, connection.rule.clone(), locale, cx))
+            .child(detail(Text::Rule, connection.rule.clone(), locale, cx))
             .when(!connection.rule_payload.is_empty(), |panel| {
                 panel.child(detail(
                     Text::Payload,
@@ -796,7 +807,7 @@ fn inspector(
             .when(dashboard, |content| {
                 let mut content = content.child(div().h(px(1.)).bg(cx.theme().border)).child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(t(locale, Text::SocketDetails)),
                 );

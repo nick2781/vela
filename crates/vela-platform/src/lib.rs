@@ -32,17 +32,23 @@ pub fn open_login_items_settings() -> Result<(), VelaError> {
     ))
 }
 #[cfg(target_os = "macos")]
-pub use macos::PlatformSystemProxy;
+pub use macos::{PlatformSystemProxy, network_environment};
+#[cfg(not(target_os = "macos"))]
+pub fn network_environment() -> vela_domain::NetworkEnvironment {
+    vela_domain::NetworkEnvironment::default()
+}
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::PlatformSystemProxy;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(target_os = "macos", derive(serde::Serialize, serde::Deserialize))]
 pub struct ProxyAddress {
     pub host: String,
     pub port: u16,
+    #[cfg_attr(target_os = "macos", serde(default))]
+    pub bypass: Vec<String>,
 }
 
 pub trait SystemProxy: Send + Sync {
@@ -52,6 +58,13 @@ pub trait SystemProxy: Send + Sync {
         save: &dyn Fn(&[u8]) -> Result<(), VelaError>,
     ) -> Result<(), VelaError>;
     fn restore(&self) -> Result<(), VelaError>;
+    fn update_bypass(
+        &self,
+        _: &[String],
+        _: &dyn Fn(&[u8]) -> Result<(), VelaError>,
+    ) -> Result<(), VelaError> {
+        Ok(())
+    }
     fn reconcile(&self, _: &dyn Fn(&[u8]) -> Result<(), VelaError>) -> Result<(), VelaError> {
         Ok(())
     }

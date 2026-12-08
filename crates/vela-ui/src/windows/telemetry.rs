@@ -1,4 +1,7 @@
-use super::{Locale, Text, bytes, card, column, control, data_text, row, t};
+use super::{
+    Locale, Text, appearance::segment_control, bytes, card, column, data_text, row, t,
+    tabular_figures,
+};
 use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
@@ -42,14 +45,16 @@ fn metric(value: &str, label: Text, icon: IconName, color: Hsla, locale: Locale,
         .gap_1()
         .flex_1()
         .min_w_0()
-        .px_3()
-        .py_2()
+        .overflow_hidden()
+        .px_3p5()
+        .py_2p5()
         .child(
             row()
                 .gap_1p5()
-                .text_size(px(11.))
+                .min_w_0()
+                .text_size(px(12.5))
                 .text_color(cx.theme().muted_foreground)
-                .child(Icon::new(icon).xsmall().text_color(color))
+                .child(Icon::new(icon).xsmall().text_color(color).flex_none())
                 .child(div().min_w_0().truncate().child(t(locale, label))),
         )
         .child(
@@ -57,15 +62,18 @@ fn metric(value: &str, label: Text, icon: IconName, color: Hsla, locale: Locale,
                 .items_baseline()
                 .gap_1()
                 .min_w_0()
+                .overflow_hidden()
                 .child(
                     data_text(number.to_owned(), cx)
-                        .text_size(px(23.))
-                        .font_weight(FontWeight::SEMIBOLD),
+                        .text_size(px(22.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate(),
                 )
                 .child(
                     data_text(unit.to_owned(), cx)
-                        .text_size(px(10.))
-                        .text_color(cx.theme().muted_foreground),
+                        .text_size(px(12.))
+                        .text_color(cx.theme().muted_foreground)
+                        .flex_none(),
                 ),
         )
 }
@@ -103,7 +111,9 @@ impl Render for TelemetryPanel {
             .gap_0()
             .py_0p5()
             .bg(cx.theme().muted)
-            .rounded(px(7.));
+            .border_1()
+            .border_color(cx.theme().border.opacity(0.75))
+            .rounded(px(8.));
         for (index, (value, label, icon, color)) in [
             (
                 rate(data.traffic.download),
@@ -120,10 +130,15 @@ impl Render for TelemetryPanel {
             (
                 data.active_connections.to_string(),
                 Text::Connections,
-                IconName::Activity,
+                IconName::ArrowLeftRight,
                 secondary,
             ),
-            (bytes(data.memory), Text::Memory, IconName::Cpu, secondary),
+            (
+                bytes(data.memory),
+                Text::Memory,
+                IconName::MemoryStick,
+                secondary,
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -159,12 +174,12 @@ impl Render for TelemetryPanel {
             .x(|point| point.0.clone())
             .y(|point| point.1 as f64)
             .stroke(download)
-            .fill(shade(download, 0.23))
+            .fill(shade(download, 0.30))
             .linear()
             .name(t(locale, Text::Download))
             .y(|point| point.2 as f64)
             .stroke(upload)
-            .fill(shade(upload, 0.13))
+            .fill(shade(upload, 0.18))
             .linear()
             .name(t(locale, Text::Upload))
             .y_domain(0., ceiling as f64)
@@ -179,13 +194,19 @@ impl Render for TelemetryPanel {
             .accessibility_label(t(locale, Text::Throughput))
             .appear(false);
 
-        let mut ranges = row().gap_0().p(px(2.)).rounded(px(6.)).bg(cx.theme().muted);
+        let mut ranges = row()
+            .gap_0()
+            .p(px(2.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(cx.theme().border.opacity(0.75))
+            .bg(cx.theme().muted);
         for (seconds, label) in [(60, Text::OneMinute), (300, Text::FiveMinutes)] {
             let selected = seconds == self.seconds;
             ranges = ranges.child(
                 Button::new(("traffic-range", seconds))
                     .small()
-                    .custom(control(cx, selected, cx.theme().accent_foreground))
+                    .custom(segment_control(cx, selected))
                     .selected(selected)
                     .label(t(locale, label))
                     .on_click(cx.listener(move |view, _, _, cx| {
@@ -198,31 +219,32 @@ impl Render for TelemetryPanel {
             .gap_3()
             .child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(px(12.))
                     .text_color(secondary)
                     .child(t(locale, Text::TotalTraffic)),
             )
             .child(
                 data_text(format!("↓ {}", bytes(data.download_total)), cx)
-                    .text_size(px(11.))
+                    .text_size(px(13.))
                     .text_color(download),
             )
             .child(
                 data_text(format!("↑ {}", bytes(data.upload_total)), cx)
-                    .text_size(px(11.))
+                    .text_size(px(13.))
                     .text_color(upload),
             );
 
         card(cx)
-            .p_3()
-            .gap_2()
+            .p_4()
+            .gap_3()
             .flex_shrink_0()
             .child(
                 row()
-                    .gap_3()
+                    .flex_wrap()
+                    .gap_2()
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t(locale, Text::Throughput)),
                     )
@@ -235,6 +257,7 @@ impl Render for TelemetryPanel {
                 div()
                     .w_full()
                     .h(px(if self.compact { 132. } else { 188. }))
+                    .font_features(tabular_figures())
                     .child(chart),
             )
     }

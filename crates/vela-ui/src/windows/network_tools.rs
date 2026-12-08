@@ -1,5 +1,7 @@
 use super::hosts::HostsView;
-use super::{Locale, Text, card, column, control, data_text, muted, row, t};
+use super::{
+    Locale, Text, card, column, control, data_text, muted, row, segment_control, segment_group, t,
+};
 use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
@@ -66,7 +68,7 @@ impl Render for NetworkTools {
             .label(t(locale, Text::OpenDataDirectory))
             .disabled(self.stores.settings.read(cx).snapshot.mock)
             .on_click(move |_, _, cx| stores.send(AppCommand::OpenDataDirectory, cx));
-        let mut tabs = row().gap_0().p(px(2.)).rounded(px(6.)).bg(cx.theme().muted);
+        let mut tabs = segment_group(cx);
         for (tab, id, label) in [
             (ToolsTab::Logs, "tools-tab-logs", Text::Logs),
             (ToolsTab::Dns, "tools-tab-dns", Text::DnsTools),
@@ -78,7 +80,7 @@ impl Render for NetworkTools {
                     .small()
                     .label(t(locale, label))
                     .selected(selected)
-                    .custom(control(cx, selected, cx.theme().accent_foreground))
+                    .custom(segment_control(cx, selected))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.selected = tab;
                         if tab == ToolsTab::Hosts && view.hosts.is_none() {
@@ -268,13 +270,14 @@ impl Render for Logs {
         let count = entries.len();
         let export_snapshot = snapshot.clone();
         let toolbar = row()
+            .flex_wrap()
             .p_2()
             .gap_2()
             .child(levels)
             .child(div().flex_1().min_w(px(90.)).child(search))
             .child(
                 data_text(count.to_string(), cx)
-                    .text_size(px(11.))
+                    .text_size(px(12.5))
                     .text_color(cx.theme().muted_foreground),
             )
             .child(
@@ -346,14 +349,17 @@ impl Render for Logs {
         }
         panel = panel.child(
             row()
-                .h(px(29.))
+                .h(px(33.))
                 .flex_none()
                 .px_3()
+                .border_b_1()
+                .border_color(cx.theme().border)
                 .bg(cx.theme().list_head)
-                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(12.5))
                 .text_color(cx.theme().muted_foreground)
-                .child(div().w(px(66.)).child(t(locale, Text::LogSequence)))
-                .child(div().w(px(78.)).child(t(locale, Text::LogLevel)))
+                .child(div().w(px(72.)).child(t(locale, Text::LogSequence)))
+                .child(div().w(px(84.)).child(t(locale, Text::LogLevel)))
                 .child(t(locale, Text::LogMessage)),
         );
         if count == 0 {
@@ -377,23 +383,24 @@ impl Render for Logs {
                         };
                         row()
                             .w_full()
-                            .h(px(27.))
+                            .h(px(31.))
                             .px_3()
-                            .text_size(px(11.))
+                            .text_size(px(13.))
                             .bg(if index.is_multiple_of(2) {
-                                cx.theme().background
+                                cx.theme().colors.list
                             } else {
-                                cx.theme().muted.opacity(0.55)
+                                cx.theme().list_even
                             })
+                            .hover(|r| r.bg(cx.theme().list_hover))
                             .id(("live-log", entry.sequence as usize))
                             .child(
                                 data_text(format!("{:06}", entry.sequence), cx)
-                                    .w(px(66.))
+                                    .w(px(72.))
                                     .text_color(cx.theme().muted_foreground),
                             )
                             .child(
                                 data_text(entry.level.name(), cx)
-                                    .w(px(78.))
+                                    .w(px(84.))
                                     .text_color(color),
                             )
                             .child(
@@ -497,7 +504,7 @@ fn dns_result(answer: &DnsResponse, locale: Locale, cx: &App) -> AnyElement {
     };
     let mut result = column().gap_1().id("dns-response").test_support().child(
         data_text(status, cx)
-            .text_size(px(11.))
+            .text_size(px(13.))
             .text_color(if answer.status == 0 {
                 cx.theme().success
             } else {
@@ -512,12 +519,12 @@ fn dns_result(answer: &DnsResponse, locale: Locale, cx: &App) -> AnyElement {
     let record_row = |r_type: Div, ttl: Div, name: Div, value: Div| {
         row()
             .gap_2()
-            .px_2()
-            .h(px(29.))
+            .px_3()
+            .h(px(33.))
             .flex_none()
-            .text_size(px(11.))
-            .child(r_type.w(px(64.)).flex_none())
-            .child(ttl.w(px(46.)).text_right().flex_none())
+            .text_size(px(13.))
+            .child(r_type.w(px(68.)).flex_none())
+            .child(ttl.w(px(52.)).text_right().flex_none())
             .child(name.min_w_0().flex_1().truncate())
             .child(value.min_w_0().flex_1().truncate())
     };
@@ -528,9 +535,13 @@ fn dns_result(answer: &DnsResponse, locale: Locale, cx: &App) -> AnyElement {
             div().child(t(locale, Text::Host)),
             div().child(t(locale, Text::DnsAnswer)),
         )
-        .bg(cx.theme().list_head),
+        .bg(cx.theme().list_head)
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(cx.theme().muted_foreground),
     );
-    for entry in answer.answers.iter().take(64) {
+    for (index, entry) in answer.answers.iter().take(64).enumerate() {
         let record_type = DnsRecordType::ALL
             .iter()
             .find(|kind| kind.number() == entry.record_type)
@@ -538,16 +549,24 @@ fn dns_result(answer: &DnsResponse, locale: Locale, cx: &App) -> AnyElement {
                 || format!("TYPE{}", entry.record_type),
                 |kind| kind.name().to_owned(),
             );
-        result = result.child(record_row(
-            data_text(record_type, cx),
-            data_text(entry.ttl.to_string(), cx),
-            data_text(entry.name.clone(), cx),
-            data_text(entry.data.clone(), cx),
-        ));
+        result = result.child(
+            record_row(
+                data_text(record_type, cx),
+                data_text(entry.ttl.to_string(), cx),
+                data_text(entry.name.clone(), cx),
+                data_text(entry.data.clone(), cx),
+            )
+            .bg(if index.is_multiple_of(2) {
+                cx.theme().colors.list
+            } else {
+                cx.theme().list_even
+            })
+            .hover(|r| r.bg(cx.theme().list_hover)),
+        );
     }
     if answer.answers.len() > 64 {
         result = result
-            .child(data_text(format!("64 / {}", answer.answers.len()), cx).text_size(px(11.)));
+            .child(data_text(format!("64 / {}", answer.answers.len()), cx).text_size(px(12.5)));
     }
     result.into_any_element()
 }
@@ -617,13 +636,13 @@ impl Render for DnsTools {
                     ),
             );
         if let Some((name, kind, answer)) = &self.answer {
-            lookup =
-                lookup.child(data_text(format!("{name} · {}", kind.name()), cx).text_size(px(12.)));
+            lookup = lookup
+                .child(data_text(format!("{name} · {}", kind.name()), cx).text_size(px(13.5)));
             lookup = match answer {
                 Ok(answer) => lookup.child(dns_result(answer, locale, cx)),
                 Err(error) => lookup.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(13.5))
                         .text_color(cx.theme().danger)
                         .child(if matches!(error, VelaError::Controller { status: 500 }) {
                             t(locale, Text::DnsResolverUnavailable).to_owned()

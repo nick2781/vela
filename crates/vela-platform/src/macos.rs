@@ -5,7 +5,7 @@ use std::{
     process::{Command, Stdio},
     sync::Mutex,
 };
-use vela_domain::VelaError;
+use vela_domain::{NetworkEnvironment, VelaError, is_valid_bypass_entry};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 enum ProxyKind {
@@ -24,7 +24,7 @@ impl ProxyKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 struct SavedProxy {
     service: String,
     kind: ProxyKind,
@@ -34,10 +34,18 @@ struct SavedProxy {
     port: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+struct SavedBypass {
+    service: String,
+    domains: Vec<String>,
+}
+
 #[derive(Deserialize, Serialize)]
 struct ProxyOwnership {
     address: ProxyAddress,
     previous: Vec<SavedProxy>,
+    #[serde(default)]
+    previous_bypass: Vec<SavedBypass>,
 }
 
 #[derive(Default)]
@@ -80,15 +88,19 @@ fn dictionary_string<'a>(text: &'a str, key: &str) -> Option<&'a str> {
         .filter(|value| !value.is_empty())
 }
 
+fn is_service_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+}
+
 fn active_services() -> Result<Vec<String>, VelaError> {
     let mut services = Vec::new();
     for family in ["IPv4", "IPv6"] {
         let state = dynamic_store(&format!("State:/Network/Global/{family}"))?;
         if let Some(id) = dictionary_string(&state, "PrimaryService")
-            && id.len() == 36
-            && id
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+            && is_service_uuid(id)
         {
             let setup = dynamic_store(&format!("Setup:/Network/Service/{id}"))?;
             if let Some(name) = dictionary_string(&setup, "UserDefinedName")
@@ -104,6 +116,100 @@ fn active_services() -> Result<Vec<String>, VelaError> {
         ));
     }
     Ok(services)
+}
+
+fn parse_ipconfig_ssid(summary: &str) -> (Option<String>, bool) {
+    let Some(raw) = dictionary_string(summary, "SSID") else {
+        return (None, false);
+    };
+    if raw.eq_ignore_ascii_case("<redacted>") {
+        (None, true)
+    } else {
+        (Some(raw.to_owned()), false)
+    }
+}
+
+fn parse_airport_ssid(airport: &str) -> (Option<String>, bool) {
+    let Some(raw) = dictionary_string(airport, "SSID_STR") else {
+        return (None, false);
+    };
+    if raw.eq_ignore_ascii_case("<redacted>") {
+        (None, true)
+    } else {
+        (Some(raw.to_owned()), false)
+    }
+}
+
+/// Probes the active macOS network service, gateway router, and best-effort Wi-Fi SSID.
+///
+/// On macOS 14+, SSID may be redacted without Location Services permission; gateway IP
+/// and network service name remain available through `scutil`.
+pub fn network_environment() -> NetworkEnvironment {
+    let Ok(ipv4) = dynamic_store("State:/Network/Global/IPv4") else {
+        return NetworkEnvironment::default();
+    };
+    let primary_id = dictionary_string(&ipv4, "PrimaryService").filter(|id| is_service_uuid(id));
+    let interface = dictionary_string(&ipv4, "PrimaryInterface").map(str::to_owned);
+    let gateway = dictionary_string(&ipv4, "Router").map(str::to_owned);
+    let mut service = None;
+    let mut is_wifi = false;
+    if let Some(id) = primary_id {
+        if let Ok(setup) = dynamic_store(&format!("Setup:/Network/Service/{id}")) {
+            service = dictionary_string(&setup, "UserDefinedName").map(str::to_owned);
+        }
+        if let Ok(iface_setup) = dynamic_store(&format!("Setup:/Network/Service/{id}/Interface")) {
+            is_wifi = dictionary_string(&iface_setup, "Hardware")
+                .is_some_and(|hw| hw.eq_ignore_ascii_case("AirPort"));
+        }
+    }
+    if !is_wifi {
+        is_wifi = service
+            .as_deref()
+            .is_some_and(|name| name.contains("Wi-Fi") || name.contains("AirPort"));
+    }
+
+    let mut ssid = None;
+    let mut ssid_redacted = false;
+    if is_wifi
+        && let Some(iface) = interface.as_deref()
+        && iface
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        if let Ok(airport) = dynamic_store(&format!("State:/Network/Interface/{iface}/AirPort")) {
+            let (found, redacted) = parse_airport_ssid(&airport);
+            ssid = found;
+            ssid_redacted = redacted;
+        }
+        if ssid.is_none()
+            && let Ok(output) = Command::new("/usr/sbin/ipconfig")
+                .args(["getsummary", iface])
+                .output()
+            && output.status.success()
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            let (found, redacted) = parse_ipconfig_ssid(&text);
+            if found.is_some() {
+                ssid = found;
+                ssid_redacted = false;
+            } else if redacted {
+                ssid_redacted = true;
+            }
+        }
+        if ssid.is_none() && !ssid_redacted {
+            // Active Wi-Fi without an unredacted SSID on macOS 14+ behaves as redacted.
+            ssid_redacted = gateway.is_some();
+        }
+    }
+
+    NetworkEnvironment {
+        service,
+        interface,
+        ssid,
+        gateway,
+        is_wifi,
+        ssid_redacted,
+    }
 }
 
 fn parse(service: &str, kind: ProxyKind, source: &str) -> Result<SavedProxy, VelaError> {
@@ -127,6 +233,47 @@ fn parse(service: &str, kind: ProxyKind, source: &str) -> Result<SavedProxy, Vel
     })
 }
 
+fn parse_bypass_output(source: &str) -> Vec<String> {
+    let mut domains = Vec::new();
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("There aren't any bypass domains") {
+            continue;
+        }
+        domains.push(trimmed.to_owned());
+    }
+    domains
+}
+
+fn current_bypass(service: &str) -> Result<SavedBypass, VelaError> {
+    let output = run(&["-getproxybypassdomains", service])?;
+    Ok(SavedBypass {
+        service: service.into(),
+        domains: parse_bypass_output(&output),
+    })
+}
+
+fn set_bypass(service: &str, domains: &[String]) -> Result<(), VelaError> {
+    if domains.is_empty() {
+        run(&["-setproxybypassdomains", service, "Empty"])?;
+        return Ok(());
+    }
+    let mut args = Vec::with_capacity(domains.len() + 2);
+    args.push("-setproxybypassdomains");
+    args.push(service);
+    for domain in domains {
+        let trimmed = domain.trim();
+        if is_valid_bypass_entry(trimmed) {
+            args.push(trimmed);
+        }
+    }
+    if args.len() == 2 {
+        args.push("Empty");
+    }
+    run(&args)?;
+    Ok(())
+}
+
 fn same_address(proxy: &SavedProxy, address: &ProxyAddress) -> bool {
     !proxy.authenticated
         && proxy.host == address.host
@@ -137,18 +284,19 @@ fn owns(proxy: &SavedProxy, address: &ProxyAddress) -> bool {
     proxy.enabled && same_address(proxy, address)
 }
 
-fn current_proxies() -> Result<Vec<SavedProxy>, VelaError> {
+fn current_proxies() -> Result<(Vec<String>, Vec<SavedProxy>), VelaError> {
+    let services = active_services()?;
     let mut current = Vec::new();
-    for service in active_services()? {
+    for service in &services {
         for kind in [
             ProxyKind::Web,
             ProxyKind::SecureWeb,
             ProxyKind::SocksFirewall,
         ] {
             let proxy = parse(
-                &service,
+                service,
                 kind,
-                &run(&[&format!("-get{}proxy", kind.name()), &service])?,
+                &run(&[&format!("-get{}proxy", kind.name()), service])?,
             )?;
             if proxy.authenticated {
                 return Err(VelaError::Unavailable(
@@ -158,7 +306,7 @@ fn current_proxies() -> Result<Vec<SavedProxy>, VelaError> {
             current.push(proxy);
         }
     }
-    Ok(current)
+    Ok((services, current))
 }
 
 fn set_proxy(proxy: &SavedProxy, address: &ProxyAddress) -> Result<(), VelaError> {
@@ -196,8 +344,27 @@ fn reconcile_plan(
     (previous, reapply)
 }
 
+fn reconcile_bypass_plan(
+    saved: &ProxyOwnership,
+    current: Vec<SavedBypass>,
+) -> (Vec<SavedBypass>, Vec<String>) {
+    let mut previous = saved.previous_bypass.clone();
+    let mut reapply = Vec::new();
+    for bypass in current {
+        if bypass.domains == saved.address.bypass {
+            continue;
+        }
+        if !previous.iter().any(|old| old.service == bypass.service) {
+            previous.push(bypass.clone());
+        }
+        reapply.push(bypass.service);
+    }
+    (previous, reapply)
+}
+
 fn restore(saved: &ProxyOwnership) -> Result<(), VelaError> {
     let mut error = None;
+    let mut restored_services = Vec::new();
     for proxy in &saved.previous {
         let result = (|| {
             let kind = proxy.kind.name();
@@ -208,6 +375,12 @@ fn restore(saved: &ProxyOwnership) -> Result<(), VelaError> {
             )?;
             if !owns(&current, &saved.address) {
                 return Ok(());
+            }
+            if !restored_services
+                .iter()
+                .any(|service| service == &proxy.service)
+            {
+                restored_services.push(proxy.service.clone());
             }
             // networksetup accepts an empty server and port zero for an unset proxy.
             let server = run(&[
@@ -223,6 +396,21 @@ fn restore(saved: &ProxyOwnership) -> Result<(), VelaError> {
                 if proxy.enabled { "on" } else { "off" },
             ])?;
             server?;
+            Ok::<_, VelaError>(())
+        })();
+        if let Err(e) = result {
+            error = Some(e);
+        }
+    }
+    for bypass in &saved.previous_bypass {
+        let result = (|| {
+            let current = current_bypass(&bypass.service)?;
+            let owned_service = restored_services
+                .iter()
+                .any(|service| service == &bypass.service);
+            if owned_service || current.domains == saved.address.bypass {
+                set_bypass(&bypass.service, &bypass.domains)?;
+            }
             Ok::<_, VelaError>(())
         })();
         if let Err(e) = result {
@@ -245,9 +433,15 @@ impl SystemProxy for PlatformSystemProxy {
         if owned.is_some() {
             return Ok(());
         }
+        let (services, previous) = current_proxies()?;
+        let mut previous_bypass = Vec::with_capacity(services.len());
+        for service in &services {
+            previous_bypass.push(current_bypass(service)?);
+        }
         let saved = ProxyOwnership {
             address: address.clone(),
-            previous: current_proxies()?,
+            previous,
+            previous_bypass,
         };
         save(&serde_json::to_vec(&saved).map_err(|_| VelaError::Response)?)?;
         let saved = owned.insert(saved);
@@ -258,6 +452,51 @@ impl SystemProxy for PlatformSystemProxy {
                 }
                 return Err(error);
             }
+        }
+        for bypass in &saved.previous_bypass {
+            if let Err(error) = set_bypass(&bypass.service, &address.bypass) {
+                if restore(saved).is_ok() {
+                    *owned = None;
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn update_bypass(
+        &self,
+        bypass: &[String],
+        save: &dyn Fn(&[u8]) -> Result<(), VelaError>,
+    ) -> Result<(), VelaError> {
+        let mut owned = self
+            .saved
+            .lock()
+            .map_err(|_| VelaError::Unavailable("proxy state lock failed".into()))?;
+        let Some(saved) = owned.as_mut() else {
+            return Ok(());
+        };
+        let services = active_services()?;
+        let mut previous_bypass = saved.previous_bypass.clone();
+        for service in &services {
+            if !previous_bypass
+                .iter()
+                .any(|entry| &entry.service == service)
+            {
+                previous_bypass.push(current_bypass(service)?);
+            }
+        }
+        let mut next_address = saved.address.clone();
+        next_address.bypass = bypass.to_vec();
+        let updated = ProxyOwnership {
+            address: next_address,
+            previous: saved.previous.clone(),
+            previous_bypass,
+        };
+        save(&serde_json::to_vec(&updated).map_err(|_| VelaError::Response)?)?;
+        *saved = updated;
+        for service in &services {
+            set_bypass(service, &saved.address.bypass)?;
         }
         Ok(())
     }
@@ -270,17 +509,27 @@ impl SystemProxy for PlatformSystemProxy {
         let Some(saved) = owned.as_mut() else {
             return Ok(());
         };
-        let (previous, reapply) = reconcile_plan(saved, current_proxies()?);
-        if previous != saved.previous {
+        let (services, current) = current_proxies()?;
+        let mut current_bypasses = Vec::with_capacity(services.len());
+        for service in &services {
+            current_bypasses.push(current_bypass(service)?);
+        }
+        let (previous, reapply) = reconcile_plan(saved, current);
+        let (previous_bypass, reapply_bypass) = reconcile_bypass_plan(saved, current_bypasses);
+        if previous != saved.previous || previous_bypass != saved.previous_bypass {
             let updated = ProxyOwnership {
                 address: saved.address.clone(),
                 previous,
+                previous_bypass,
             };
             save(&serde_json::to_vec(&updated).map_err(|_| VelaError::Response)?)?;
             *saved = updated;
         }
         for proxy in &reapply {
             set_proxy(proxy, &saved.address)?;
+        }
+        for service in &reapply_bypass {
+            set_bypass(service, &saved.address.bypass)?;
         }
         Ok(())
     }
@@ -330,6 +579,7 @@ mod tests {
         let owned = ProxyAddress {
             host: "127.0.0.1".into(),
             port: 7890,
+            bypass: vec!["localhost".into()],
         };
         let mut current = parse(
             "Wi-Fi",
@@ -359,8 +609,13 @@ mod tests {
             address: ProxyAddress {
                 host: "127.0.0.1".into(),
                 port: 7890,
+                bypass: vec!["127.0.0.1".into(), "localhost".into()],
             },
             previous: vec![previous.clone()],
+            previous_bypass: vec![SavedBypass {
+                service: "Wi-Fi".into(),
+                domains: vec!["*.local".into()],
+            }],
         };
         let disabled = SavedProxy {
             host: "127.0.0.1".into(),
@@ -385,5 +640,47 @@ mod tests {
             reconcile_plan(&monitored, vec![changed.clone(), ethernet.clone()]);
         assert_eq!(restore, vec![changed.clone(), ethernet.clone()]);
         assert_eq!(reapply, vec![changed, ethernet]);
+
+        let (prev_bypass, reapply_bypass) = reconcile_bypass_plan(
+            &monitored,
+            vec![
+                SavedBypass {
+                    service: "Wi-Fi".into(),
+                    domains: vec!["127.0.0.1".into()],
+                },
+                SavedBypass {
+                    service: "Ethernet".into(),
+                    domains: vec![],
+                },
+            ],
+        );
+        assert_eq!(prev_bypass.len(), 2);
+        assert_eq!(reapply_bypass, vec!["Wi-Fi", "Ethernet"]);
+    }
+
+    #[test]
+    fn parses_bypass_domains_legacy_journal_and_ssid_redaction() -> Result<(), VelaError> {
+        assert!(parse_bypass_output("There aren't any bypass domains set on Wi-Fi.\n").is_empty());
+        assert_eq!(
+            parse_bypass_output("*.local\n169.254/16\n"),
+            vec!["*.local", "169.254/16"]
+        );
+
+        let legacy = br#"{"address":{"host":"127.0.0.1","port":7890},"previous":[]}"#;
+        let decoded: ProxyOwnership =
+            serde_json::from_slice(legacy).map_err(|_| VelaError::Response)?;
+        assert!(decoded.address.bypass.is_empty());
+        assert!(decoded.previous_bypass.is_empty());
+
+        assert_eq!(parse_ipconfig_ssid("  SSID : <redacted>\n"), (None, true));
+        assert_eq!(
+            parse_ipconfig_ssid("  SSID : Vela-Lab\n"),
+            (Some("Vela-Lab".into()), false)
+        );
+        assert_eq!(
+            parse_airport_ssid("  SSID_STR : Home-5G\n"),
+            (Some("Home-5G".into()), false)
+        );
+        Ok(())
     }
 }

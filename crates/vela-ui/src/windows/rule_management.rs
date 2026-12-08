@@ -1,4 +1,4 @@
-use super::{Locale, Text, bytes, card, column, control, data_text, muted, row, t};
+use super::{Locale, Text, bytes, card, column, control, data_text, error_text, muted, row, t};
 use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
@@ -23,13 +23,21 @@ pub(super) struct RulesView {
     see_providers: bool,
     testing: bool,
     preview: Option<Result<RulePreview, VelaError>>,
+    exporting: bool,
+    export: Option<Result<(), String>>,
+    cached_snapshot_ptr: usize,
+    cached_types: BTreeSet<String>,
+    cached_filter_key: (usize, Option<String>, String),
+    cached_visible: Vec<usize>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl RulesView {
     pub(super) fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
-        cx.observe(&stores.rules, |_, _, cx| cx.notify()).detach();
-        cx.observe(&stores.settings, |_, _, cx| cx.notify())
-            .detach();
+        let subscriptions = vec![
+            cx.observe(&stores.rules, |_, _, cx| cx.notify()),
+            cx.observe(&stores.settings, |_, _, cx| cx.notify()),
+        ];
         Self {
             stores,
             inputs: None,
@@ -39,7 +47,45 @@ impl RulesView {
             see_providers: false,
             testing: false,
             preview: None,
+            exporting: false,
+            export: None,
+            cached_snapshot_ptr: 0,
+            cached_types: BTreeSet::new(),
+            cached_filter_key: (0, None, String::new()),
+            cached_visible: Vec::new(),
+            _subscriptions: subscriptions,
         }
+    }
+
+    fn export(&mut self, rules: Vec<Rule>, cx: &mut Context<Self>) {
+        if self.exporting || rules.is_empty() {
+            return;
+        }
+        let destination =
+            cx.prompt_for_new_path(std::path::Path::new("."), Some("vela-rules.yaml"));
+        let runtime = self.stores.runtime.clone();
+        self.exporting = true;
+        self.export = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = match destination.await {
+                Ok(Ok(Some(path))) => Some(
+                    runtime
+                        .export_rules(path, rules)
+                        .await
+                        .map_err(|error| error.to_string()),
+                ),
+                Ok(Ok(None)) => None,
+                Ok(Err(error)) => Some(Err(error.to_string())),
+                Err(_) => None,
+            };
+            let _ = view.update(cx, |view, cx| {
+                view.exporting = false;
+                view.export = result;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn test(&mut self, cx: &mut Context<Self>) {
@@ -77,26 +123,31 @@ impl RulesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<InputState>, Entity<InputState>) {
-        let inputs = self.inputs.get_or_insert_with(|| {
+        let inputs = if let Some(existing) = &self.inputs {
+            existing.clone()
+        } else {
             let search = cx.new(|cx| InputState::new(window, cx));
             let target = cx.new(|cx| InputState::new(window, cx));
-            cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            })
-            .detach();
-            cx.subscribe(&target, |view, _, event: &InputEvent, cx| match event {
-                InputEvent::Change => {
-                    view.preview = None;
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. } => view.test(cx),
-                _ => {}
-            })
-            .detach();
+            self._subscriptions
+                .push(cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }));
+            self._subscriptions
+                .push(
+                    cx.subscribe(&target, |view, _, event: &InputEvent, cx| match event {
+                        InputEvent::Change => {
+                            view.preview = None;
+                            cx.notify();
+                        }
+                        InputEvent::PressEnter { .. } => view.test(cx),
+                        _ => {}
+                    }),
+                );
+            self.inputs = Some((search.clone(), target.clone()));
             (search, target)
-        });
+        };
         if self.input_locale != Some(locale) {
             inputs.0.update(cx, |state, cx| {
                 state.set_placeholder(t(locale, Text::SearchRules), window, cx)
@@ -173,7 +224,7 @@ impl RulesView {
                     panel = panel.child(muted(t(locale, Text::RuleNoMatch), cx));
                 }
             }
-            Some(Err(error)) => panel = panel.child(muted(error.to_string(), cx)),
+            Some(Err(error)) => panel = panel.child(error_text(error.to_string(), cx)),
             None => {}
         }
         div().child(panel).flex_none()
@@ -181,18 +232,24 @@ impl RulesView {
 }
 
 fn result_line(label: Text, rule: &Rule, locale: Locale, cx: &App) -> Div {
-    column().gap_1().child(muted(t(locale, label), cx)).child(
-        row()
-            .text_sm()
-            .child(
-                div()
-                    .text_color(cx.theme().accent_foreground)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(rule.policy.clone()),
-            )
-            .child(data_text(rule.kind.clone(), cx))
-            .child(data_text(rule.payload.clone(), cx).truncate()),
-    )
+    column()
+        .gap_1()
+        .min_w_0()
+        .child(muted(t(locale, label), cx))
+        .child(
+            row()
+                .flex_wrap()
+                .min_w_0()
+                .text_sm()
+                .child(
+                    div()
+                        .text_color(cx.theme().accent_foreground)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(rule.policy.clone()),
+                )
+                .child(data_text(rule.kind.clone(), cx))
+                .child(data_text(rule.payload.clone(), cx).min_w_0().truncate()),
+        )
 }
 
 impl Render for RulesView {
@@ -227,33 +284,44 @@ impl Render for RulesView {
         }
         let (search, target) = self.inputs(locale, window, cx);
         let snapshot = self.stores.rules.read(cx).0.clone();
-        let types: BTreeSet<_> = snapshot
-            .rules
-            .iter()
-            .map(|rule| rule.kind.clone())
-            .collect();
+        let snapshot_ptr = Arc::as_ptr(&snapshot) as usize;
+        if self.cached_snapshot_ptr != snapshot_ptr {
+            self.cached_types = snapshot
+                .rules
+                .iter()
+                .map(|rule| rule.kind.clone())
+                .collect();
+            self.cached_snapshot_ptr = snapshot_ptr;
+        }
+        let types = self.cached_types.clone();
         let active_type = self
             .rule_type
             .as_deref()
             .filter(|kind| types.contains(*kind));
         let query = search.read(cx).value().trim().to_lowercase();
-        let visible: Vec<_> = snapshot
-            .rules
-            .iter()
-            .enumerate()
-            .filter_map(|(index, rule)| {
-                if active_type.is_none_or(|kind| kind == rule.kind)
-                    && (query.is_empty()
-                        || [&rule.kind, &rule.payload, &rule.policy]
-                            .into_iter()
-                            .any(|text| text.to_lowercase().contains(&query)))
-                {
-                    Some(index)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let filter_key = (snapshot_ptr, active_type.map(str::to_owned), query);
+        if self.cached_filter_key != filter_key {
+            let query_ref = filter_key.2.as_str();
+            self.cached_visible = snapshot
+                .rules
+                .iter()
+                .enumerate()
+                .filter_map(|(index, rule)| {
+                    if active_type.is_none_or(|kind| kind == rule.kind)
+                        && (query_ref.is_empty()
+                            || [&rule.kind, &rule.payload, &rule.policy]
+                                .into_iter()
+                                .any(|text| text.to_lowercase().contains(query_ref)))
+                    {
+                        Some(index)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            self.cached_filter_key = filter_key;
+        }
+        let visible = self.cached_visible.clone();
         let count = visible.len();
         let owner = cx.entity().downgrade();
         let filter = Button::new("rule-type-filter")
@@ -295,6 +363,10 @@ impl Render for RulesView {
             .bg(cx.theme().group_box)
             .rounded(px(8.))
             .overflow_hidden();
+        let export_rules: Vec<Rule> = visible
+            .iter()
+            .filter_map(|index| snapshot.rules.get(*index).cloned())
+            .collect();
         let table = if visible.is_empty() {
             table.child(div().p_3().child(muted(t(locale, Text::RuleNoResults), cx)))
         } else {
@@ -304,8 +376,13 @@ impl Render for RulesView {
                         t(locale, Text::RuleType).into(),
                         t(locale, Text::RuleDestination).into(),
                         t(locale, Text::Policy).into(),
+                        true,
+                        cx,
                     )
                     .bg(cx.theme().list_head)
+                    .font_weight(FontWeight::MEDIUM)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
                     .text_color(cx.theme().muted_foreground),
                 )
                 .child(
@@ -317,12 +394,17 @@ impl Render for RulesView {
                                         rule.kind.clone(),
                                         rule.payload.clone(),
                                         rule.policy.clone(),
+                                        false,
+                                        cx,
                                     )
+                                    .bg(if index.is_multiple_of(2) {
+                                        cx.theme().colors.list
+                                    } else {
+                                        cx.theme().list_even
+                                    })
+                                    .hover(|row| row.bg(cx.theme().list_hover))
                                     .when(rule.disabled, |row| {
                                         row.text_color(cx.theme().muted_foreground)
-                                    })
-                                    .when(index % 2 == 1, |row| {
-                                        row.bg(cx.theme().muted.opacity(0.52))
                                     })
                                 })
                             })
@@ -331,36 +413,89 @@ impl Render for RulesView {
                     .size_full(),
                 )
         };
-        base.child(self.test_panel(target, locale, cx))
-            .child(
+        let mut content =
+            base.child(self.test_panel(target, locale, cx)).child(
                 row()
+                    .flex_wrap()
                     .flex_none()
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(140.))
                             .child(Input::new(&search).id("rule-search").small()),
                     )
                     .child(filter)
+                    .child(
+                        Button::new("export-rules")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Download)
+                            .label(t(locale, Text::ExportRules))
+                            .disabled(self.exporting || export_rules.is_empty())
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.export(export_rules.clone(), cx)
+                            })),
+                    )
                     .child(
                         data_text(count.to_string(), cx)
                             .text_sm()
                             .text_color(cx.theme().muted_foreground),
                     ),
-            )
-            .child(table)
+            );
+        if let Some(result) = &self.export {
+            content = content.child(
+                div()
+                    .flex_none()
+                    .text_sm()
+                    .text_color(if result.is_ok() {
+                        cx.theme().success
+                    } else {
+                        cx.theme().danger
+                    })
+                    .child(
+                        result
+                            .as_ref()
+                            .map(|_| t(locale, Text::RulesExported))
+                            .unwrap_or_else(|err| err)
+                            .to_owned(),
+                    ),
+            );
+        }
+        content.child(table)
     }
 }
 
-fn rule_row(kind: String, target: String, policy: String) -> Div {
+fn rule_row(kind: String, target: String, policy: String, header: bool, cx: &App) -> Div {
+    let policy_color = if header {
+        cx.theme().muted_foreground
+    } else if policy.eq_ignore_ascii_case("DIRECT") {
+        cx.theme().success
+    } else if policy.eq_ignore_ascii_case("REJECT") || policy.eq_ignore_ascii_case("REJECT-DROP") {
+        cx.theme().danger
+    } else {
+        cx.theme().accent_foreground
+    };
+    let destination = if header {
+        div().flex_1().min_w_0().truncate().child(target)
+    } else {
+        data_text(target, cx).flex_1().min_w_0().truncate()
+    };
     row()
-        .h(px(28.))
+        .h(px(33.))
         .w_full()
         .px_3()
-        .text_size(px(12.))
+        .text_size(px(13.5))
         .flex_none()
-        .child(div().w(px(132.)).truncate().child(kind))
-        .child(div().flex_1().min_w_0().truncate().child(target))
-        .child(div().w(px(132.)).truncate().child(policy))
+        .child(div().w(px(148.)).truncate().child(kind))
+        .child(destination)
+        .child(
+            div()
+                .w(px(148.))
+                .truncate()
+                .text_color(policy_color)
+                .when(!header, |cell| cell.font_weight(FontWeight::MEDIUM))
+                .child(policy),
+        )
 }
 
 pub(super) struct ProvidersView {
@@ -369,16 +504,19 @@ pub(super) struct ProvidersView {
     pending: bool,
     data: Arc<Vec<Provider>>,
     error: Option<VelaError>,
+    _subscription: Subscription,
 }
 
 impl ProvidersView {
     pub(super) fn new(kind: ProviderKind, stores: AppStores, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&stores.settings, |_, _, cx| cx.notify());
         let mut view = Self {
             stores,
             kind,
             pending: false,
             data: Arc::default(),
             error: None,
+            _subscription: subscription,
         };
         view.load(None, cx);
         view
@@ -434,7 +572,7 @@ impl Render for ProvidersView {
             .min_h_0()
             .child(row().justify_end().flex_none().child(refresh));
         if let Some(error) = &self.error {
-            view = view.child(muted(error.to_string(), cx));
+            view = view.child(error_text(error.to_string(), cx));
         } else if data.is_empty() && !pending {
             view = view.child(muted(t(locale, Text::NoProviders), cx));
         }
@@ -450,22 +588,25 @@ impl Render for ProvidersView {
             .child(
                 provider_row()
                     .bg(cx.theme().list_head)
+                    .font_weight(FontWeight::MEDIUM)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
                     .text_color(cx.theme().muted_foreground)
                     .child(div().flex_1().child(t(locale, Text::ProviderName)))
                     .child(div().w(px(154.)).child(t(locale, Text::ProviderSource)))
                     .child(
                         div()
-                            .w(px(52.))
+                            .w(px(56.))
                             .text_right()
                             .child(t(locale, Text::ProviderCount)),
                     )
                     .child(
                         div()
-                            .w(px(126.))
+                            .w(px(136.))
                             .text_right()
                             .child(t(locale, Text::ProviderUpdated)),
                     )
-                    .child(div().w(px(70.))),
+                    .child(div().w(px(34.))),
             );
         view.child(
             panel.child(
@@ -498,20 +639,23 @@ impl Render for ProvidersView {
                                             ),
                                             cx,
                                         )
-                                        .text_size(px(10.))
+                                        .text_size(px(12.))
                                         .text_color(cx.theme().muted_foreground)
                                         .truncate(),
                                     );
                                 }
                                 provider_row()
-                                    .when(index % 2 == 1, |row| {
-                                        row.bg(cx.theme().muted.opacity(0.52))
+                                    .bg(if index.is_multiple_of(2) {
+                                        cx.theme().colors.list
+                                    } else {
+                                        cx.theme().list_even
                                     })
+                                    .hover(|row| row.bg(cx.theme().list_hover))
                                     .child(identity)
                                     .child(div().w(px(154.)).truncate().child(source))
                                     .child(
                                         data_text(provider.count.to_string(), cx)
-                                            .w(px(52.))
+                                            .w(px(56.))
                                             .text_right(),
                                     )
                                     .child(
@@ -519,14 +663,15 @@ impl Render for ProvidersView {
                                             provider.updated.clone().unwrap_or_else(|| "—".into()),
                                             cx,
                                         )
-                                        .w(px(126.))
+                                        .w(px(136.))
+                                        .truncate()
                                         .text_right(),
                                     )
                                     .child(
                                         Button::new(("update-provider", index))
                                             .xsmall()
                                             .ghost()
-                                            .w(px(70.))
+                                            .w(px(34.))
                                             .icon(IconName::RefreshCw)
                                             .tooltip(t(locale, Text::Refresh))
                                             .accessibility_label(t(locale, Text::Refresh))
@@ -549,9 +694,9 @@ impl Render for ProvidersView {
 
 fn provider_row() -> Div {
     row()
-        .h(px(40.))
+        .h(px(46.))
         .w_full()
         .px_3()
-        .text_size(px(12.))
+        .text_size(px(13.5))
         .flex_none()
 }

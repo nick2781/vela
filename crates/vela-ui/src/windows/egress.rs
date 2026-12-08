@@ -1,4 +1,4 @@
-use super::{Locale, Text, card, column, data_text, muted, row, t};
+use super::{Locale, Text, card, column, data_text, error_text, muted, row, t};
 use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
@@ -14,16 +14,17 @@ pub(super) struct EgressView {
     stores: AppStores,
     pending: bool,
     result: Option<Result<EgressReport, VelaError>>,
+    _subscription: Subscription,
 }
 
 impl EgressView {
     pub(super) fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
-        cx.observe(&stores.settings, |_, _, cx| cx.notify())
-            .detach();
+        let subscription = cx.observe(&stores.settings, |_, _, cx| cx.notify());
         Self {
             stores,
             pending: false,
             result: None,
+            _subscription: subscription,
         }
     }
 
@@ -53,13 +54,13 @@ impl Render for EgressView {
         let state = self.stores.settings.read(cx).snapshot.clone();
         let sharing = state.lan_proxy.is_some();
         let stores = self.stores.clone();
-        let mut panel = card(cx).p_3().gap_2().flex_none().child(
+        let mut panel = card(cx).p_4().gap_3().flex_none().child(
             row()
                 .justify_between()
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_sm()
+                        .text_size(px(15.))
                         .child(t(locale, Text::Egress)),
                 )
                 .child(
@@ -85,7 +86,7 @@ impl Render for EgressView {
                         .child(
                             Button::new("check-egress")
                                 .small()
-                                .icon(IconName::Globe)
+                                .icon(IconName::Radar)
                                 .label(t(
                                     locale,
                                     if self.pending {
@@ -114,7 +115,7 @@ impl Render for EgressView {
                         .test_support(),
                 )
             }
-            Some(Err(error)) => panel = panel.child(muted(error.to_string(), cx)),
+            Some(Err(error)) => panel = panel.child(error_text(error.to_string(), cx)),
             None => {}
         }
         panel
@@ -170,16 +171,18 @@ fn lan_details(proxy: &LanProxy, locale: Locale, cx: &App) -> Div {
                                 .truncate(),
                         ),
                 )
-                .child(muted(t(locale, Text::LanHint), cx).text_size(px(11.)))
+                .child(muted(t(locale, Text::LanHint), cx).text_size(px(12.5)))
                 .child(
-                    Button::new("copy-lan-url")
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::Copy)
-                        .label(t(locale, Text::LanCopy))
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))
-                        }),
+                    row().child(
+                        Button::new("copy-lan-url")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Copy)
+                            .label(t(locale, Text::LanCopy))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))
+                            }),
+                    ),
                 ),
         )
 }
@@ -234,7 +237,7 @@ fn report_result(report: &EgressReport, locale: Locale, cx: &App) -> Div {
             content = content.child(
                 row()
                     .child(muted(t(locale, Text::ExitAddress), cx))
-                    .child(muted(error.to_string(), cx)),
+                    .child(error_text(error.to_string(), cx)),
             )
         }
     }
@@ -253,21 +256,21 @@ fn report_result(report: &EgressReport, locale: Locale, cx: &App) -> Div {
                 }
             };
             column()
-                .gap_1()
-                .p_2()
-                .min_w(px(130.))
+                .gap_1p5()
+                .p_3()
+                .min_w(px(140.))
                 .flex_1()
-                .rounded(px(6.))
+                .rounded(px(8.))
                 .bg(cx.theme().muted)
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(13.5))
                         .font_weight(FontWeight::MEDIUM)
                         .child(check.service),
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(12.5))
                         .text_color(color)
                         .child(t(locale, label)),
                 )
@@ -279,13 +282,13 @@ fn report_result(report: &EgressReport, locale: Locale, cx: &App) -> Div {
                         ),
                         cx,
                     )
-                    .text_size(px(10.))
+                    .text_size(px(12.))
                     .text_color(cx.theme().muted_foreground),
                 )
         }));
     content
         .child(checks)
-        .child(muted(t(locale, Text::EgressHint), cx).text_size(px(11.)))
+        .child(muted(t(locale, Text::EgressHint), cx).text_size(px(12.5)))
 }
 
 fn fact(label: &str, value: String, cx: &App) -> Div {
