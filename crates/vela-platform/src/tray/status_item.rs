@@ -18,6 +18,20 @@ fn button(tray: &TrayIcon) -> Option<Retained<NSStatusBarButton>> {
     tray.ns_status_item()?.button(main)
 }
 
+fn opacity(proxy_active: bool) -> f64 {
+    if proxy_active { 1. } else { 0.5 }
+}
+
+pub(super) fn set_proxy_active(tray: &TrayIcon, active: bool) {
+    if let Some(button) = button(tray) {
+        button.setAlphaValue(opacity(active));
+    }
+}
+
+pub(super) fn shows_proxy_activity(tray: &TrayIcon, active: bool) -> bool {
+    button(tray).is_some_and(|button| button.alphaValue() == opacity(active))
+}
+
 pub(super) struct Appearance {
     base: Retained<NSImage>,
     displayed: Option<RenderedStatus>,
@@ -31,6 +45,7 @@ struct RenderedStatus {
 
 impl Appearance {
     pub(super) fn new(tray: &TrayIcon) -> Option<Self> {
+        set_proxy_active(tray, false);
         Some(Self {
             base: button(tray)?.image()?,
             displayed: None,
@@ -94,9 +109,10 @@ fn status_image(
         let font = NSFont::monospacedDigitSystemFontOfSize_weight(9., 0.15);
         [with_font(upload, &font), with_font(download, &font)]
     });
-    let width = lines.as_ref().map_or(badge_end, |lines| {
-        rate_x + lines[0].size().width.max(lines[1].size().width).max(39.)
+    let rate_end = lines.as_ref().map_or(badge_end, |lines| {
+        rate_x + lines[0].size().width.max(lines[1].size().width).ceil()
     });
+    let width = rate_end + 1.;
     let glyph = with_font(
         match mode {
             OutboundMode::Direct => "D",
@@ -132,7 +148,8 @@ fn status_image(
         context.restoreGraphicsState();
         if let Some(lines) = &lines {
             for (line, y) in lines.iter().zip([height * 0.76, height * 0.24]) {
-                line.drawAtPoint(NSPoint::new(rate_x, y - line.size().height * 0.5));
+                let size = line.size();
+                line.drawAtPoint(NSPoint::new(rate_end - size.width, y - size.height * 0.5));
             }
         }
         Bool::YES

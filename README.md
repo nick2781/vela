@@ -11,7 +11,8 @@ A native, Surge-inspired desktop proxy and network observability client for **Mi
 
 The macOS client supports a managed Mihomo core, subscriptions and local
 profiles, system proxy, a native menu bar, and an independent Dashboard.
-Windows native acceptance and privileged TUN are pending. See the
+The macOS bundle includes the privileged helper for Enhanced Mode. Windows
+native acceptance is pending. See the
 [phase-by-phase implementation status](docs/SPEC.md#实施进度).
 
 ### macOS quick start
@@ -38,14 +39,19 @@ The System Proxy switch routes apps that follow macOS proxy settings. Use
 Cmd+Q to quit and restore the prior system proxy configuration.
 Enable System Proxy Guard in Settings if you want Vela to reapply its
 settings when the active network changes or the proxy is turned off elsewhere.
+Enhanced Mode uses a separate TUN switch. The first enable on macOS may ask
+for administrator approval to install Clash Verge Service. In this mode Vela
+uses the service's approved stable Mihomo core. Turn off Enhanced Mode to
+return to the regular sidecar and its configured core.
 
 Dashboard opens directly on recent requests. Logs & Tools includes DNS,
 cache controls and Hosts overrides. Overview has exit IP and service checks
 and can share a separately authenticated HTTP proxy on your local network.
 Settings remembers appearance, language and menu bar preferences. It can
 download and verify Stable or Alpha Mihomo or use a custom executable.
-On macOS, the menu bar badge shows the outbound mode, with upload above
-download on its right. Settings can hide the rates. Closing the main window
+On macOS, the menu bar badge shows the outbound mode. Upload and download are
+stacked on its right and share a right edge. The rate column fits the longer
+line. Settings can hide the rates. Closing the main window
 with background operation enabled leaves Vela in the menu bar. Activity has
 separate switches for System Proxy and Enhanced Mode.
 
@@ -99,7 +105,8 @@ Set `VELA_HOME` to override Vela's isolated data directory. Profiles accepts
 HTTP(S) subscription URLs and absolute local YAML paths; activate an imported
 profile to validate and reload it. Managed cores use `bin/mihomo` (or
 `bin/mihomo-alpha` with `--alpha`) under Vela's data directory unless `--core`
-supplies a custom executable. Managed TUN awaits privileged Service integration.
+supplies a custom executable. Use the macOS app bundle to install the Enhanced
+Mode helper on first use.
 
 Apple Silicon macOS packaging, native startup, and real system proxy forwarding
 and restoration passed. Windows native acceptance remains pending.

@@ -20,7 +20,7 @@ use vela_domain::*;
 
 pub const MAX_BODY: usize = 16 * 1024 * 1024;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ControllerEndpoint {
     Http(url::Url),
     Unix(PathBuf),
@@ -244,6 +244,15 @@ impl MihomoClient {
             Method::PUT,
             "/configs?force=true",
             Some(json!({"payload": payload})),
+        )
+        .await
+        .map(|_| ())
+    }
+    pub async fn reload_path(&self, path: &str) -> Result<(), VelaError> {
+        self.request(
+            Method::PUT,
+            "/configs?force=true",
+            Some(json!({"path": path})),
         )
         .await
         .map(|_| ())

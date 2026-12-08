@@ -3,6 +3,9 @@ mod editor;
 mod profiles;
 mod script;
 pub use editor::{compose_documents, effective_preview, encode_yaml};
+pub fn decode_yaml(source: &str) -> Result<serde_json::Value, VelaError> {
+    editor::parse_yaml(source).map_err(|(message, _)| VelaError::Configuration(message))
+}
 pub use profiles::*;
 use std::path::PathBuf;
 use vela_domain::VelaError;

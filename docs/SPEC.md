@@ -13,7 +13,7 @@
 | Phase 0 · 基础 | 8 个 crate、统一 lints、`gpui-kit` 0.13.0、7 个 Store、七页主窗口、中英双语、主题切换、独立 Dashboard 和离线 Mock。Apple Silicon 已完成原生启动检查。 | Windows 原生界面验收。 |
 | Phase 1 · 代理闭环 | HTTP/WS、Unix Socket 和 Windows Named Pipe 客户端，Sidecar 启停、订阅和本地配置管理、策略组切换与测速。Apple Silicon 已用真实 Mihomo 验证订阅测试源、配置热重载、直连与拒绝转发、系统代理恢复。已有六个核心 crate 的 Windows MSVC 目标检查记录。 | Windows 全量构建与 Named Pipe、托盘和系统代理的原生联调。真实外网订阅和节点仍需可用测试源。 |
 | Phase 2 · 监控和工具 | 主窗口总览、独立 Dashboard 的请求、详情、流量、DNS 与日志，双语命令面板。YAML/JS 编辑、诊断、规则预览、规则和节点提供器、DNS/Hosts/FakeIP、Clash Verge Rev 只读导入、出口 IP 和服务端点检测、带认证的 LAN 二维码分享已接入。Apple Silicon 已验证配置校验与回滚、提供器刷新、Hosts 映射和 LAN 转发。 | Clash Verge Rev 的独立规则、节点和策略组列表覆写仍需人工合并。服务检测目前验证端点响应，账号和播放能力待单独验证。 |
-| Phase 3 · macOS 系统集成 | 菜单栏双行速率与策略切换、关窗保活、Dock 控制、登录项、单实例数据锁、订阅链接确认、系统代理守护及崩溃后恢复、Stable/Alpha 内核校验与切换。活动页独立显示系统代理和增强模式。登录项在测试应用包中验证了注册和撤销。 | 特权 Service 与托管 TUN、Wi-Fi SSID 联动、系统代理 Bypass 设置、Windows 对应集成及 macOS 登录后的实际自动启动验收。 |
+| Phase 3 · macOS 系统集成 | 菜单栏双行速率与策略切换、关窗保活、Dock 控制、登录项、单实例数据锁、订阅链接确认、系统代理守护及崩溃后恢复、Stable/Alpha 内核校验与切换。主窗口独立显示系统代理和增强模式。Apple Silicon 已验证 Clash Verge Service 授权、托管 TUN 转发，以及系统代理和 TUN 同时开启。登录项在测试应用包中验证了注册和撤销。 | 服务卸载和更新、Wi-Fi SSID 联动、系统代理 Bypass 设置、Windows 对应集成及 macOS 登录后的实际自动启动验收。 |
 | Phase 4 · 稳定性和交付 | 已验证损坏的配置索引与代理状态恢复，以及 10,000 条历史输入、5,000 条日志和 200 个节点的 macOS 高压 Mock。GitHub Actions 已验证通过 tag 构建两种架构的 DMG，`v0.1.0` 重发使用双架构 CI 产物。 | 长时间内存和后台空闲性能验收、完整的用户备份恢复界面、Apple 公证、Intel 真机运行和 Windows 安装包。 |
 
 验收命令与检查记录见[实施与验证记录](IMPLEMENTATION.md)。当前构建和安装包分别在 [GitHub Actions](https://github.com/nick2781/vela/actions/workflows/macos.yml) 与 [GitHub Releases](https://github.com/nick2781/vela/releases) 查看。
@@ -136,7 +136,7 @@ flowchart TD
 ### 4.2 主窗口布局（Main Window，默认 `1180×760`，最小 `920×620`）
 - **顶部融合标题栏（`40px`）**：
   - macOS 融合红绿灯（左侧留白）；Windows 隐藏原生边框并自绘右侧窗口控制按钮与可拖拽区。
-  - 集成最高频控件：Profile 切换器、Outbound Mode 分段控件（`Direct | Rule | Global`）、`System Proxy` & `Enhanced (TUN)` 胶囊开关、实时 `↑/↓` 速率胶囊（点击打开独立 Dashboard）、主题/语言快捷入口。
+  - 标题栏提供 Profile 切换和命令面板。右侧以圆角胶囊显示出站模式，以及独立的 `System Proxy` 和 `Enhanced Mode` 开关。开启时用绿色底色和状态点显示。主题和语言位于设置，实时速率位于活动页和菜单栏。
 - **左侧导航栏（`210px`，可折叠）**：
   - `Overview`（总览）、`Policy`（策略组）、`Requests`（实时请求 + 活跃数角标）、`Rules`（规则与测试）、`Profiles`（配置与编辑器）、`Logs & Tools`（日志与网络工具）
   - 底部固定：`Dashboard`（打开独立监控窗）、`Settings`、内核状态小灯（模式 + Mihomo 版本）。
@@ -179,7 +179,7 @@ flowchart TD
 
 ### 4.5 系统托盘 / 菜单栏（macOS + Windows）
 - 在 `vela-platform::tray` 使用 `tray-icon` + `muda` 封装，在 `gpui_kit::application().run` 主线程内初始化。
-- **macOS**：后台常驻时关闭主窗口会隐藏 Dock 图标，重新打开时按外观设置恢复。菜单栏图标用 D、R、G 角标显示出站模式，右侧用系统字体按上行、下行两行显示实时速率，支持隐藏速率并按约 1Hz 更新。原生菜单提供模式、策略、独立的系统代理和增强模式、主窗口、Dashboard、订阅更新与退出。
+- **macOS**：后台常驻时关闭主窗口会隐藏 Dock 图标，重新打开时按外观设置恢复。菜单栏图标用 D、R、G 角标显示出站模式。右侧用系统字体显示上行和下行，两行共享右边缘，宽度随较长的一行伸缩。系统代理和增强模式均关闭时，菜单栏项以半透明显示。支持隐藏速率并按约 1Hz 更新。原生菜单提供模式、策略、独立的系统代理和增强模式、主窗口、Dashboard、订阅更新与退出。
 - **Windows**：托盘图标状态切换 + Tooltip 网速显示 + 左键唤起主窗口（或可选任务栏无边框 Quick Popover）+ 右键原生菜单。
 
 ### 4.6 全局快捷键 & Command Palette

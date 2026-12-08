@@ -1,4 +1,6 @@
-//! Core ownership contracts. Privileged service integration follows in Phase 3.
+//! Ownership of user sidecars and privileged Mihomo sessions.
+#[cfg(target_os = "macos")]
+pub mod enhanced;
 mod sidecar;
 mod updates;
 pub use sidecar::*;

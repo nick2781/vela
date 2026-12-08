@@ -1,0 +1,179 @@
+use super::{Live, disk};
+use serde_json::{Value, json};
+use std::path::Path;
+use vela_domain::{OutboundMode, ProxySnapshot, VelaError};
+use vela_mihomo::{ControllerEndpoint, MihomoClient};
+use vela_service::enhanced::{SESSION_FILE, Service, Session};
+
+pub(super) fn configuration(payload: &str, mode: OutboundMode) -> Result<Value, VelaError> {
+    let mut config = vela_config::decode_yaml(payload)?;
+    let map = config
+        .as_object_mut()
+        .ok_or_else(|| VelaError::Configuration("Mihomo configuration must be a mapping".into()))?;
+    let tun = map.entry("tun").or_insert_with(|| json!({}));
+    let tun = tun.as_object_mut().ok_or_else(|| {
+        VelaError::Configuration("Enhanced Mode requires a TUN configuration mapping".into())
+    })?;
+    tun.insert("enable".into(), json!(true));
+    tun.insert("auto-route".into(), json!(true));
+    tun.insert("auto-detect-interface".into(), json!(true));
+    tun.entry("stack").or_insert_with(|| json!("mixed"));
+    map.insert("mode".into(), json!(mode));
+    Ok(config)
+}
+
+pub(super) async fn recover(home: &Path) -> Result<(), VelaError> {
+    let journal = home.join(SESSION_FILE);
+    let data = match tokio::fs::read(&journal).await {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(VelaError::Io(error.kind().to_string())),
+    };
+    let session: Session = serde_json::from_slice(&data)
+        .map_err(|_| VelaError::Configuration("Enhanced Mode recovery file is invalid".into()))?;
+    session.stop().await?;
+    remove_journal(&journal).await
+}
+
+async fn remove_journal(path: &Path) -> Result<(), VelaError> {
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(VelaError::Io(error.kind().to_string())),
+    }
+}
+
+impl Live {
+    pub(super) async fn set_enhanced(&mut self, enabled: bool) -> Result<(), VelaError> {
+        if enabled == self.enhanced.is_some() {
+            return self.refresh().await;
+        }
+        let selection = self.proxies.clone();
+        let mode = self.settings.mode;
+        if !enabled {
+            self.stop_enhanced().await?;
+            return self.resume_sidecar(mode, &selection).await;
+        }
+        let repo = self.repo.clone();
+        let config = disk(move || {
+            let payload = repo.runtime_payload()?.ok_or_else(|| {
+                VelaError::Unavailable(
+                    "Start the Vela sidecar before enabling Enhanced Mode".into(),
+                )
+            })?;
+            configuration(&payload, mode)
+        })
+        .await?;
+        let mut session = Service::prepare(self.repo.root()).await?.session();
+        let client = MihomoClient::new(ControllerEndpoint::Unix(session.endpoint()), None)?;
+        let sidecar = self.core.as_mut().ok_or(VelaError::CommandUnavailable)?;
+        let journal = self.repo.root().join(SESSION_FILE);
+        let bytes = serde_json::to_vec(&session).map_err(|_| {
+            VelaError::Configuration("Could not record the Enhanced Mode session".into())
+        })?;
+        disk(move || vela_config::write_atomic(&journal, &bytes)).await?;
+
+        let result = async {
+            sidecar.stop().await?;
+            session.start(config).await
+        }
+        .await;
+        self.enhanced = Some(session);
+        let result = async {
+            result?;
+            self.client = client;
+            self.wait_for_core().await?;
+            if !self.settings.tun {
+                return Err(VelaError::Unavailable(
+                    "Mihomo did not enable its TUN interface".into(),
+                ));
+            }
+            self.restore_selectors(&selection).await
+        }
+        .await;
+        if let Err(error) = result {
+            self.stop_enhanced().await?;
+            self.resume_sidecar(mode, &selection).await?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn stop_enhanced(&mut self) -> Result<(), VelaError> {
+        if let Some(session) = &self.enhanced {
+            session.stop().await?;
+            self.enhanced = None;
+            self.client = self.normal_client.clone();
+            self.settings.tun = false;
+            self.settings.connected = false;
+            if let Err(error) = remove_journal(&self.repo.root().join(SESSION_FILE)).await {
+                tracing::warn!(%error, "stopped Enhanced Mode but did not remove its recovery journal");
+            }
+        }
+        Ok(())
+    }
+
+    async fn resume_sidecar(
+        &mut self,
+        mode: OutboundMode,
+        selection: &ProxySnapshot,
+    ) -> Result<(), VelaError> {
+        let result = async {
+            self.core
+                .as_mut()
+                .ok_or(VelaError::CommandUnavailable)?
+                .start()
+                .await?;
+            self.wait_for_core().await?;
+            if self.settings.mode != mode {
+                self.client.set_mode(mode).await?;
+            }
+            self.restore_selectors(selection).await
+        }
+        .await;
+        if result.is_err() && !self.settings.connected {
+            self.restore_system_proxy().await?;
+        }
+        result
+    }
+
+    async fn restore_selectors(&mut self, selection: &ProxySnapshot) -> Result<(), VelaError> {
+        for group in &selection.groups {
+            if group.kind == "Selector"
+                && self.proxies.groups.iter().any(|current| {
+                    current.name == group.name
+                        && current.selected != group.selected
+                        && current.nodes.iter().any(|node| node.name == group.selected)
+                })
+            {
+                self.client
+                    .select_proxy(&group.name, &group.selected)
+                    .await?;
+            }
+        }
+        self.refresh().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enhanced_preserves_proxy_and_tun_settings() -> Result<(), VelaError> {
+        let config = configuration(
+            "mixed-port: 17890\ntun:\n  enable: false\n  stack: system\n  strict-route: true\n",
+            OutboundMode::Direct,
+        )?;
+        assert_eq!(config["mode"], "direct");
+        assert_eq!(config["mixed-port"], 17890);
+        assert_eq!(
+            config["tun"],
+            json!({
+                "enable": true, "stack": "system", "strict-route": true,
+                "auto-route": true, "auto-detect-interface": true,
+            })
+        );
+        Ok(())
+    }
+}

@@ -11,6 +11,9 @@ use vela_mihomo::{ControllerEndpoint, MihomoClient, StreamKind, decode_connectio
 use vela_platform::{PlatformSystemProxy, ProxyAddress, SystemProxy};
 use vela_service::{Sidecar, resolve_core, validate};
 
+#[cfg(target_os = "macos")]
+mod enhanced;
+
 #[derive(Default)]
 pub struct RuntimeOptions {
     pub mock: bool,
@@ -41,6 +44,10 @@ enum Event {
 
 struct Live {
     client: MihomoClient,
+    #[cfg(target_os = "macos")]
+    normal_client: MihomoClient,
+    #[cfg(target_os = "macos")]
+    enhanced: Option<vela_service::enhanced::Session>,
     repo: ProfileRepository,
     core: Option<Sidecar>,
     injections: Value,
@@ -125,14 +132,7 @@ pub(super) async fn run(
     };
     let log_secret = std::mem::take(&mut live.sensitive);
     let aggregator = tokio::spawn(aggregate(events, tx.clone(), log_secret));
-    let mut streams = Vec::new();
-    for kind in StreamKind::ALL {
-        streams.push(tokio::spawn(feed(
-            live.client.clone(),
-            kind,
-            live.events.clone(),
-        )));
-    }
+    let mut streams = live.start_streams();
     let mut maintenance = tokio::time::interval(Duration::from_secs(5));
     maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -246,7 +246,12 @@ pub(super) async fn run(
                     continue;
                 }
                 live.settings.busy = true; live.publish_settings();
+                let endpoint = live.client.endpoint.clone();
                 let result = live.execute(command).await;
+                if live.client.endpoint != endpoint {
+                    for task in streams { task.abort(); }
+                    streams = live.start_streams();
+                }
                 live.settings.busy = false;
                 live.settings.error = result.err().map(|e| e.to_string());
                 live.publish_settings();
@@ -310,6 +315,10 @@ pub(super) async fn run(
     if let Err(error) = live.restore_system_proxy().await {
         tracing::error!(%error, "system proxy restoration failed");
     }
+    #[cfg(target_os = "macos")]
+    if let Err(error) = live.stop_enhanced().await {
+        tracing::error!(%error, "privileged core stop failed");
+    }
     if let Some(core) = &mut live.core
         && let Err(error) = core.stop().await
     {
@@ -372,6 +381,8 @@ async fn initialize(
         ))
     })
     .await?;
+    #[cfg(target_os = "macos")]
+    enhanced::recover(repo.root()).await?;
     tx.profiles.send_replace(Arc::new(snapshot));
     let explicit_core = options.core_path.is_some();
     if options.alpha {
@@ -446,8 +457,15 @@ async fn initialize(
     };
     let client = MihomoClient::new(endpoint, controller_secret)?;
     let managed_core = core.is_some();
+    #[cfg(target_os = "macos")]
+    let managed_tun_available =
+        managed_core && disk(|| Ok(vela_service::enhanced::available())).await?;
     let mut live = Live {
+        #[cfg(target_os = "macos")]
+        normal_client: client.clone(),
         client,
+        #[cfg(target_os = "macos")]
+        enhanced: None,
         repo,
         core,
         injections,
@@ -464,6 +482,8 @@ async fn initialize(
             login_item,
             core_preference,
             managed_core,
+            #[cfg(target_os = "macos")]
+            managed_tun_available,
             error: recovery_error.map(|error| error.to_string()),
             ..Default::default()
         },
@@ -484,6 +504,13 @@ async fn initialize(
 }
 
 impl Live {
+    fn start_streams(&self) -> Vec<tokio::task::JoinHandle<()>> {
+        StreamKind::ALL
+            .into_iter()
+            .map(|kind| tokio::spawn(feed(self.client.clone(), kind, self.events.clone())))
+            .collect()
+    }
+
     async fn restore_system_proxy(&mut self) -> Result<(), VelaError> {
         let repo = self.repo.clone();
         let proxy = self.proxy.clone();
@@ -570,6 +597,12 @@ impl Live {
     }
 
     async fn switch_core(&mut self, preference: CorePreference) -> Result<(), VelaError> {
+        #[cfg(target_os = "macos")]
+        if self.enhanced.is_some() {
+            return Err(VelaError::Unavailable(
+                "Turn off Enhanced Mode before changing the Mihomo core".into(),
+            ));
+        }
         let previous = self.core.as_ref().ok_or_else(|| {
             VelaError::Unavailable("External controllers manage their own core".into())
         })?;
@@ -772,12 +805,25 @@ impl Live {
             .unwrap_or_default();
         self.settings.connected = true;
         self.proxies = proxies?;
-        self.tx.proxies.send_replace(Arc::new(self.proxies.clone()));
+        self.publish_proxies();
         self.tx.rules.send_replace(Arc::new(rules?));
         Ok(())
     }
 
+    fn publish_proxies(&self) {
+        let mut snapshot = self.proxies.clone();
+        if self.settings.managed_core && self.settings.mode != OutboundMode::Global {
+            // Mihomo always supplies this selector for Global outbound mode.
+            snapshot.groups.retain(|group| group.name != "GLOBAL");
+        }
+        self.tx.proxies.send_replace(Arc::new(snapshot));
+    }
+
     async fn start_core(&mut self) -> Result<(), VelaError> {
+        #[cfg(target_os = "macos")]
+        if self.enhanced.is_some() {
+            return self.refresh().await;
+        }
         let core = self.core.as_mut().ok_or_else(|| {
             VelaError::Unavailable("external controllers are not owned by Vela".into())
         })?;
@@ -827,26 +873,23 @@ impl Live {
         disk(move || r.commit_runtime(&payload)).await?;
         drop(listener);
         core.start().await?;
-        // Retry readiness without occupying a GPUI thread.
-        let readiness = tokio::time::timeout(Duration::from_secs(6), async {
-            loop {
-                if self.refresh().await.is_ok() {
-                    self.publish_settings();
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        })
-        .await
-        .map_err(|_| {
-            VelaError::Unavailable("Mihomo started but its controller is not ready".into())
-        });
+        let readiness = self.wait_for_core().await;
         if readiness.is_err()
             && let Some(core) = &mut self.core
         {
             core.stop().await?;
         }
         readiness
+    }
+
+    async fn wait_for_core(&mut self) -> Result<(), VelaError> {
+        tokio::time::timeout(Duration::from_secs(6), async {
+            while self.refresh().await.is_err() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .map_err(|_| VelaError::Unavailable("Mihomo’s controller did not become ready".into()))
     }
 
     async fn activate(&mut self, id: String) -> Result<(), VelaError> {
@@ -884,7 +927,7 @@ impl Live {
             && self.settings.connected
             && let Some(old) = old
         {
-            self.client.reload(old).await
+            self.reload_payload(old).await
         } else {
             Ok(())
         };
@@ -921,12 +964,22 @@ impl Live {
         let contents = staged.clone();
         disk(move || r.commit_runtime(&contents)).await?;
         if self.settings.connected
-            && let Err(error) = self.client.reload(&staged).await
+            && let Err(error) = self.reload_payload(&staged).await
         {
             self.restore_payload(old.as_deref(), false).await?;
             return Err(error);
         }
         Ok(old)
+    }
+
+    async fn reload_payload(&self, payload: &str) -> Result<(), VelaError> {
+        #[cfg(target_os = "macos")]
+        if let Some(session) = &self.enhanced {
+            let config = enhanced::configuration(payload, self.settings.mode)?;
+            let path = session.stage(config).await?;
+            return self.client.reload_path(&path).await;
+        }
+        self.client.reload(payload).await
     }
 
     async fn set_lan_sharing(&mut self, enabled: bool) -> Result<(), VelaError> {
@@ -1030,9 +1083,14 @@ impl Live {
                 self.refresh().await?;
             }
             AppCommand::SetTun(enabled) => {
-                if self.core.is_some() && enabled {
+                #[cfg(target_os = "macos")]
+                if self.core.is_some() {
+                    return self.set_enhanced(enabled).await;
+                }
+                #[cfg(not(target_os = "macos"))]
+                if enabled && self.core.is_some() {
                     return Err(VelaError::Unavailable(
-                        "managed TUN requires the Phase 3 privileged service".into(),
+                        "Enhanced Mode requires a privileged controller".into(),
                     ));
                 }
                 self.client.set_tun(enabled).await?;
@@ -1099,6 +1157,8 @@ impl Live {
             AppCommand::UseCustomCore(path) => self.use_custom_core(path).await?,
             AppCommand::StopCore => {
                 self.restore_system_proxy().await?;
+                #[cfg(target_os = "macos")]
+                self.stop_enhanced().await?;
                 if let Some(core) = &mut self.core {
                     core.stop().await?;
                 } else {
@@ -1142,7 +1202,7 @@ impl Live {
                     }
                 }
             }
-            self.tx.proxies.send_replace(Arc::new(self.proxies.clone()));
+            self.publish_proxies();
         }
     }
 }

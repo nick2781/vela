@@ -18,5 +18,9 @@ serde_json.workspace = true
 flate2 = "1"
 sha2 = "0.10"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+clash_verge_service_ipc = { git = "https://github.com/clash-verge-rev/clash-verge-service-ipc.git", rev = "3e06ff153e9cb19ae20e0a61f861b371d3f7b2aa", default-features = false, features = ["client"] }
+uuid.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

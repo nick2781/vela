@@ -24,7 +24,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable, TitleBar,
-        button::{Button, ButtonVariants},
+        button::{Button, ButtonCustomVariant, ButtonVariants},
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
         resizable::{h_resizable, resizable_panel},
@@ -113,9 +113,9 @@ fn row() -> Div {
 fn card(cx: &App) -> Div {
     column()
         .p_4()
-        .rounded(px(13.))
+        .rounded(px(16.))
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(cx.theme().border.opacity(0.7))
         .bg(cx.theme().background)
         .shadow_sm()
 }
@@ -130,6 +130,47 @@ fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
         .font_family(cx.theme().mono_font_family.clone())
         .child(text.into())
 }
+
+fn outbound_mode_label(mode: OutboundMode) -> Text {
+    match mode {
+        OutboundMode::Direct => Text::DirectConnection,
+        OutboundMode::Rule => Text::RuleBasedProxy,
+        OutboundMode::Global => Text::GlobalProxy,
+    }
+}
+
+fn toolbar_pill(id: &'static str, enabled: bool, cx: &App) -> Button {
+    let theme = cx.theme();
+    // The custom variant applies its own 20% opacity at rest.
+    let (color, hover, pressed) = if enabled {
+        (
+            theme.success,
+            theme.success.opacity(0.28),
+            theme.success.opacity(0.36),
+        )
+    } else {
+        let gray = theme.muted_foreground;
+        (gray.opacity(0.55), gray.opacity(0.15), gray.opacity(0.20))
+    };
+    Button::new(id).small().rounded(px(14.)).custom(
+        ButtonCustomVariant::new(cx)
+            .color(color)
+            .foreground(theme.foreground)
+            .hover(hover)
+            .active(pressed),
+    )
+}
+
+fn status_pill(id: &'static str, label: &'static str, enabled: bool, cx: &App) -> Button {
+    let dot = if enabled {
+        cx.theme().success
+    } else {
+        cx.theme().muted_foreground.opacity(0.62)
+    };
+    toolbar_pill(id, enabled, cx)
+        .child(div().size(px(6.)).rounded_full().bg(dot))
+        .child(label)
+}
 fn bytes(value: u64) -> String {
     if value >= 1 << 30 {
         format!("{:.2} GiB", value as f64 / (1_u64 << 30) as f64)
@@ -141,27 +182,6 @@ fn bytes(value: u64) -> String {
         format!("{value} B")
     }
 }
-fn theme_toggle(cx: &mut App) {
-    let mode = if cx.theme().mode.is_dark() {
-        ThemePreference::Light
-    } else {
-        ThemePreference::Dark
-    };
-    let stores = cx.global::<AppStores>().clone();
-    stores.send(AppCommand::UpdateDesktop(DesktopSetting::Theme(mode)), cx);
-}
-fn locale_toggle(cx: &mut App) {
-    let stores = cx.global::<AppStores>().clone();
-    let language = match stores.locale(cx).toggle() {
-        Locale::En => LanguagePreference::En,
-        Locale::ZhCn => LanguagePreference::ZhCn,
-    };
-    stores.send(
-        AppCommand::UpdateDesktop(DesktopSetting::Language(language)),
-        cx,
-    );
-}
-
 pub struct MainWindow {
     stores: AppStores,
     collapsed: bool,
@@ -370,7 +390,6 @@ struct Header {
 impl Header {
     fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
-            cx.observe(&stores.telemetry, |_, _, cx| cx.notify()),
             cx.observe(&stores.settings, |_, _, cx| cx.notify()),
             cx.observe(&stores.profiles, |_, _, cx| cx.notify()),
         ];
@@ -384,7 +403,6 @@ impl Render for Header {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.stores.locale(cx);
         let settings = self.stores.settings.read(cx).snapshot.clone();
-        let telemetry = &self.stores.telemetry.read(cx).0;
         let profiles = self.stores.profiles.read(cx).0.clone();
         let profile = profiles
             .profiles
@@ -416,34 +434,29 @@ impl Render for Header {
                     )
                 })
             });
-        let mut modes = row().gap_0().p(px(2.)).rounded(px(7.)).bg(cx.theme().muted);
-        let violet = if cx.theme().mode.is_dark() {
-            rgb(0xc2a5ff)
-        } else {
-            rgb(0x7040b4)
-        };
-        for (index, (mode, label, color)) in [
-            (OutboundMode::Direct, Text::Direct, cx.theme().success),
-            (
-                OutboundMode::Rule,
-                Text::RuleMode,
-                cx.theme().accent_foreground,
-            ),
-            (OutboundMode::Global, Text::Global, violet.into()),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let stores = self.stores.clone();
-            modes = modes.child(
-                Button::new(("mode", index))
-                    .custom(control(cx, settings.mode == mode, color))
-                    .small()
-                    .label(t(locale, label))
-                    .selected(settings.mode == mode)
-                    .on_click(move |_, _, cx| stores.send(AppCommand::SetMode(mode), cx)),
-            );
-        }
+        let mode_stores = self.stores.clone();
+        let current_mode = settings.mode;
+        let outbound_menu = toolbar_pill("outbound-mode", false, cx)
+            .icon(IconName::Route)
+            .label(t(locale, outbound_mode_label(current_mode)))
+            .child(Icon::new(IconName::ChevronDown).xsmall())
+            .disabled(!settings.connected || settings.busy)
+            .dropdown_menu(move |menu, _, _| {
+                [
+                    OutboundMode::Direct,
+                    OutboundMode::Rule,
+                    OutboundMode::Global,
+                ]
+                .into_iter()
+                .fold(menu, |menu, mode| {
+                    let stores = mode_stores.clone();
+                    menu.item(
+                        PopupMenuItem::new(t(locale, outbound_mode_label(mode)))
+                            .checked(mode == current_mode)
+                            .on_click(move |_, _, cx| stores.send(AppCommand::SetMode(mode), cx)),
+                    )
+                })
+            });
         let system_proxy = settings.system_proxy;
         let tun = settings.tun;
         let can_toggle_tun = settings.can_toggle_tun();
@@ -475,47 +488,6 @@ impl Render for Header {
                             ),
                     )
                     .child(profile_menu)
-                    .child(div().flex_1())
-                    .child(modes)
-                    .child(
-                        Button::new("sysproxy")
-                            .custom(control(cx, system_proxy, cx.theme().success))
-                            .small()
-                            .label(t(locale, Text::SystemProxy))
-                            .selected(settings.system_proxy)
-                            .disabled(!settings.connected && !system_proxy)
-                            .on_click(move |_, _, cx| {
-                                proxy_stores.send(AppCommand::SetSystemProxy(!system_proxy), cx)
-                            }),
-                    )
-                    .child(
-                        Button::new("tun")
-                            .custom(control(cx, tun, cx.theme().accent_foreground))
-                            .small()
-                            .label(t(locale, Text::Tun))
-                            .selected(settings.tun)
-                            .disabled(!can_toggle_tun)
-                            .on_click(move |_, _, cx| {
-                                tun_stores.send(AppCommand::SetTun(!tun), cx)
-                            }),
-                    )
-                    .child(
-                        Button::new("rates")
-                            .ghost()
-                            .small()
-                            .child(
-                                mono(format!("↓ {}", rate(telemetry.traffic.download)), cx)
-                                    .text_size(px(10.))
-                                    .text_color(cx.theme().chart_1),
-                            )
-                            .child(
-                                mono(format!("↑ {}", rate(telemetry.traffic.upload)), cx)
-                                    .text_size(px(10.))
-                                    .text_color(cx.theme().chart_2),
-                            )
-                            .tooltip(t(locale, Text::Dashboard))
-                            .on_click(|_, _, cx| open_dashboard(cx)),
-                    )
                     .child(
                         Button::new("command-palette")
                             .ghost()
@@ -524,21 +496,21 @@ impl Render for Header {
                             .tooltip(t(locale, Text::CommandPalette))
                             .on_click(|_, window, cx| palette::open(window, cx)),
                     )
+                    .child(div().flex_1())
+                    .child(outbound_menu)
                     .child(
-                        Button::new("theme")
-                            .ghost()
-                            .small()
-                            .icon(IconName::SunMoon)
-                            .tooltip(t(locale, Text::Theme))
-                            .on_click(|_, _, cx| theme_toggle(cx)),
+                        status_pill("sysproxy", t(locale, Text::SystemProxy), system_proxy, cx)
+                            .disabled(settings.busy || (!settings.connected && !system_proxy))
+                            .on_click(move |_, _, cx| {
+                                proxy_stores.send(AppCommand::SetSystemProxy(!system_proxy), cx)
+                            }),
                     )
                     .child(
-                        Button::new("language")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Languages)
-                            .tooltip(t(locale, Text::Language))
-                            .on_click(|_, _, cx| locale_toggle(cx)),
+                        status_pill("tun", t(locale, Text::Tun), tun, cx)
+                            .disabled(!can_toggle_tun)
+                            .on_click(move |_, _, cx| {
+                                tun_stores.send(AppCommand::SetTun(!tun), cx)
+                            }),
                     ),
             )
     }
@@ -672,11 +644,7 @@ impl PageView {
             .profiles
             .iter()
             .find(|profile| Some(&profile.id) == profiles.selected.as_ref());
-        let mode = match state.mode {
-            OutboundMode::Direct => Text::Direct,
-            OutboundMode::Rule => Text::RuleMode,
-            OutboundMode::Global => Text::Global,
-        };
+        let mode = outbound_mode_label(state.mode);
         let open_profiles = Button::new("overview-profiles")
             .small()
             .ghost()
@@ -850,7 +818,7 @@ impl PageView {
                             .small()
                             .accessibility_label(t(locale, Text::SystemProxy))
                             .checked(state.system_proxy)
-                            .disabled(!state.connected && !state.system_proxy)
+                            .disabled(state.busy || (!state.connected && !state.system_proxy))
                             .on_change(move |enabled, _, cx| {
                                 system_proxy.send(AppCommand::SetSystemProxy(*enabled), cx)
                             }),
@@ -858,7 +826,10 @@ impl PageView {
                     .child(control_card(
                         IconName::Route,
                         Text::Tun,
-                        if state.managed_core && !state.mock {
+                        if state.managed_tun_available && !state.tun {
+                            Text::EnhancedAuthorization
+                        } else if state.managed_core && !state.mock && !state.managed_tun_available
+                        {
                             Text::EnhancedNeedsService
                         } else {
                             Text::EnhancedHint

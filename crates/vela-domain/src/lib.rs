@@ -242,6 +242,7 @@ pub struct SettingsSnapshot {
     pub core_version: String,
     pub core_preference: CorePreference,
     pub managed_core: bool,
+    pub managed_tun_available: bool,
     pub mixed_port: u16,
     pub lan_proxy: Option<LanProxy>,
     pub busy: bool,
@@ -254,7 +255,9 @@ pub struct SettingsSnapshot {
 
 impl SettingsSnapshot {
     pub fn can_toggle_tun(&self) -> bool {
-        self.connected && (self.mock || !self.managed_core || self.tun)
+        !self.busy
+            && self.connected
+            && (self.mock || !self.managed_core || self.managed_tun_available || self.tun)
     }
 }
 
@@ -270,6 +273,7 @@ impl Default for SettingsSnapshot {
             core_version: String::new(),
             core_preference: CorePreference::default(),
             managed_core: false,
+            managed_tun_available: false,
             mixed_port: 7890,
             lan_proxy: None,
             busy: false,

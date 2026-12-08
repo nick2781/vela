@@ -177,6 +177,8 @@ impl PlatformTray {
         self.tun.set_enabled(can_toggle_tun);
         self.shell.set_text(labels.shell);
         self.shell.set_enabled(can_copy_shell);
+        #[cfg(target_os = "macos")]
+        status_item::set_proxy_active(&self.icon, self.proxy.is_checked() || tun);
     }
 
     #[cfg(target_os = "macos")]
@@ -184,6 +186,10 @@ impl PlatformTray {
         self.status_appearance
             .as_ref()
             .is_some_and(|appearance| appearance.shows(&self.icon, mode, rates))
+            && status_item::shows_proxy_activity(
+                &self.icon,
+                self.proxy.is_checked() || self.tun.is_checked(),
+            )
     }
 
     #[cfg(not(target_os = "macos"))]

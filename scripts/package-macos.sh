@@ -26,6 +26,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/Vela.icns"
 python3 scripts/prepare-mihomo.py "$core" "$app/Contents/Resources"
+python3 scripts/prepare-macos-service.py "$arch" "$app/Contents/Resources"
 if [[ "$arch" == "$(uname -m)" ]]; then
     "$app/Contents/Resources/mihomo" -v
 fi
@@ -58,6 +59,8 @@ EOF
 plutil -lint "$app/Contents/Info.plist"
 identity="${VELA_CODESIGN_IDENTITY:--}"
 codesign --force --sign "$identity" "$app/Contents/Resources/mihomo"
+codesign --force --sign "$identity" "$app/Contents/Resources/clash-verge-service"
+codesign --force --sign "$identity" "$app/Contents/Resources/clash-verge-service-install"
 codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 ln -s /Applications "$payload/Applications"

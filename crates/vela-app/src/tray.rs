@@ -158,11 +158,26 @@ pub fn install(smoke_test: bool, cx: &mut App) {
 }
 
 fn rate(bytes_per_second: u64) -> String {
-    if bytes_per_second >= 1_048_576 {
-        format!("{:.1} MiB/s", bytes_per_second as f64 / 1_048_576.)
-    } else if bytes_per_second >= 1_024 {
-        format!("{:.0} KiB/s", bytes_per_second as f64 / 1_024.)
-    } else {
-        format!("{bytes_per_second} B/s")
+    let units = ["KiB/s", "MiB/s", "GiB/s", "TiB/s", "PiB/s", "EiB/s"];
+    let scaled = units.iter().enumerate().rev().find_map(|(index, unit)| {
+        let size = 1_u64 << ((index + 1) * 10);
+        (bytes_per_second >= size).then_some((bytes_per_second as f64 / size as f64, unit))
+    });
+    match scaled {
+        Some((rate, unit)) if rate < 100. => format!("{rate:.1} {unit}"),
+        Some((rate, unit)) => format!("{rate:.0} {unit}"),
+        None => format!("{bytes_per_second} B/s"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rate;
+
+    #[test]
+    fn large_rates_keep_a_short_unit_label() {
+        assert_eq!(rate(0), "0 B/s");
+        assert_eq!(rate(1 << 30), "1.0 GiB/s");
+        assert_eq!(rate(u64::MAX), "16.0 EiB/s");
     }
 }

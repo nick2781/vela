@@ -3,6 +3,23 @@
 See the [implementation status in SPEC](SPEC.md#实施进度) for the
 current roadmap. The dated sections below record individual checkpoints.
 
+## macOS menu bar and Enhanced Mode (2026-12-08)
+
+- The Activity toolbar reports the outbound mode separately from the System Proxy
+  and Enhanced Mode switches. The menu bar uses the system font. Its rate column
+  measures both lines and right-aligns them. The item uses 50% opacity when both
+  network takeover switches are off.
+- Apple Silicon passed workspace format, Clippy, 33 tests, the dependency boundary
+  check, and five opt-in tests against a real Mihomo sidecar. The native mock
+  verified menu bar rendering and Dock visibility while closing and reopening the
+  main window. The locally built DMG passed signature verification.
+- The app bundle includes the checksum-pinned Clash Verge Service installer. On
+  first use macOS requests administrator approval. Vela starts and stops its own
+  privileged session without asking the service to manage the system proxy.
+  After administrator authorization on Apple Silicon, a direct TLS connection
+  returned HTTP 200 and Mihomo recorded it on the TUN inbound through the
+  configured policy. The system proxy was independently enabled at the same time.
+
 ## Phase 0 baseline (`19a8adb`)
 
 The eight-crate workspace uses Rust 1.100.1 and inherited workspace lints.
