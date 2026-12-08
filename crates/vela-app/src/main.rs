@@ -19,8 +19,8 @@ use std::{
 use subscription_link::SubscriptionLink;
 use vela_runtime::{RuntimeEngine, RuntimeOptions};
 use vela_ui::{
-    MainWindow, Page, i18n::Locale, install_appearance, install_shortcuts, open_about,
-    open_dashboard, open_update_check, stores::AppStores, window_options,
+    MainWindow, Page, RestartForAppUpdate, i18n::Locale, install_appearance, install_shortcuts,
+    open_about, open_dashboard, open_update_check, stores::AppStores, window_options,
 };
 
 #[derive(Parser)]
@@ -49,6 +49,15 @@ struct Cli {
     /// Open and exercise both windows, then exit. Real backends must connect.
     #[arg(long)]
     smoke_test: bool,
+    #[cfg(target_os = "macos")]
+    #[arg(long, hide = true, requires_all = ["update_parent", "update_version"])]
+    apply_update_dir: Option<std::path::PathBuf>,
+    #[cfg(target_os = "macos")]
+    #[arg(long, hide = true, requires = "apply_update_dir")]
+    update_parent: Option<u32>,
+    #[cfg(target_os = "macos")]
+    #[arg(long, hide = true, requires = "apply_update_dir")]
+    update_version: Option<String>,
 }
 
 actions!(
@@ -318,6 +327,17 @@ fn show_main(cx: &mut App) {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    #[cfg(target_os = "macos")]
+    if let Some(stage) = &cli.apply_update_dir {
+        vela_runtime::finish_app_update(
+            stage,
+            cli.update_parent.context("missing Vela parent process")?,
+            cli.update_version
+                .as_deref()
+                .context("missing Vela update version")?,
+        )?;
+        return Ok(());
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -366,6 +386,7 @@ fn main() -> Result<()> {
             async move { runtime.shutdown().await; }
         }).detach();
         cx.on_action(|_: &Quit, cx| request_quit(cx));
+        cx.on_action(|_: &RestartForAppUpdate, cx| request_quit(cx));
         cx.on_action(|_: &Dashboard, cx| open_dashboard(cx));
         cx.on_action(|_: &OpenMainWindow, cx| show_main(cx));
         cx.on_action(|_: &Settings, cx| show_main_menu(MainMenuAction::Settings, cx));

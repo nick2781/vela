@@ -186,7 +186,7 @@ flowchart TD
 ### 4.6 全局快捷键 & Command Palette
 - `Cmd/Ctrl + K`：`gpui-kit` Command Palette（模糊搜索切节点、切模式、切 Profile、开关代理/TUN、跳转页面、刷新订阅）。
 - `Cmd/Ctrl + 1..7` 切页面；`Cmd/Ctrl + Shift + D` 开 Dashboard；`Cmd/Ctrl + S` 保存重载；`Cmd/Ctrl + W` 隐藏窗口保活。
-- macOS 提供原生 Vela、编辑和窗口菜单。`Cmd+,` 或菜单栏图标中的「设置」可打开设置。应用菜单和设置均可检查 Vela 版本，使用本机 GitHub CLI 的登录读取私有发布。也可在浏览器登录 GitHub 查看发布版本。
+- macOS 提供原生 Vela、编辑和窗口菜单。`Cmd+,` 或菜单栏图标中的「设置」可打开设置。应用菜单和设置均可检查 Vela 版本。可用更新通过本机 GitHub CLI 的登录从私有 GitHub Release 下载对应架构的 DMG，完成 SHA‑256、签名与版本验证后安装并重启。
 
 ---
 

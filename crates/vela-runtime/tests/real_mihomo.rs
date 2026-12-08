@@ -32,6 +32,50 @@ async fn ready_before(
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires VELA_TEST_MIHOMO pointing to a real Mihomo executable"]
+async fn repairs_a_missing_managed_mixed_listener() -> Result<(), Box<dyn std::error::Error>> {
+    let executable =
+        PathBuf::from(std::env::var_os("VELA_TEST_MIHOMO").ok_or("set VELA_TEST_MIHOMO")?);
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("vela");
+    let engine = RuntimeEngine::start_options(RuntimeOptions {
+        core_path: Some(executable),
+        data_home: Some(root.clone()),
+        ..Default::default()
+    })?;
+    let handle = &engine.handle;
+    ready(handle, |state| state.connected && state.mixed_port != 0).await?;
+    let port = handle.settings.borrow().mixed_port;
+    let config = vela_config::decode_yaml(
+        &tokio::fs::read_to_string(root.join("runtime-config.yaml")).await?,
+    )?;
+    let socket = config["external-controller-unix"]
+        .as_str()
+        .ok_or("missing controller path")?;
+    let controller =
+        vela_mihomo::MihomoClient::new(vela_mihomo::ControllerEndpoint::Unix(socket.into()), None)?;
+    controller.set_mixed_port(0).await?;
+    assert_eq!(controller.configs().await?["mixed-port"], 0);
+
+    handle.send(AppCommand::Refresh)?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if controller.configs().await?["mixed-port"] == port {
+                return Ok::<(), vela_domain::VelaError>(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+    assert!(!handle.settings.borrow().system_proxy);
+    assert!(!handle.settings.borrow().tun);
+    handle.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires VELA_TEST_MIHOMO pointing to a real Mihomo executable"]
 async fn desktop_preferences_survive_runtime_restart() -> Result<(), Box<dyn std::error::Error>> {

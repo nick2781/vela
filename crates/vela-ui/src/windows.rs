@@ -11,7 +11,7 @@ mod profile_editor;
 mod requests;
 mod rule_management;
 mod telemetry;
-pub use app_info::{open_about, open_update_check};
+pub use app_info::{RestartForAppUpdate, open_about, open_update_check};
 pub use appearance::install_appearance;
 pub(crate) use appearance::{apply_theme, apply_theme_preference};
 pub use dashboard::{open_dashboard, open_process_dashboard, save_dashboard_placement};

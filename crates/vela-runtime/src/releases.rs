@@ -1,13 +1,17 @@
 use semver::Version;
 use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::process::Command;
+use vela_domain::VelaError;
 
-pub const RELEASES_URL: &str = "https://github.com/nick2781/vela/releases";
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::finish_app_update;
 
 pub enum AppUpdate {
     UpToDate,
     Available(String),
-    BrowserCheck,
+    Unavailable,
     OfflineDemo,
 }
 
@@ -41,7 +45,19 @@ pub(super) async fn check() -> AppUpdate {
     {
         return compare(env!("CARGO_PKG_VERSION"), tag.trim());
     }
-    AppUpdate::BrowserCheck
+    AppUpdate::Unavailable
+}
+
+pub(super) async fn install(version: &str) -> Result<(), VelaError> {
+    #[cfg(target_os = "macos")]
+    return macos::install(version).await;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = version;
+        Err(VelaError::Unavailable(
+            "Automatic Vela updates are supported on macOS".into(),
+        ))
+    }
 }
 
 async fn github_cli() -> PathBuf {
@@ -61,7 +77,7 @@ fn compare(installed: &str, tag: &str) -> AppUpdate {
         tag.strip_prefix('v')
             .and_then(|tag| Version::parse(tag).ok()),
     ) else {
-        return AppUpdate::BrowserCheck;
+        return AppUpdate::Unavailable;
     };
     if latest.cmp_precedence(&installed).is_gt() {
         AppUpdate::Available(latest.to_string())
@@ -88,9 +104,6 @@ mod tests {
             AppUpdate::UpToDate
         ));
         assert!(matches!(compare("0.2.0", "v0.1.0"), AppUpdate::UpToDate));
-        assert!(matches!(
-            compare("0.1.0", "latest"),
-            AppUpdate::BrowserCheck
-        ));
+        assert!(matches!(compare("0.1.0", "latest"), AppUpdate::Unavailable));
     }
 }

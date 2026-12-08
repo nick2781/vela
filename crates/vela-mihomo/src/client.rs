@@ -230,6 +230,11 @@ impl MihomoClient {
             .await
             .map(|_| ())
     }
+    pub async fn set_mixed_port(&self, port: u16) -> Result<(), VelaError> {
+        self.request(Method::PATCH, "/configs", Some(json!({"mixed-port": port})))
+            .await
+            .map(|_| ())
+    }
     pub async fn set_tun(&self, enabled: bool) -> Result<(), VelaError> {
         self.request(
             Method::PATCH,

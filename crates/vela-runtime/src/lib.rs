@@ -7,7 +7,9 @@ mod releases;
 mod rule_tools;
 mod tools;
 pub use live::RuntimeOptions;
-pub use releases::{AppUpdate, RELEASES_URL};
+pub use releases::AppUpdate;
+#[cfg(target_os = "macos")]
+pub use releases::finish_app_update;
 use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
@@ -43,6 +45,10 @@ enum RuntimeCommand {
     },
     CheckEgress(oneshot::Sender<Result<EgressReport, VelaError>>),
     CheckAppUpdate(oneshot::Sender<AppUpdate>),
+    InstallAppUpdate {
+        version: String,
+        reply: oneshot::Sender<Result<(), VelaError>>,
+    },
     QueryDns {
         name: String,
         kind: DnsRecordType,
@@ -141,9 +147,16 @@ impl RuntimeHandle {
             .try_send(RuntimeCommand::CheckAppUpdate(reply))
             .is_err()
         {
-            return AppUpdate::BrowserCheck;
+            return AppUpdate::Unavailable;
         }
-        result.await.unwrap_or(AppUpdate::BrowserCheck)
+        result.await.unwrap_or(AppUpdate::Unavailable)
+    }
+    pub async fn install_app_update(&self, version: String) -> Result<(), VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::InstallAppUpdate { version, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
     }
     pub async fn query_dns(
         &self,
@@ -609,6 +622,10 @@ async fn run_mock(
                     }
                     RuntimeCommand::CheckAppUpdate(reply) => {
                         let _ = reply.send(AppUpdate::OfflineDemo);
+                        continue;
+                    }
+                    RuntimeCommand::InstallAppUpdate { reply, .. } => {
+                        let _ = reply.send(Err(VelaError::CommandUnavailable));
                         continue;
                     }
                     RuntimeCommand::QueryDns { name, kind, reply } => {

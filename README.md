@@ -52,7 +52,9 @@ download and verify Stable or Alpha Mihomo or use a custom executable.
 On macOS, open Settings with **⌘,**. **Check for Updates** in the Vela menu
 and Settings compares the installed Vela version with the latest stable
 GitHub release using your existing GitHub CLI sign-in when available.
-You can also open GitHub Releases and sign in from your browser.
+**Update and Restart** downloads the matching DMG and checksum from that
+release, verifies the bundle, replaces Vela.app and reopens it. The previous
+bundle is retained in the update staging directory beside Vela.app.
 On macOS, the menu bar badge shows the outbound mode. Upload and download are
 stacked on its right and share a right edge. The rate column fits the longer
 line. Settings can hide the rates. Closing the main window

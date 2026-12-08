@@ -207,6 +207,12 @@ pub(super) async fn run(
                         });
                         continue;
                     }
+                    RuntimeCommand::InstallAppUpdate { version, reply } => {
+                        tokio::spawn(async move {
+                            let _ = reply.send(super::releases::install(&version).await);
+                        });
+                        continue;
+                    }
                     RuntimeCommand::CheckEgress(reply) => {
                         if live.core.is_some() && live.settings.connected && live.settings.mixed_port != 0 {
                             let port = live.settings.mixed_port;
@@ -803,12 +809,27 @@ impl Live {
         );
         self.settings.core_version = version?;
         let configs = configs?;
+        let port = |value: &Value| {
+            value["mixed-port"]
+                .as_u64()
+                .and_then(|port| u16::try_from(port).ok())
+                .unwrap_or_default()
+        };
+        let desired_port = port(&self.injections);
+        let mut mixed_port = port(&configs);
+        if mixed_port == 0 && desired_port != 0 && self.core.is_some() {
+            // Mihomo can bring up its controller even when the listener failed to bind.
+            self.client.set_mixed_port(desired_port).await?;
+            mixed_port = port(&self.client.configs().await?);
+            if mixed_port != desired_port {
+                return Err(VelaError::Unavailable(
+                    "Mihomo’s mixed proxy listener is not ready".into(),
+                ));
+            }
+        }
         self.settings.mode = serde_json::from_value(configs["mode"].clone()).unwrap_or_default();
         self.settings.tun = configs["tun"]["enable"].as_bool().unwrap_or_default();
-        self.settings.mixed_port = configs["mixed-port"]
-            .as_u64()
-            .and_then(|p| u16::try_from(p).ok())
-            .unwrap_or_default();
+        self.settings.mixed_port = mixed_port;
         self.settings.connected = true;
         self.proxies = proxies?;
         self.publish_proxies();

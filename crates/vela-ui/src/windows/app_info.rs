@@ -1,11 +1,15 @@
 use super::{Locale, Text, column, muted, t};
 use crate::stores::AppStores;
 use gpui_kit::{
-    component::{Sizable, WindowExt, button::Button},
-    prelude::FluentBuilder as _,
+    component::{
+        ActiveTheme, Disableable, Sizable, WindowExt,
+        button::{Button, ButtonVariants},
+    },
     *,
 };
-use vela_runtime::{AppUpdate, RELEASES_URL};
+use vela_runtime::{AppUpdate, RuntimeHandle};
+
+actions!(vela, [RestartForAppUpdate]);
 
 pub(super) fn version_label(locale: Locale) -> String {
     format!(
@@ -38,6 +42,9 @@ pub fn open_update_check(window: &mut Window, cx: &mut App) {
     let content = cx.new(|_| ReleaseStatus {
         locale,
         result: None,
+        installing: false,
+        error: None,
+        runtime: runtime.clone(),
     });
     let pending = content.downgrade();
     window.open_dialog(cx, move |dialog, _, _| {
@@ -59,6 +66,9 @@ pub fn open_update_check(window: &mut Window, cx: &mut App) {
 struct ReleaseStatus {
     locale: Locale,
     result: Option<AppUpdate>,
+    installing: bool,
+    error: Option<String>,
+    runtime: RuntimeHandle,
 }
 
 impl Render for ReleaseStatus {
@@ -68,25 +78,60 @@ impl Render for ReleaseStatus {
             None => (Text::CheckingForUpdates, None),
             Some(AppUpdate::UpToDate) => (Text::UpToDate, None),
             Some(AppUpdate::Available(version)) => (Text::UpdateAvailable, Some(version.clone())),
-            Some(AppUpdate::BrowserCheck) => (Text::CheckInBrowser, None),
+            Some(AppUpdate::Unavailable) => (Text::UpdateCheckUnavailable, None),
             Some(AppUpdate::OfflineDemo) => (Text::UpdateOfflineDemo, None),
         };
-        let release_url = match &self.result {
-            Some(AppUpdate::Available(version)) => Some(format!("{RELEASES_URL}/tag/v{version}")),
-            Some(AppUpdate::BrowserCheck) => Some(RELEASES_URL.to_owned()),
-            _ => None,
+        let status = if self.installing {
+            Text::InstallingUpdate
+        } else {
+            status
+        };
+        let supported = cfg!(target_os = "macos");
+        let visible_version = version.clone();
+        let install_button = version.map(|version| {
+            Button::new("install-app-update")
+                .small()
+                .primary()
+                .label(t(locale, Text::InstallUpdate))
+                .disabled(self.installing || !supported)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.installing = true;
+                    view.error = None;
+                    let version = version.clone();
+                    let runtime = view.runtime.clone();
+                    cx.spawn(async move |entity, cx| {
+                        match runtime.install_app_update(version).await {
+                            Ok(()) => cx.update(|cx| cx.dispatch_action(&RestartForAppUpdate)),
+                            Err(error) => {
+                                let _ = entity.update(cx, |view, cx| {
+                                    view.installing = false;
+                                    view.error = Some(error.to_string());
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    })
+                    .detach();
+                    cx.notify();
+                }))
+        });
+        let error = self.error.as_ref().map(|error| {
+            div()
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child(error.clone())
+        });
+        let platform_note = if visible_version.is_some() && !supported {
+            Some(muted(t(locale, Text::UpdateInstallUnavailable), cx))
+        } else {
+            None
         };
         column()
             .child(muted(version_label(locale), cx))
             .child(t(locale, status))
-            .children(version)
-            .when_some(release_url, |panel, url| {
-                panel.child(
-                    Button::new("open-app-releases")
-                        .small()
-                        .label(t(locale, Text::OpenReleases))
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
-                )
-            })
+            .children(visible_version)
+            .children(error)
+            .children(platform_note)
+            .children(install_button)
     }
 }

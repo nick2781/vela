@@ -28,5 +28,8 @@ uuid.workspace = true
 [target.'cfg(unix)'.dependencies]
 tempfile.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+sha2 = "0.10"
+
 [dev-dependencies]
 tempfile.workspace = true
