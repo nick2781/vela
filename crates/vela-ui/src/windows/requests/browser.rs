@@ -1,0 +1,335 @@
+use super::{Locale, RequestsView, Text, bytes, column, control, mono, row, t};
+use gpui_kit::{
+    assets::IconName,
+    component::{
+        ActiveTheme, Selectable, Sizable,
+        button::{Button, ButtonVariants},
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use std::{sync::Arc, time::Duration};
+use vela_domain::{Connection, ConnectionFacet, ConnectionRow, ConnectionSnapshot};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    Recent,
+    Active,
+    Closed,
+}
+
+impl Scope {
+    pub(super) fn contains(self, row: ConnectionRow) -> bool {
+        match self {
+            Self::Recent => true,
+            Self::Active => !row.is_closed(),
+            Self::Closed => row.is_closed(),
+        }
+    }
+
+    fn count(self, facet: &ConnectionFacet) -> usize {
+        match self {
+            Self::Recent => facet.active + facet.closed,
+            Self::Active => facet.active,
+            Self::Closed => facet.closed,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Facet {
+    #[default]
+    Process,
+    Domain,
+}
+
+impl Facet {
+    fn entries(self, snapshot: &ConnectionSnapshot) -> &[ConnectionFacet] {
+        match self {
+            Self::Process => &snapshot.processes,
+            Self::Domain => &snapshot.domains,
+        }
+    }
+
+    pub(super) fn key(self, connection: &Connection) -> &str {
+        match self {
+            Self::Process => &connection.process,
+            Self::Domain => &connection.host,
+        }
+    }
+}
+
+pub(super) fn facets(
+    view: &RequestsView,
+    snapshot: Arc<ConnectionSnapshot>,
+    total: usize,
+    locale: Locale,
+    cx: &mut Context<RequestsView>,
+) -> AnyElement {
+    let facet = view.facet;
+    let scope = view.scope;
+    let mut tabs = row().gap_0().p(px(2.)).bg(cx.theme().muted).rounded(px(6.));
+    for (index, (kind, label)) in [(Facet::Process, Text::Process), (Facet::Domain, Text::Host)]
+        .into_iter()
+        .enumerate()
+    {
+        let selected = facet == kind;
+        tabs = tabs.child(
+            Button::new(("request-facet", index))
+                .xsmall()
+                .w(px(58.))
+                .label(t(locale, label))
+                .selected(selected)
+                .custom(control(cx, selected, cx.theme().accent_foreground))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if view.facet != kind {
+                        view.facet = kind;
+                        view.group = None;
+                        cx.notify();
+                    }
+                })),
+        );
+    }
+    let all = facet_button(
+        "request-facet-all",
+        t(locale, Text::AllRequests).into(),
+        total,
+        IconName::ListFilter,
+        view.group.is_none(),
+        cx,
+    )
+    .on_click(cx.listener(|view, _, _, cx| {
+        view.group = None;
+        cx.notify();
+    }));
+    let owner = cx.entity().downgrade();
+    let selected = view.group.clone();
+    let indices: Vec<_> = facet
+        .entries(&snapshot)
+        .iter()
+        .enumerate()
+        .filter_map(|(i, group)| (scope.count(group) != 0).then_some(i))
+        .collect();
+    column()
+        .id("request-facets")
+        .gap_1()
+        .w(px(150.))
+        .h_full()
+        .flex_none()
+        .p_2()
+        .border_r_1()
+        .border_color(cx.theme().sidebar_border)
+        .bg(cx.theme().sidebar)
+        .child(tabs)
+        .child(all)
+        .child(
+            uniform_list(
+                "request-facet-groups",
+                indices.len(),
+                move |range, _, cx| {
+                    let groups = facet.entries(&snapshot);
+                    range
+                        .filter_map(|i| Some((i, groups.get(*indices.get(i)?)?)))
+                        .map(|(index, group)| {
+                            let name = group.name.clone();
+                            let owner = owner.clone();
+                            let label = if name.is_empty() {
+                                t(locale, Text::Unknown).into()
+                            } else {
+                                name.clone()
+                            };
+                            let icon = if facet == Facet::Process {
+                                IconName::AppWindow
+                            } else {
+                                IconName::Globe
+                            };
+                            facet_button(
+                                ("request-facet-group", index),
+                                label,
+                                scope.count(group),
+                                icon,
+                                selected.as_ref() == Some(&name),
+                                cx,
+                            )
+                            .on_click(move |_, _, cx| {
+                                let _ = owner.update(cx, |view, cx| {
+                                    view.group = Some(name.clone());
+                                    cx.notify();
+                                });
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .flex_1()
+            .min_h_0()
+            .w_full(),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+fn facet_button(
+    id: impl Into<ElementId>,
+    label: String,
+    count: usize,
+    icon: IconName,
+    selected: bool,
+    cx: &App,
+) -> Button {
+    Button::new(id)
+        .xsmall()
+        .h(px(26.))
+        .w_full()
+        .icon(icon)
+        .accessibility_label(label.clone())
+        .label(label.clone())
+        .tooltip(label)
+        .custom(control(cx, selected, cx.theme().sidebar_accent_foreground))
+        .selected(selected)
+        .child(div().flex_1())
+        .child(
+            mono(count.to_string(), cx)
+                .text_size(px(10.))
+                .text_color(cx.theme().muted_foreground),
+        )
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DetailedColumns {
+    process: bool,
+    protocol: bool,
+    policy: bool,
+    traffic: bool,
+    rule: bool,
+}
+
+impl DetailedColumns {
+    pub(super) fn new(width: Pixels) -> Self {
+        Self {
+            process: width >= px(350.),
+            protocol: width >= px(415.),
+            policy: width >= px(485.),
+            traffic: width >= px(540.),
+            rule: width >= px(690.),
+        }
+    }
+
+    pub(super) fn header(self, locale: Locale, cx: &App) -> Div {
+        self.grid(|text| div().child(t(locale, text)), cx)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().list_head)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(cx.theme().muted_foreground)
+    }
+
+    pub(super) fn request(
+        self,
+        connection: &Connection,
+        closed: bool,
+        index: usize,
+        selected: bool,
+        observed_ms: i64,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        let status = if closed {
+            theme.muted_foreground.opacity(0.6)
+        } else {
+            theme.success
+        };
+        let mut request = self.grid(
+            |text| match text {
+                Text::Started => mono(
+                    connection
+                        .started
+                        .as_ref()
+                        .map_or("—", |start| &start.local_time)
+                        .to_owned(),
+                    cx,
+                ),
+                Text::Host => row()
+                    .gap_1p5()
+                    .child(div().size(px(5.)).rounded_full().bg(status).flex_none())
+                    .child(mono(connection.address(), cx).min_w_0().truncate()),
+                Text::Process => div().child(connection.process.clone()),
+                Text::Protocol => mono(connection.network.to_uppercase(), cx),
+                Text::Policy => div()
+                    .text_color(theme.accent_foreground)
+                    .child(connection.chains.first().cloned().unwrap_or_default()),
+                Text::Rules => div().child(connection.rule.clone()),
+                Text::Download => mono(bytes(connection.download), cx),
+                Text::Upload => mono(bytes(connection.upload), cx),
+                Text::Elapsed => mono(
+                    connection
+                        .duration_at(observed_ms)
+                        .map_or_else(|| "—".into(), elapsed),
+                    cx,
+                ),
+                _ => div(),
+            },
+            cx,
+        );
+        if selected {
+            request = request.bg(theme.list_active).relative().child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(2.))
+                    .bg(theme.primary),
+            );
+        } else if !index.is_multiple_of(2) {
+            request = request.bg(theme.muted.opacity(0.56));
+        }
+        request.id(SharedString::from(connection.id.clone()))
+    }
+
+    fn grid(self, cell: impl Fn(Text) -> Div, cx: &App) -> Div {
+        row()
+            .h(px(26.))
+            .w_full()
+            .flex_none()
+            .px_2()
+            .gap_2()
+            .text_size(px(11.))
+            .bg(cx.theme().background)
+            .child(cell(Text::Started).w(px(55.)).flex_none())
+            .child(cell(Text::Host).flex_1().min_w_0().truncate())
+            .when(self.process, |row| {
+                row.child(cell(Text::Process).w(px(79.)).flex_none().truncate())
+            })
+            .when(self.protocol, |row| {
+                row.child(cell(Text::Protocol).w(px(46.)).flex_none().truncate())
+            })
+            .when(self.policy, |row| {
+                row.child(cell(Text::Policy).w(px(80.)).flex_none().truncate())
+            })
+            .when(self.rule, |row| {
+                row.child(cell(Text::Rules).w(px(73.)).flex_none().truncate())
+            })
+            .when(self.traffic, |row| {
+                row.child(cell(Text::Upload).w(px(64.)).flex_none().text_right())
+            })
+            .child(cell(Text::Download).w(px(68.)).flex_none().text_right())
+            .child(cell(Text::Elapsed).w(px(50.)).flex_none().text_right())
+    }
+}
+
+pub(super) fn elapsed(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    if seconds < 60 {
+        format!("{seconds}.{}s", duration.subsec_millis() / 100)
+    } else if seconds < 3600 {
+        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    } else {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    }
+}

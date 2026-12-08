@@ -1,0 +1,76 @@
+//! OS integration boundary. Tests must inject controllers, never change host settings.
+use vela_domain::VelaError;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub mod tray;
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod login_item;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use login_item::{login_item_status, open_login_items_settings, set_login_item};
+#[cfg(not(target_os = "macos"))]
+pub fn login_item_status() -> vela_domain::LoginItemStatus {
+    vela_domain::LoginItemStatus::Unavailable
+}
+#[cfg(not(target_os = "macos"))]
+pub fn set_login_item(_: bool) -> Result<vela_domain::LoginItemStatus, VelaError> {
+    Err(VelaError::Unavailable(
+        "Login items are unavailable on this platform".into(),
+    ))
+}
+#[cfg(not(target_os = "macos"))]
+pub fn open_login_items_settings() -> Result<(), VelaError> {
+    Err(VelaError::Unavailable(
+        "Login items are unavailable on this platform".into(),
+    ))
+}
+#[cfg(target_os = "macos")]
+pub use macos::PlatformSystemProxy;
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+pub use windows::PlatformSystemProxy;
+
+#[derive(Clone, Debug)]
+#[cfg_attr(target_os = "macos", derive(serde::Serialize, serde::Deserialize))]
+pub struct ProxyAddress {
+    pub host: String,
+    pub port: u16,
+}
+
+pub trait SystemProxy: Send + Sync {
+    fn enable(
+        &self,
+        address: &ProxyAddress,
+        save: &dyn Fn(&[u8]) -> Result<(), VelaError>,
+    ) -> Result<(), VelaError>;
+    fn restore(&self) -> Result<(), VelaError>;
+    fn reconcile(&self, _: &dyn Fn(&[u8]) -> Result<(), VelaError>) -> Result<(), VelaError> {
+        Ok(())
+    }
+    fn recover(&self, _: &[u8]) -> Result<(), VelaError> {
+        Ok(())
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[derive(Default)]
+pub struct PlatformSystemProxy;
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+impl SystemProxy for PlatformSystemProxy {
+    fn enable(
+        &self,
+        _: &ProxyAddress,
+        _: &dyn Fn(&[u8]) -> Result<(), VelaError>,
+    ) -> Result<(), VelaError> {
+        Err(VelaError::Unavailable(
+            "system proxy controller is not implemented".into(),
+        ))
+    }
+    fn restore(&self) -> Result<(), VelaError> {
+        Ok(())
+    }
+}

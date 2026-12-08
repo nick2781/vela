@@ -9,11 +9,10 @@ A native, Surge-inspired desktop proxy and network observability client for **Mi
 
 ## Repository Status
 
-Phase 0 is complete (`19a8adb`): eight-crate workspace, bilingual Surge-style
-shell, seven state stores, independent Dashboard, and an offline live-data demo.
-Phase 1 now has a working managed-core/controller foundation: HTTP/WS + local
-IPC, profile import/merge/validation/reload, proxy selection, latency tests,
-native tray, and platform system-proxy controllers.
+The macOS client supports a managed Mihomo core, subscriptions and local
+profiles, system proxy, a native menu bar, and an independent Dashboard.
+Windows native acceptance and privileged TUN are pending. See the
+[phase-by-phase implementation status](docs/SPEC.md#实施进度).
 
 ### macOS quick start
 
@@ -25,6 +24,10 @@ download files from the private release page.
 Open the matching Vela DMG and drag Vela into Applications. The bundle includes
 Mihomo and starts it automatically. Wait for the connected status. To verify the
 local setup, use the built-in Direct profile and turn on System Proxy.
+
+When upgrading from a build with the earlier bundle ID, quit it before replacing
+the app. Vela reuses the existing data directory if the new one does not exist.
+If you used Launch at Login, register it again from Vela's Settings after updating.
 
 For a subscription, open Profiles, paste its URL, then choose Import and
 Activate. Profiles can also select a local YAML file. To migrate cached
@@ -68,12 +71,12 @@ workflow, run **macOS** from `main` and enter the existing tag in `release_tag`.
 
 ### Development
 
-The desktop application is Vela. Cargo commands use the `gale-app` crate,
-and its executable is named `gale`.
+The desktop application is Vela. Cargo commands use the `vela-app` crate,
+and its executable is named `vela`.
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
-cargo run -p gale-app -- --mock
+cargo run -p vela-app -- --mock
 ```
 
 Use `--mock --smoke-test` for a bounded native smoke run. `Cmd/Ctrl+Shift+D`
@@ -82,15 +85,15 @@ Builds without a bundled or locally installed core start disconnected.
 
 ```sh
 # Start and own a Mihomo sidecar (download the executable separately).
-cargo run -p gale-app -- --core /absolute/path/to/mihomo
+cargo run -p vela-app -- --core /absolute/path/to/mihomo
 
-# Connect to an existing controller; its secret is read from GALE_CONTROLLER_SECRET.
-cargo run -p gale-app -- --controller http://127.0.0.1:9090
-cargo run -p gale-app -- --controller unix:///absolute/path/to/mihomo.sock
-# Windows: --controller pipe://gale-mihomo
+# Connect to an existing controller; its secret is read from VELA_CONTROLLER_SECRET.
+cargo run -p vela-app -- --controller http://127.0.0.1:9090
+cargo run -p vela-app -- --controller unix:///absolute/path/to/mihomo.sock
+# Windows: --controller pipe://vela-mihomo
 ```
 
-Set `GALE_HOME` to override Vela's isolated data directory. Profiles accepts
+Set `VELA_HOME` to override Vela's isolated data directory. Profiles accepts
 HTTP(S) subscription URLs and absolute local YAML paths; activate an imported
 profile to validate and reload it. Managed cores use `bin/mihomo` (or
 `bin/mihomo-alpha` with `--alpha`) under Vela's data directory unless `--core`

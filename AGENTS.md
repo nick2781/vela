@@ -1,23 +1,26 @@
 # Vela engineering guide
 
 Read [SPEC](docs/SPEC.md) for architecture, product scope, and current progress.
-Use the Rust version in [rust-toolchain.toml](rust-toolchain.toml). Vela is the
-product name. Cargo packages still use the `gale-*` prefix, the binary is
-`gale`, and existing installations use `dev.gale.app` and `GALE_HOME`.
+Use the Rust version in [rust-toolchain.toml](rust-toolchain.toml). Use Vela in
+user-facing text, `vela-*` for Cargo packages, `vela` for the executable,
+`dev.vela.app` for the application ID, and `VELA_` for environment variables.
 
 ## Workspace and GPUI
 
-- Keep `gale-domain`, `gale-mihomo`, `gale-service`, `gale-config`,
-  `gale-platform`, and `gale-runtime` free of GPUI dependencies. Enable
+- Keep `vela-domain`, `vela-mihomo`, `vela-service`, `vela-config`,
+  `vela-platform`, and `vela-runtime` free of GPUI dependencies. Enable
   `gpui-kit 0.13.0` through the workspace dependency with the Tree-sitter
   YAML and JavaScript features. Use the facade for GPUI APIs and components.
+  Adding direct `gpui`, `gpui-component`, or `gpui-tray` dependencies can
+  introduce incompatible versions and is prohibited.
 - Check the installed `gpui-kit` source before relying on a new API. Use
   `TitleBar::new()` and `TitleBar::title_bar_options()`. Await or detach the
   `Task<Result<(AnyWindowHandle, Entity<V>)>>` returned by `open_window`.
   Apply light and dark themes with `component::theme::Theme::change`.
-- Register `gpui_kit::assets::AllAssets` and use its Lucide `IconName` for every
-  in-app icon. Custom artwork is reserved for OS packaging and tray icons.
-  Maintain English and Simplified Chinese strings in `gale-ui::i18n`.
+- Register `.with_assets(gpui_kit::assets::AllAssets)` at startup and use the
+  built-in Lucide `IconName` for every in-app icon. Custom artwork is reserved
+  for OS packaging and tray icons.
+  Maintain English and Simplified Chinese strings in `vela-ui::i18n`.
 
 ## Runtime and views
 
@@ -36,8 +39,12 @@ product name. Cargo packages still use the `gale-*` prefix, the binary is
 - Write Vela configuration through `write_atomic`. Import Clash Verge Rev
   data read-only, and keep credentials, subscription URLs with tokens, and
   bearer headers out of logs, screenshots, commits, and release assets.
-- Propagate structured errors or `anyhow::Result` in production code. Limit
-  `unsafe` to OS FFI wrappers in `gale-platform` and explain each block with
+- Keep legacy names confined to compatibility reads for existing data folders,
+  environment variables, and subscription links. Open the existing repository
+  in place so its saved profiles, paths, and instance lock stay valid.
+- Propagate structured errors or `anyhow::Result` in production code. Avoid
+  `unwrap`, `expect`, and `panic!` on production paths. Limit
+  `unsafe` to OS FFI wrappers in `vela-platform` and explain each block with
   a `// SAFETY:` comment.
 - Keep corresponding macOS and Windows platform signatures compatible. Keep
   Linux support behind stubs where the platform integration is deferred.
@@ -52,7 +59,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 python3 scripts/check-boundaries.py
-cargo run --locked -p gale-app -- --mock
+cargo run --locked -p vela-app -- --mock
 ```
 
 Use `--mock --smoke-test` for a bounded two-window desktop check. See the

@@ -6,7 +6,7 @@
 
 ## 实施进度
 
-截至 2026-12-08，Vela 已在 Apple Silicon macOS 安装运行，安装包内置 Mihomo。发布流程覆盖 Apple Silicon 与 Intel。Windows 仍在基础接入阶段。
+截至 2026-12-08，Vela 已在 Apple Silicon macOS 安装运行，安装包内置 Mihomo。`v0.1.0` 首发通过 GitHub Actions 构建与发布，Apple Silicon 和 Intel 两份 DMG 均已下载校验。Windows 仍在基础接入阶段。
 
 | 阶段 | 已实现及已验证 | 待完成 |
 | :--- | :--- | :--- |
@@ -24,13 +24,13 @@
 
 | 维度 | 最终约定 |
 | :--- | :--- |
-| **项目命名** | **Vela**（Workspace crate 前缀 `gale-*`，主二进制 `gale`，应用标识 `dev.gale.app`） |
+| **项目命名** | **Vela**（Workspace crate 前缀 `vela-*`，主二进制 `vela`，应用标识 `dev.vela.app`） |
 | **仓库策略** | 独立新仓库，干净 Cargo Workspace；不引入 Tauri，兼容 Mihomo IPC、`clash-verge-service` 协议与 Clash Verge Rev 配置结构 |
 | **目标平台** | **macOS + Windows 优先**（双端一等公民：IPC、系统代理、托盘、标题栏、开机自启）；Linux 暂缓，保留 trait 边界 |
 | **内核托管** | 与 Clash Verge Rev 保持一致：Sidecar + 特权 Service 模式、支持 Mihomo Release/Alpha 内核管理与自定义路径、开发期支持 `--mock` 与 `--controller` |
 | **覆写能力** | 保留完整覆写链：Global/Profile **YAML Merge** + **`boa_engine` JS Script**（`main(config, profileName)`） |
-| **数据目录** | 默认独立目录（支持 `GALE_HOME` 覆写）+ **只读一键导入** Clash Verge Rev 配置，绝不并发写坏用户现有生产环境 |
-| **UI 图标约束** | **应用内所有 UI 图标 100% 仅使用 `gpui-kit` 内置图标（`gpui_kit::assets::Assets` / `IconName`）**，禁止添加任何自定义业务 SVG 图标资源；外部仅需一套 App Icon（及衍生托盘图标） |
+| **数据目录** | 默认独立目录，支持 `VELA_HOME` 覆写。新目录尚未建立时沿用旧版本的数据目录以保留订阅、设置和实例锁。只读导入 Clash Verge Rev 配置。 |
+| **UI 图标约束** | **应用内所有 UI 图标仅使用 `gpui-kit` 内置 Lucide `IconName`**，启动时注册 `gpui_kit::assets::AllAssets`。自定义图标仅用于系统应用图标与托盘图标。 |
 | **国际化** | 原生内置 **中/英双语（`zh-CN` / `en`）**，默认跟随系统语言，Settings 支持即时切换，保证中英文排版均紧凑不溢出 |
 | **功能范围** | **核心流量代理 + 实时观测 + A 类全部 Surge 周边工具**；不做超出 Mihomo 边界的 HTTPS MITM 解密抓包、HTTP Rewrite/Mock、Surge Ponte 与 DHCP 旁路由（transport 层天然预留远程 Mihomo Controller 连接能力） |
 
@@ -43,23 +43,23 @@
 ```mermaid
 flowchart TD
     subgraph UI["UI Layer (GPUI Foreground Thread)"]
-        APP["gale-app<br/>入口 / CLI / 单实例 / 多窗口 / 托盘编排"]
-        GUI["gale-ui<br/>MainWindow / DashboardWindow / Editor / i18n / Theme"]
+        APP["vela-app<br/>入口 / CLI / 单实例 / 多窗口 / 托盘编排"]
+        GUI["vela-ui<br/>MainWindow / DashboardWindow / Editor / i18n / Theme"]
         STORE["Fine-Grained GPUI Entities<br/>Telemetry | Proxy | Connection | Rule | Profile | Log | Settings"]
         APP --> GUI
         GUI --> STORE
     end
 
     subgraph RT["Async Runtime Bridge (Tokio Multi-Thread)"]
-        RUNTIME["gale-runtime<br/>Command Bus / WS 节流聚合 / 环形缓冲 / 并发测速池"]
+        RUNTIME["vela-runtime<br/>Command Bus / WS 节流聚合 / 环形缓冲 / 并发测速池"]
     end
 
     subgraph CORE["Pure Rust Core Crates (Zero GPUI Dependency)"]
-        MIHOMO["gale-mihomo<br/>REST + WS Client (Unix Socket / Named Pipe / TCP) + Mock"]
-        SVC["gale-service<br/>Sidecar 生命周期 + clash-verge-service IPC + 内核管理"]
-        CFG["gale-config<br/>GALE_HOME / YAML+Merge+boa_engine JS 覆写 / 原子写 / 导入器"]
-        PLAT["gale-platform<br/>macOS & Windows: Sysproxy / Tray / AutoLaunch / SingleInstance / SSID"]
-        DOM["gale-domain<br/>纯领域模型 / DTO / AppCommand / AppEvent / GaleError"]
+        MIHOMO["vela-mihomo<br/>REST + WS Client (Unix Socket / Named Pipe / TCP) + Mock"]
+        SVC["vela-service<br/>Sidecar 生命周期 + clash-verge-service IPC + 内核管理"]
+        CFG["vela-config<br/>VELA_HOME / YAML+Merge+boa_engine JS 覆写 / 原子写 / 导入器"]
+        PLAT["vela-platform<br/>macOS & Windows: Sysproxy / Tray / AutoLaunch / SingleInstance / SSID"]
+        DOM["vela-domain<br/>纯领域模型 / DTO / AppCommand / AppEvent / VelaError"]
     end
 
     subgraph EXT["External Processes & OS"]
@@ -91,27 +91,27 @@ flowchart TD
 
 | Crate | 职责 | 允许的内部依赖 | 禁止依赖 |
 | :--- | :--- | :--- | :--- |
-| `gale-domain` | 纯领域类型、状态机、命令/事件契约、错误定义 | 无 | `gpui-kit`, `tokio`, OS/IO crate |
-| `gale-mihomo` | Mihomo REST + WS 传输层（UDS / Named Pipe / TCP）、自动重连、Mock Server | `gale-domain` | `gpui-kit` |
-| `gale-service` | Sidecar 启停守护、`clash-verge-service-ipc` 协议适配、Mihomo Release/Alpha 管理 | `gale-domain`, `gale-mihomo` | `gpui-kit` |
-| `gale-config` | 配置目录管理、原子写盘、订阅下载、`YAML Merge` + `boa_engine` JS 覆写链、Clash Verge Rev 只读导入 | `gale-domain` | `gpui-kit` |
-| `gale-platform` | macOS & Windows 平台抽象：Sysproxy + Guard、Tray/Menubar、AutoLaunch、SingleInstance/DeepLink、Wi-Fi SSID 监测 | `gale-domain` | `gpui-kit` |
-| `gale-runtime` | Tokio 引擎、WS 消费与节流聚合、环形日志/历史连接缓冲、测速并发池、出口 IP/解锁检测任务 | 全部非 UI crate | `gpui-kit` |
-| `gale-ui` | GPUI + `gpui-kit` 界面、7 个独立 `Entity` Store、双语 i18n、Surge 主题 Token、主窗口/Dashboard/编辑器 | `gale-domain`, `gale-runtime` | 直接文件/网络/子进程 I/O |
-| `gale-app` | 桌面入口、CLI（`--mock` / `--controller`）、tracing 初始化、单实例、Tokio ↔ GPUI 组装 | 全部内部 crate | 业务渲染细节 |
+| `vela-domain` | 纯领域类型、状态机、命令/事件契约、错误定义 | 无 | `gpui-kit`, `tokio`, OS/IO crate |
+| `vela-mihomo` | Mihomo REST + WS 传输层（UDS / Named Pipe / TCP）、自动重连、Mock Server | `vela-domain` | `gpui-kit` |
+| `vela-service` | Sidecar 启停守护、`clash-verge-service-ipc` 协议适配、Mihomo Release/Alpha 管理 | `vela-domain`, `vela-mihomo` | `gpui-kit` |
+| `vela-config` | 配置目录管理、原子写盘、订阅下载、`YAML Merge` + `boa_engine` JS 覆写链、Clash Verge Rev 只读导入 | `vela-domain` | `gpui-kit` |
+| `vela-platform` | macOS & Windows 平台抽象：Sysproxy + Guard、Tray/Menubar、AutoLaunch、SingleInstance/DeepLink、Wi-Fi SSID 监测 | `vela-domain` | `gpui-kit` |
+| `vela-runtime` | Tokio 引擎、WS 消费与节流聚合、环形日志/历史连接缓冲、测速并发池、出口 IP/解锁检测任务 | 全部非 UI crate | `gpui-kit` |
+| `vela-ui` | GPUI + `gpui-kit` 界面、7 个独立 `Entity` Store、双语 i18n、Surge 主题 Token、主窗口/Dashboard/编辑器 | `vela-domain`, `vela-runtime` | 直接文件/网络/子进程 I/O |
+| `vela-app` | 桌面入口、CLI（`--mock` / `--controller`）、tracing 初始化、单实例、Tokio ↔ GPUI 组装 | 全部内部 crate | 业务渲染细节 |
 
 ---
 
 ## 3. Rust + GPUI + `gpui-kit` 最佳实践规范
 
 1. **单一 `gpui-kit` 入口**：
-   - Workspace 统一锁定 `gpui-kit = "0.13.0"`（开启 `tree-sitter-yaml`、`tree-sitter-javascript`），通过 `gpui_kit::*`、`gpui_kit::component::*`、`gpui_kit::assets::Assets` 使用框架与图标。
+   - Workspace 依赖统一使用 `gpui-kit = { version = "0.13.0", features = ["tree-sitter-yaml", "tree-sitter-javascript"] }`，通过 `gpui_kit` 提供的导出使用框架与组件。
    - **严禁**额外手动引入版本不一致的 `gpui` / `gpui-component` / `gpui-tray`。
 2. **零自定义 UI 图标**：
    - 应用启动直接 `.with_assets(gpui_kit::assets::AllAssets)`（内嵌完整 Lucide 图标集），全部界面图标只使用 `gpui-kit` 提供的 `IconName`，严禁添加任何自定义业务 SVG/图标资源。
    - 标题栏复用 `gpui_kit::component::TitleBar`（`TitleBar::new()` + `TitleBar::title_bar_options()`），自动适配 macOS 红绿灯留白与 Windows 窗口控制按钮；`gpui_kit::open_window(...)` 返回 `Task`，需 `.detach()` 或异步处理错误。
 3. **Tokio ↔ GPUI 严格隔离与背压节流**：
-   - UI 主线程零阻塞：所有网络、磁盘、YAML 解析、JS 脚本求值在 `gale-runtime` Tokio 线程池运行。
+   - UI 主线程零阻塞：所有网络、磁盘、YAML 解析、JS 脚本求值在 `vela-runtime` Tokio 线程池运行。
    - `/traffic` & `/memory`：1Hz 写入 300 格环形缓冲（5 分钟窗口），通过 `watch` 通道投递最新快照。
    - `/connections`：Tokio 侧完成活跃/历史（上限 2,000）diff、搜索小写索引预计算、按 Process/Domain/Policy 聚合排行，仅版本号递增时唤醒 UI。
    - `/logs`：Tokio 侧有界环形缓冲（上限 5,000），每 100ms 批量 flush，禁止逐条 `cx.notify()`。
@@ -169,7 +169,7 @@ flowchart TD
    - `TUN & DNS`（Stack、Auto Route、Strict Route、DNS Hijack）；
    - `System Proxy & Automation`（Bypass 列表、Sysproxy Guard 守护、**Wi-Fi SSID 网络联动规则**、开机自启）；
    - `Appearance & Tray`（Light/Dark/System、中英双语、窗口关闭行为、macOS 状态栏网速 & Accessory 隐藏 Dock、Windows 托盘行为）；
-   - `Data & Migration`（`GALE_HOME`、备份恢复、Clash Verge Rev 一键只读导入）；
+   - `Data & Migration`（`VELA_HOME`、备份恢复、Clash Verge Rev 一键只读导入）；
    - `Shortcuts`（快捷键速查）。
 
 ### 4.4 独立 Dashboard 窗口
@@ -178,7 +178,7 @@ flowchart TD
 - 底栏保留实时速率和连接数。流量统计页显示内存、上下行吞吐图以及按进程、域名、策略的排行。DNS 页复用解析和缓存工具。
 
 ### 4.5 系统托盘 / 菜单栏（macOS + Windows）
-- 在 `gale-platform::tray` 使用 `tray-icon` + `muda` 封装，在 `gpui_kit::application().run` 主线程内初始化。
+- 在 `vela-platform::tray` 使用 `tray-icon` + `muda` 封装，在 `gpui_kit::application().run` 主线程内初始化。
 - **macOS**：支持 `NSApplicationActivationPolicy::Accessory` 后台常驻、菜单栏实时网速文本开关（1Hz 节流）、原生层级菜单（模式 / 策略组选节点 / System Proxy / TUN / 打开主窗口 / 打开 Dashboard / 更新当前订阅 / 退出）。
 - **Windows**：托盘图标状态切换 + Tooltip 网速显示 + 左键唤起主窗口（或可选任务栏无边框 Quick Popover）+ 右键原生菜单。
 
@@ -190,13 +190,13 @@ flowchart TD
 
 ## 5. 后端核心与 Clash Verge Rev 兼容性设计
 
-1. **Mihomo 通信层 (`gale-mihomo`)**：
-   - 首选本地 IPC（macOS Unix Domain Socket / Windows Named Pipe `\\.\pipe\gale-mihomo`），支持 TCP HTTP/WS 回退与外部 `--controller` 直连。
+1. **Mihomo 通信层 (`vela-mihomo`)**：
+   - 首选本地 IPC（macOS Unix Domain Socket / Windows Named Pipe `\\.\pipe\vela-mihomo`），支持 TCP HTTP/WS 回退与外部 `--controller` 直连。
    - 完整 REST + WS 封装，自动指数退避重连，内置高仿真 `MockMihomoServer`。
-2. **内核与特权服务 (`gale-service`)**：
+2. **内核与特权服务 (`vela-service`)**：
    - 对齐 Clash Verge Rev：支持 Sidecar 模式与 `clash-verge-service-ipc` 特权 Service 模式（用于无缝 TUN）；支持 Release/Alpha 内核路径探测、版本检测与在线更新。
-3. **配置与覆写流水线 (`gale-config`)**：
-   - 默认路径：macOS `~/Library/Application Support/dev.gale.app/`，Windows `%APPDATA%\Gale\`，支持 `GALE_HOME` 覆写。
+3. **配置与覆写流水线 (`vela-config`)**：
+   - 默认路径：macOS `~/Library/Application Support/dev.vela.app/`，Windows `%APPDATA%\Vela\`，支持 `VELA_HOME` 覆写。
    - 合成流水线：`Base Profile YAML` → `Global Merge YAML` → `Profile Merge YAML` → `Global JS (boa_engine)` → `Profile JS (boa_engine)` → `Runtime Injections (IPC/Port/TUN/DNS/Hosts/Secret)` → `Mihomo -t 校验` → 原子写 `runtime-config.yaml` → `PUT /configs?force=true` 热重载。
    - `boa_engine` 强制限步/超时，捕获 `console.*` 输出并结构化返回 Diagnostics。
 
@@ -205,17 +205,17 @@ flowchart TD
 ## 6. 分阶段实施路线图（Codex 执行清单）
 
 ### Phase 0：Workspace 脚手架与 `gpui-kit` Surge 壳（Codex 起始里程碑）
-- 初始化 8 Crate Workspace（`gale-domain`, `gale-mihomo`, `gale-service`, `gale-config`, `gale-platform`, `gale-runtime`, `gale-ui`, `gale-app`）、Workspace lints（`unsafe_op_in_unsafe_fn = "deny"`、`clippy::dbg_macro = "deny"`、`unwrap_used`/`expect_used`/`panic` 设为 warning）。
-- 接入 `gpui-kit = "0.13.0"`（启用 `tree-sitter-yaml`、`tree-sitter-javascript`）与 `AllAssets`、实现中英双语 `i18n`、7 个细粒度 `Entity` Store 骨架、`gale-ui` Surge 风格主窗口壳（`TitleBar` + 折叠侧边栏 + 7 个占位页 + Light/Dark 切换）+ 独立 Dashboard 窗口原型、`--mock` 启动验证。
-- **验收**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿；`cargo run -p gale-app -- --mock` 正常打开窗口。
+- 初始化 8 Crate Workspace（`vela-domain`, `vela-mihomo`, `vela-service`, `vela-config`, `vela-platform`, `vela-runtime`, `vela-ui`, `vela-app`）、Workspace lints（`unsafe_op_in_unsafe_fn = "deny"`、`clippy::dbg_macro = "deny"`、`unwrap_used`/`expect_used`/`panic` 设为 warning）。
+- 接入 `gpui-kit = "0.13.0"`（启用 `tree-sitter-yaml`、`tree-sitter-javascript`）与 `AllAssets`、实现中英双语 `i18n`、7 个细粒度 `Entity` Store 骨架、`vela-ui` Surge 风格主窗口壳（`TitleBar` + 折叠侧边栏 + 7 个占位页 + Light/Dark 切换）+ 独立 Dashboard 窗口原型、`--mock` 启动验证。
+- **验收**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿；`cargo run -p vela-app -- --mock` 正常打开窗口。
 
 ### Phase 1：MVP 核心代理闭环
-- `gale-mihomo` 真实 IPC（UDS / Named Pipe）+ HTTP/WS 客户端与完整 `MockMihomoServer`。
-- `gale-config` 订阅下载（含 `subscription-userinfo` 解析）、YAML Merge 覆写合成与配置校验。
-- `gale-service` Mihomo Sidecar 启停/重载/守护与内核路径管理。
-- `gale-platform` macOS & Windows 系统代理开关与基础托盘菜单。
-- `gale-runtime` Tokio 流节流汇聚与并发测速池。
-- `gale-ui` 接入真实状态切片：Overview 实时曲线、Policy 节点卡片与测速切换、Requests 虚拟滚动表 + Inspector、Profiles 订阅管理、Settings 基础页。
+- `vela-mihomo` 真实 IPC（UDS / Named Pipe）+ HTTP/WS 客户端与完整 `MockMihomoServer`。
+- `vela-config` 订阅下载（含 `subscription-userinfo` 解析）、YAML Merge 覆写合成与配置校验。
+- `vela-service` Mihomo Sidecar 启停/重载/守护与内核路径管理。
+- `vela-platform` macOS & Windows 系统代理开关与基础托盘菜单。
+- `vela-runtime` Tokio 流节流汇聚与并发测速池。
+- `vela-ui` 接入真实状态切片：Overview 实时曲线、Policy 节点卡片与测速切换、Requests 虚拟滚动表 + Inspector、Profiles 订阅管理、Settings 基础页。
 - **验收**：`cargo test --workspace` 全绿；`--mock` 流畅演示；连接真实 Mihomo 可完成订阅导入、测速选节点与系统代理转发。
 
 ### Phase 2：完整 Surge 体验、Dashboard、编辑器与 A 类工具

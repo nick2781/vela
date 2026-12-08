@@ -1,0 +1,324 @@
+//! Pure contracts shared by the async engine and the desktop. No OS or UI types.
+mod connection_details;
+mod connection_search;
+mod core;
+mod desktop;
+mod network_tools;
+mod profile_editor;
+pub use connection_details::{ConnectionFacet, ConnectionRow, ConnectionStart};
+pub use connection_search::{ConnectionQuery, ConnectionSearch};
+pub use core::*;
+pub use desktop::*;
+pub use network_tools::*;
+pub use profile_editor::*;
+use serde::{Deserialize, Serialize};
+
+pub const TELEMETRY_CAPACITY: usize = 300;
+pub const CONNECTION_CAPACITY: usize = 2_000;
+pub const LOG_CAPACITY: usize = 5_000;
+pub const USER_AGENT: &str = concat!("Vela/", env!("CARGO_PKG_VERSION"));
+
+#[derive(Debug, thiserror::Error)]
+pub enum VelaError {
+    #[error("command queue is full or closed")]
+    CommandUnavailable,
+    #[error("invalid configuration: {0}")]
+    Configuration(String),
+    #[error("operation unavailable: {0}")]
+    Unavailable(String),
+    #[error("I/O operation failed: {0}")]
+    Io(String),
+    #[error("controller request failed ({status})")]
+    Controller { status: u16 },
+    #[error("subscription server returned HTTP {status}")]
+    SubscriptionHttp { status: u16 },
+    #[error("controller transport failed")]
+    Transport,
+    #[error("invalid controller response")]
+    Response,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutboundMode {
+    Direct,
+    #[default]
+    Rule,
+    Global,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrafficSample {
+    pub upload: u64,
+    pub download: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TelemetrySnapshot {
+    pub revision: u64,
+    pub traffic: TrafficSample,
+    pub upload_total: u64,
+    pub download_total: u64,
+    pub memory: u64,
+    pub active_connections: usize,
+    pub history: Vec<TrafficSample>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProxyNode {
+    pub name: String,
+    pub protocol: String,
+    pub delay_ms: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProxyGroup {
+    pub name: String,
+    pub kind: String,
+    pub selected: String,
+    pub nodes: Vec<ProxyNode>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProxySnapshot {
+    pub groups: Vec<ProxyGroup>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Connection {
+    pub id: String,
+    pub host: String,
+    pub port: u16,
+    pub network: String,
+    pub inbound: String,
+    pub process: String,
+    pub process_path: String,
+    pub source: Option<std::net::SocketAddr>,
+    pub destination_ip: Option<std::net::IpAddr>,
+    pub remote: String,
+    pub started: Option<ConnectionStart>,
+    pub ended_at_ms: Option<i64>,
+    pub rule: String,
+    pub rule_payload: String,
+    /// Policy group first, final outbound last.
+    pub chains: Vec<String>,
+    pub upload: u64,
+    pub download: u64,
+    /// Prepared on Tokio workers, never rebuilt for each UI row.
+    pub search_index: ConnectionSearch,
+}
+
+impl Connection {
+    pub fn address(&self) -> String {
+        let (host, port) = (&self.host, self.port);
+        if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConnectionSnapshot {
+    pub revision: u64,
+    pub observed_at_ms: i64,
+    pub active: Vec<Connection>,
+    pub history: Vec<Connection>,
+    /// Row references for the request viewer, newest connection first.
+    pub recent: Vec<ConnectionRow>,
+    pub processes: Vec<ConnectionFacet>,
+    pub domains: Vec<ConnectionFacet>,
+    pub by_process: Vec<TrafficRank>,
+    pub by_domain: Vec<TrafficRank>,
+    pub by_policy: Vec<TrafficRank>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrafficRank {
+    pub name: String,
+    pub connections: usize,
+    pub upload: u64,
+    pub download: u64,
+}
+
+impl TrafficRank {
+    pub fn total(&self) -> u64 {
+        self.upload.saturating_add(self.download)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rule {
+    pub kind: String,
+    pub payload: String,
+    pub policy: String,
+    pub disabled: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RuleSnapshot {
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RulePreview {
+    pub matched: Option<Rule>,
+    pub unresolved: Option<Rule>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderKind {
+    Rules,
+    Proxies,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Provider {
+    pub name: String,
+    pub source_kind: String,
+    pub behavior: String,
+    pub format: String,
+    pub count: u64,
+    pub updated: Option<String>,
+    pub usage: Option<SubscriptionUsage>,
+    pub inline_rules: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    pub source: String,
+    pub subscription: Option<SubscriptionUsage>,
+    pub refreshable: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SubscriptionUsage {
+    pub upload: u64,
+    pub download: u64,
+    pub total: Option<u64>,
+    pub expires_at: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileSnapshot {
+    pub profiles: Vec<Profile>,
+    pub selected: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProfileMigration {
+    pub imported: usize,
+    pub existing: usize,
+    pub skipped: usize,
+    pub extra_overrides: usize,
+    pub previous_active_name: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LogEntry {
+    pub sequence: u64,
+    pub level: LogLevel,
+    pub message: String,
+    /// Lowercase index prepared by the runtime after redaction.
+    pub search_index: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LogSnapshot {
+    pub entries: Vec<LogEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingsSnapshot {
+    pub mock: bool,
+    pub connected: bool,
+    pub mode: OutboundMode,
+    pub system_proxy: bool,
+    pub proxy_guard_paused: bool,
+    pub tun: bool,
+    pub core_version: String,
+    pub core_preference: CorePreference,
+    pub managed_core: bool,
+    pub mixed_port: u16,
+    pub lan_proxy: Option<LanProxy>,
+    pub busy: bool,
+    pub dashboard: Option<DashboardPlacement>,
+    pub desktop: DesktopPreferences,
+    pub login_item: LoginItemStatus,
+    /// An error code or diagnostic; presentation is localized by the UI.
+    pub error: Option<String>,
+}
+
+impl Default for SettingsSnapshot {
+    fn default() -> Self {
+        Self {
+            mock: false,
+            connected: false,
+            mode: OutboundMode::Rule,
+            system_proxy: false,
+            proxy_guard_paused: false,
+            tun: false,
+            core_version: String::new(),
+            core_preference: CorePreference::default(),
+            managed_core: false,
+            mixed_port: 7890,
+            lan_proxy: None,
+            busy: false,
+            dashboard: None,
+            desktop: DesktopPreferences::default(),
+            login_item: LoginItemStatus::Unavailable,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DashboardPlacement {
+    pub origin: [f32; 2],
+    pub size: [f32; 2],
+    pub pinned: bool,
+}
+
+impl DashboardPlacement {
+    pub fn valid(self) -> bool {
+        self.origin
+            .iter()
+            .all(|value| value.is_finite() && value.abs() <= 32_768.0)
+            && (760.0..=8192.0).contains(&self.size[0])
+            && (620.0..=8192.0).contains(&self.size[1])
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum AppCommand {
+    SetMode(OutboundMode),
+    SetSystemProxy(bool),
+    SetTun(bool),
+    SelectProxy { group: String, node: String },
+    TestDelay { name: String },
+    TestAllDelays,
+    ImportProfile { source: String, name: String },
+    ActivateProfile { id: String },
+    RefreshProfile { id: String },
+    RenameProfile { id: String, name: String },
+    RemoveProfile { id: String },
+    StartCore,
+    StopCore,
+    SelectCore(CoreChannel),
+    DownloadCore(CoreChannel),
+    UseCustomCore(std::path::PathBuf),
+    OpenDataDirectory,
+    SetLanSharing(bool),
+    Disconnect { id: String },
+    DisconnectAll,
+    ClearHistory,
+    ClearLogs,
+    RememberDashboard(DashboardPlacement),
+    UpdateDesktop(DesktopSetting),
+    SetLoginItem(bool),
+    OpenLoginItemsSettings,
+    Refresh,
+}

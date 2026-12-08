@@ -6,7 +6,7 @@ import subprocess
 metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1"]))
 packages = {p["id"]: p for p in metadata["packages"]}
 edges = {n["id"]: n["dependencies"] for n in metadata["resolve"]["nodes"]}
-core = {f"gale-{name}" for name in ("domain", "mihomo", "service", "config", "platform", "runtime")}
+core = {f"vela-{name}" for name in ("domain", "mihomo", "service", "config", "platform", "runtime")}
 for package in packages.values():
     if package["name"] not in core:
         continue
@@ -21,8 +21,8 @@ for package in packages.values():
             raise SystemExit(f"UI dependency in {package['name']}: {name}")
         pending.extend(edges.get(node, []))
 
-ui = next(p for p in packages.values() if p["name"] == "gale-ui")
-assert {d["name"] for d in ui["dependencies"]} <= {"gale-domain", "gale-runtime", "gpui-kit"}
+ui = next(p for p in packages.values() if p["name"] == "vela-ui")
+assert {d["name"] for d in ui["dependencies"]} <= {"vela-domain", "vela-runtime", "gpui-kit"}
 kit = [p for p in packages.values() if p["name"] == "gpui-kit"]
 assert len(kit) == 1 and kit[0]["version"] == "0.13.0", kit
 print("Architecture boundaries passed: six UI-free core crates, I/O-free UI dependencies, one gpui-kit 0.13.0")

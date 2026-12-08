@@ -69,11 +69,11 @@ jobs:
           python3 scripts/check-boundaries.py
       - name: Build and verify the disk image
         env:
-          GALE_TARGET_ARCH: ${{ matrix.arch }}
+          VELA_TARGET_ARCH: ${{ matrix.arch }}
         run: |
           cargo clean
-          bash scripts/package-macos.sh "$GALE_TARGET_ARCH" dist
-          git rev-parse HEAD > "dist/macos-$GALE_TARGET_ARCH.commit"
+          bash scripts/package-macos.sh "$VELA_TARGET_ARCH" dist
+          git rev-parse HEAD > "dist/macos-$VELA_TARGET_ARCH.commit"
           cd dist
           for image in Vela-*.dmg; do
             hdiutil verify "$image"

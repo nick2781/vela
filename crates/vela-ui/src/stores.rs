@@ -1,0 +1,202 @@
+use crate::i18n::Locale;
+use gpui_kit::{App, AppContext, Entity, Global, Window, WindowId, component::theme::ThemeMode};
+use std::collections::HashSet;
+use std::sync::Arc;
+use vela_domain::*;
+use vela_runtime::RuntimeHandle;
+
+#[derive(Default)]
+struct UiActivity {
+    visible: HashSet<WindowId>,
+}
+impl Global for UiActivity {}
+
+fn views_visible(cx: &App) -> bool {
+    !cx.global::<UiActivity>().visible.is_empty()
+}
+
+pub fn track_window_visibility(window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    if window.is_visible() {
+        cx.global_mut::<UiActivity>().visible.insert(id);
+    }
+    window
+        .observe_window_visibility(move |visibility, _, cx| {
+            let activity = cx.global_mut::<UiActivity>();
+            let was_hidden = activity.visible.is_empty();
+            if visibility.is_visible() {
+                activity.visible.insert(id);
+            } else {
+                activity.visible.remove(&id);
+            }
+            if was_hidden && !activity.visible.is_empty() {
+                let stores = cx.global::<AppStores>().clone();
+                stores.notify_all(cx);
+            }
+        })
+        .detach();
+    window
+        .observe_window_appearance(|window, cx| {
+            let desktop = cx.global::<AppStores>().settings.read(cx).snapshot.desktop;
+            if desktop.theme == ThemePreference::System {
+                crate::windows::apply_theme(ThemeMode::from(window.appearance()), cx);
+            }
+        })
+        .detach();
+}
+
+macro_rules! stores {
+    ($($store:ident => $snapshot:ty),+ $(,)?) => {
+        $(pub struct $store(pub Arc<$snapshot>);)+
+    };
+}
+stores! {
+    TelemetryStore => TelemetrySnapshot,
+    ProxyStore => ProxySnapshot,
+    ConnectionStore => ConnectionSnapshot,
+    RuleStore => RuleSnapshot,
+    ProfileStore => ProfileSnapshot,
+    LogStore => LogSnapshot,
+}
+
+pub struct SettingsStore {
+    pub snapshot: Arc<SettingsSnapshot>,
+    pub locale: Locale,
+}
+
+#[derive(Clone)]
+pub struct AppStores {
+    pub telemetry: Entity<TelemetryStore>,
+    pub proxies: Entity<ProxyStore>,
+    pub connections: Entity<ConnectionStore>,
+    pub rules: Entity<RuleStore>,
+    pub profiles: Entity<ProfileStore>,
+    pub logs: Entity<LogStore>,
+    pub settings: Entity<SettingsStore>,
+    pub runtime: RuntimeHandle,
+}
+impl Global for AppStores {}
+
+impl AppStores {
+    pub fn install(runtime: RuntimeHandle, locale: Locale, cx: &mut App) -> Self {
+        cx.set_global(UiActivity::default());
+        cx.on_window_closed(|cx, id| {
+            cx.global_mut::<UiActivity>().visible.remove(&id);
+        })
+        .detach();
+        let settings = runtime.settings.borrow().clone();
+        crate::windows::apply_theme_preference(settings.desktop.theme, cx);
+        let stores = Self {
+            telemetry: cx.new(|_| TelemetryStore(runtime.telemetry.borrow().clone())),
+            proxies: cx.new(|_| ProxyStore(runtime.proxies.borrow().clone())),
+            connections: cx.new(|_| ConnectionStore(runtime.connections.borrow().clone())),
+            rules: cx.new(|_| RuleStore(runtime.rules.borrow().clone())),
+            profiles: cx.new(|_| ProfileStore(runtime.profiles.borrow().clone())),
+            logs: cx.new(|_| LogStore(runtime.logs.borrow().clone())),
+            settings: cx.new(|_| SettingsStore {
+                locale: preferred_locale(settings.desktop.language, locale),
+                snapshot: settings,
+            }),
+            runtime,
+        };
+        // watch::changed is executor-independent. There is no polling timer, block_on,
+        // Tokio I/O, or heavy processing on the GPUI foreground executor.
+        macro_rules! bridge {
+            ($field:ident) => {{
+                let mut receiver = stores.runtime.$field.clone();
+                let entity = stores.$field.downgrade();
+                cx.spawn(async move |cx| {
+                    loop {
+                        let value = receiver.borrow_and_update().clone();
+                        if entity
+                            .update(cx, |store, cx| {
+                                store.0 = value;
+                                if views_visible(cx) {
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        if receiver.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }};
+        }
+        bridge!(telemetry);
+        bridge!(proxies);
+        bridge!(connections);
+        bridge!(rules);
+        bridge!(profiles);
+        bridge!(logs);
+        let mut receiver = stores.runtime.settings.clone();
+        let entity = stores.settings.downgrade();
+        cx.spawn(async move |cx| {
+            loop {
+                let value = receiver.borrow_and_update().clone();
+                if entity
+                    .update(cx, |store, cx| {
+                        if store.snapshot.desktop.theme != value.desktop.theme {
+                            crate::windows::apply_theme_preference(value.desktop.theme, cx);
+                        }
+                        if store.snapshot.desktop.language != value.desktop.language {
+                            store.locale = preferred_locale(value.desktop.language, locale);
+                        }
+                        store.snapshot = value;
+                        if views_visible(cx) {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                if receiver.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.set_global(stores.clone());
+        stores
+    }
+
+    pub fn locale(&self, cx: &App) -> Locale {
+        self.settings.read(cx).locale
+    }
+
+    fn notify_all(&self, cx: &mut App) {
+        self.telemetry.update(cx, |_, cx| cx.notify());
+        self.proxies.update(cx, |_, cx| cx.notify());
+        self.connections.update(cx, |_, cx| cx.notify());
+        self.rules.update(cx, |_, cx| cx.notify());
+        self.profiles.update(cx, |_, cx| cx.notify());
+        self.logs.update(cx, |_, cx| cx.notify());
+        self.settings.update(cx, |_, cx| cx.notify());
+    }
+
+    pub fn send(&self, command: AppCommand, cx: &mut App) {
+        if let Err(error) = self.runtime.send(command) {
+            self.report_error(error, cx);
+        }
+    }
+
+    pub(crate) fn report_error(&self, error: vela_domain::VelaError, cx: &mut App) {
+        self.settings.update(cx, |store, cx| {
+            Arc::make_mut(&mut store.snapshot).error = Some(error.to_string());
+            cx.notify();
+        });
+    }
+}
+
+fn preferred_locale(preference: LanguagePreference, system: Locale) -> Locale {
+    match preference {
+        LanguagePreference::System => system,
+        LanguagePreference::En => Locale::En,
+        LanguagePreference::ZhCn => Locale::ZhCn,
+    }
+}

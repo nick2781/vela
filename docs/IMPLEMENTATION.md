@@ -6,7 +6,7 @@ current roadmap. The dated sections below record individual checkpoints.
 ## Phase 0 baseline (`19a8adb`)
 
 The eight-crate workspace uses Rust 1.100.1 and inherited workspace lints.
-The Tokio owner lives in `gale-app`; shutdown uses `shutdown_background`, so
+The Tokio owner lives in `vela-app`; shutdown uses `shutdown_background`, so
 dropping the engine never joins workers on GPUI's foreground thread.
 
 `RuntimeHandle` has a bounded 64-command queue and seven independent `watch`
@@ -62,8 +62,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 python3 scripts/check-boundaries.py
-cargo run -p gale-app -- --mock
-cargo run -p gale-app -- --mock --smoke-test
+cargo run -p vela-app -- --mock
+cargo run -p vela-app -- --mock --smoke-test
 ```
 
 The optional smoke run opens both native windows, cycles all seven pages,
@@ -83,8 +83,8 @@ service/TUN integration belongs to Phase 3.
 
 Rust `1.100.1 (20ddd0171 2026-11-25)`: format, Clippy with warnings denied,
 workspace tests (3 tests), and resolved dependency audit passed. Both the exact
-`cargo run -p gale-app -- --mock` command and the bounded native smoke run opened
-native windows. The latter exited successfully after checking two windows and
+mock launch command and the bounded native smoke run opened native windows.
+The latter exited successfully after checking two windows and
 live telemetry while cycling pages, languages and themes.
 
 Native startup emits a warning from GPUI Kit's intentional nonexistent-font
@@ -97,37 +97,37 @@ capture was unavailable on this host, so no visual screenshot is claimed.
 
 ### Implemented path
 
-- `gale-mihomo`: authenticated HTTP(S)/WS client plus Unix Socket and Windows
+- `vela-mihomo`: authenticated HTTP(S)/WS client plus Unix Socket and Windows
   Named Pipe transports. Typed version/config/proxy/rule/latency/disconnection
   operations share a bounded generic REST method. WebSocket feeds reconnect with
   250ms–30s backoff. Responses and WS messages are capped at 16 MiB.
-- `gale-config`: isolated profile index, local/HTTP(S) import, subscription usage
+- `vela-config`: isolated profile index, local/HTTP(S) import, subscription usage
   header parsing, budgeted YAML parsing including anchors, recursive merge, and
   runtime injection. Arrays replace previous arrays. Every config write and
   backup uses temporary-file sync + atomic replacement. Files are private on
   Unix. Destination checks reject literal or symlink-resolved Verge directories.
-- `gale-service`: separate Release/Alpha executable paths, custom executable,
+- `vela-service`: separate Release/Alpha executable paths, custom executable,
   native `mihomo -t` validation, owned sidecar start/stop and bounded crash restart.
   Validation precedes replacing runtime configuration. A failed reload restores
   the previous file and leaves the selected profile unchanged.
-- `gale-runtime`: four background streams feed a bounded event queue and a
+- `vela-runtime`: four background streams feed a bounded event queue and a
   separate aggregation task. Slow imports and latency tests do not stop telemetry
   or 100ms log batching. A pool runs at most eight latency requests concurrently.
   Only acknowledged controller changes update UI control state. Sensitive logs
   redact bearer/token/password entries, known secrets and URL query strings.
-- `gale-platform`: macOS network-service proxy controller and Windows HKCU/WinINet
+- `vela-platform`: macOS network-service proxy controller and Windows HKCU/WinINet
   controller keep saved state for normal restoration. Basic `tray-icon` + `muda`
   menus open the Vela main window and Dashboard, toggle the proxy, and quit. The
   generated bitmap is an OS tray asset, never an in-app UI icon.
-- `gale-ui`: live overview/graphs, policy cards with selection/latency actions,
+- `vela-ui`: live overview/graphs, policy cards with selection/latency actions,
   virtual requests plus Inspector/disconnect, profile import/activation/usage,
   and basic core controls. All I/O remains behind `RuntimeHandle`. Views create
   telemetry observers only when they render charts. When GPUI reports all
   windows hidden/occluded, bridges keep latest values without notifying views;
   1Hz telemetry remains available to the tray. Visibility restoration notifies
   the seven slices once so views catch up.
-- `gale-app`: `--controller`, `--core`, `--alpha`, `GALE_CONTROLLER_SECRET` and
-  `GALE_HOME`. Normal app/menu/last-window quit waits asynchronously for runtime
+- `vela-app`: `--controller`, `--core`, `--alpha`, `VELA_CONTROLLER_SECRET` and
+  `VELA_HOME`. Normal app/menu/last-window quit waits asynchronously for runtime
   cleanup before asking GPUI to exit. External cores are never stopped by Vela.
 
 Managed TUN enablement returns an explicit unavailable error until the Phase 3
@@ -148,7 +148,7 @@ mode remains fully offline and simulates controls without mutating host state.
 | Full Windows UI cross-check | Blocked by missing Windows SDK C headers for Tree-sitter |
 | Native Windows execution | Not run |
 
-`gale-mihomo` protocol fixtures exercise REST mutations, Bearer rejection and all
+`vela-mihomo` protocol fixtures exercise REST mutations, Bearer rejection and all
 four WS feeds over both loopback TCP and Unix Socket. Runtime integration checks
 command-to-store updates, live traffic, invalid-profile retention and shutdown.
 The repository test also checks backups, permissions and symlink protection.
@@ -165,18 +165,17 @@ active configuration, and closing the owned core on shutdown. It does not
 exercise host system-proxy changes or a real commercial subscription.
 
 ```sh
-GALE_TEST_MIHOMO=/absolute/path/to/mihomo \
-  cargo test -p gale-runtime --test real_mihomo -- --ignored --nocapture
+VELA_TEST_MIHOMO=/absolute/path/to/mihomo \
+  cargo test -p vela-runtime --test real_mihomo -- --ignored --nocapture
 
 cargo check --target x86_64-pc-windows-msvc \
-  -p gale-domain -p gale-mihomo -p gale-config \
-  -p gale-service -p gale-platform -p gale-runtime
+  -p vela-domain -p vela-mihomo -p vela-config \
+  -p vela-service -p vela-platform -p vela-runtime
 ```
 
-The native real-core smoke home was `/private/tmp/gale-native-2dwcftt_` with mixed
-port `55926`; its GUI run exited after acceptance. The temporary downloaded core
-is `/private/tmp/gale-phase1-core/mihomo`. Raw local validation logs are under
-`/private/tmp/gale-*.log`; no credentials or raw profile contents are committed.
+The native real-core smoke used an isolated temporary home and mixed port
+`55926`. Its GUI run exited after the checks passed. Raw validation logs and
+profile contents stayed local.
 
 Protocol decisions were checked against the [Mihomo API documentation](https://wiki.metacubex.one/api/).
 
@@ -400,3 +399,20 @@ and the compatible `clash://install-config` scheme. They open the Profiles page 
 card showing the subscription name and origin. The card omits the path and
 query, which can contain tokens. Downloads begin after confirmation. Imports
 leave the active profile selected until the user activates the new one.
+
+### Vela naming and upgrade compatibility
+
+The eight Cargo packages use the `vela-*` prefix. Builds ship the `vela`
+binary, `dev.vela.app` bundle ID, and `VELA_` environment variables. With no
+explicit home override, existing installations reopen their previous data
+directory when the Vela default does not exist. This preserves saved profiles,
+settings, absolute paths, and the instance lock. `GALE_HOME` and
+`GALE_CONTROLLER_SECRET` are fallback aliases. macOS login item registration
+belongs to the bundle ID, so register it again after replacing an older build.
+
+The Apple Silicon upgrade check launched the initial `v0.1.0` DMG in an
+isolated home, then launched the rebuilt app in the same home. The profile
+index checksum stayed equal, and the rebuilt app reopened both windows and
+connected to its bundled Mihomo. A separate fresh home used the new default
+directory. The first [release run](https://github.com/nick2781/vela/actions/runs/47977479816)
+built both macOS architectures. Both DMGs were downloaded and verified.

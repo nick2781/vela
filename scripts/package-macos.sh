@@ -13,7 +13,7 @@ output="${2:-$repo/dist}"
 mkdir -p "$output"
 output="$(cd -- "$output" && pwd)"
 version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
-staging="$(mktemp -d "$output/.gale.XXXXXXXX")"
+staging="$(mktemp -d "$output/.vela.XXXXXXXX")"
 trap 'rm -rf -- "$staging"' EXIT
 payload="$staging/payload"
 app="$payload/Vela.app"
@@ -26,24 +26,24 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/Vela.icns"
 python3 scripts/prepare-mihomo.py "$core" "$app/Contents/Resources"
-MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release -p gale-app --target "$target"
-install -m 755 "${CARGO_TARGET_DIR:-target}/$target/release/gale" "$app/Contents/MacOS/gale"
+MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release -p vela-app --target "$target"
+install -m 755 "${CARGO_TARGET_DIR:-target}/$target/release/vela" "$app/Contents/MacOS/vela"
 
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-    <key>CFBundleIdentifier</key><string>dev.gale.app</string>
+    <key>CFBundleIdentifier</key><string>dev.vela.app</string>
     <key>CFBundleName</key><string>Vela</string>
     <key>CFBundleDisplayName</key><string>Vela</string>
     <key>CFBundleIconFile</key><string>Vela.icns</string>
-    <key>CFBundleExecutable</key><string>gale</string>
+    <key>CFBundleExecutable</key><string>vela</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
     <key>CFBundleURLTypes</key><array>
         <dict>
-            <key>CFBundleURLName</key><string>dev.gale.app.subscription</string>
+            <key>CFBundleURLName</key><string>dev.vela.app.subscription</string>
             <key>CFBundleTypeRole</key><string>Viewer</string>
             <key>CFBundleURLSchemes</key><array><string>vela</string><string>gale</string><string>clash</string></array>
         </dict>
@@ -53,7 +53,7 @@ cat > "$app/Contents/Info.plist" <<EOF
 </dict></plist>
 EOF
 plutil -lint "$app/Contents/Info.plist"
-identity="${GALE_CODESIGN_IDENTITY:--}"
+identity="${VELA_CODESIGN_IDENTITY:--}"
 codesign --force --sign "$identity" "$app/Contents/Resources/mihomo"
 codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"

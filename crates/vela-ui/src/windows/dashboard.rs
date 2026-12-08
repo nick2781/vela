@@ -1,0 +1,543 @@
+use super::{
+    RequestsView, TelemetryPanel, bytes, column, control, mono, muted,
+    network_tools::{DnsTools, Logs},
+    rate, row, status_dot, window_options, workspace,
+};
+use crate::{
+    i18n::{Locale, Text, t},
+    stores::AppStores,
+};
+use gpui_kit::{
+    assets::IconName,
+    component::{
+        ActiveTheme, Icon, Selectable, Sizable, TitleBar,
+        button::{Button, ButtonVariants},
+    },
+    *,
+};
+use vela_domain::{AppCommand, ConnectionSnapshot, DashboardPlacement, TrafficRank};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum DashboardTab {
+    #[default]
+    Requests,
+    Traffic,
+    Dns,
+    Logs,
+}
+
+impl DashboardTab {
+    const ALL: [(Self, Text, IconName); 4] = [
+        (Self::Requests, Text::Requests, IconName::ListFilter),
+        (Self::Traffic, Text::TrafficStatistics, IconName::Activity),
+        (Self::Dns, Text::DnsTools, IconName::Globe),
+        (Self::Logs, Text::Logs, IconName::Terminal),
+    ];
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum TrafficDimension {
+    #[default]
+    Process,
+    Domain,
+    Policy,
+}
+
+impl TrafficDimension {
+    const ALL: [(Self, Text); 3] = [
+        (Self::Process, Text::ByProcess),
+        (Self::Domain, Text::ByDomain),
+        (Self::Policy, Text::ByPolicy),
+    ];
+
+    fn ranking(self, snapshot: &ConnectionSnapshot) -> &[TrafficRank] {
+        match self {
+            Self::Process => &snapshot.by_process,
+            Self::Domain => &snapshot.by_domain,
+            Self::Policy => &snapshot.by_policy,
+        }
+    }
+}
+
+#[derive(Default)]
+struct DashboardState {
+    handle: Option<AnyWindowHandle>,
+    bounds: Option<WindowBounds>,
+    opening: bool,
+    pinned: bool,
+    tab: DashboardTab,
+    traffic_dimension: TrafficDimension,
+}
+impl Global for DashboardState {}
+
+pub fn open_dashboard(cx: &mut App) {
+    if !cx.has_global::<DashboardState>() {
+        let stores = cx.global::<AppStores>();
+        let placement = stores.settings.read(cx).snapshot.dashboard;
+        let (bounds, pinned) = placement.map_or((None, false), |placement| {
+            let position = point(px(placement.origin[0]), px(placement.origin[1]));
+            let rectangle = Bounds {
+                origin: position,
+                size: size(px(placement.size[0]), px(placement.size[1])),
+            };
+            let title_center = point(position.x + rectangle.size.width / 2., position.y + px(20.));
+            let visible = cx
+                .displays()
+                .iter()
+                .any(|display| display.bounds().contains(&title_center));
+            (
+                visible.then_some(WindowBounds::Windowed(rectangle)),
+                placement.pinned,
+            )
+        });
+        cx.set_global(DashboardState {
+            bounds,
+            pinned,
+            ..Default::default()
+        });
+    }
+    let state = cx.global::<DashboardState>();
+    if state.opening {
+        return;
+    }
+    let pinned = state.pinned;
+    if let Some(handle) = state.handle
+        && handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    {
+        return;
+    }
+    create_dashboard(pinned, None, cx);
+}
+
+pub fn save_dashboard_placement(cx: &mut App) {
+    if let Some(handle) = cx
+        .try_global::<DashboardState>()
+        .and_then(|state| state.handle)
+    {
+        let _ = handle.update(cx, |_, window, cx| remember_window(window, cx));
+    }
+}
+
+fn remember_window(window: &mut Window, cx: &mut App) {
+    let state = cx.global_mut::<DashboardState>();
+    if state.handle != Some(window.window_handle()) {
+        return;
+    }
+    let bounds = window.window_bounds().get_bounds();
+    state.bounds = Some(WindowBounds::Windowed(bounds));
+    let placement = DashboardPlacement {
+        origin: [bounds.origin.x.into(), bounds.origin.y.into()],
+        size: [bounds.size.width.into(), bounds.size.height.into()],
+        pinned: state.pinned,
+    };
+    if placement.valid() {
+        let stores = cx.global::<AppStores>();
+        let _ = stores
+            .runtime
+            .send(AppCommand::RememberDashboard(placement));
+    }
+}
+
+fn create_dashboard(pinned: bool, replace: Option<AnyWindowHandle>, cx: &mut App) {
+    let state = cx.global_mut::<DashboardState>();
+    if state.opening {
+        return;
+    }
+    state.opening = true;
+    let (bounds, tab, traffic_dimension) = (state.bounds, state.tab, state.traffic_dimension);
+    let stores = cx.global::<AppStores>().clone();
+    let mut options = window_options(true, cx);
+    options.window_bounds = bounds.or(options.window_bounds);
+    options.kind = if pinned {
+        WindowKind::Floating
+    } else {
+        WindowKind::Normal
+    };
+    let task = gpui_kit::open_window(options, cx, move |window, cx| {
+        window.set_window_title("Vela Dashboard");
+        window.on_window_should_close(cx, |window, cx| {
+            remember_window(window, cx);
+            true
+        });
+        crate::stores::track_window_visibility(window, cx);
+        cx.new(|cx| DashboardWindow::new(stores, tab, traffic_dimension, pinned, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            let state = cx.global_mut::<DashboardState>();
+            state.opening = false;
+            match result {
+                Ok((handle, _)) => {
+                    state.handle = Some(handle);
+                    state.pinned = pinned;
+                    if let Some(previous) = replace {
+                        let _ = previous.update(cx, |_, window, _| window.remove_window());
+                        save_dashboard_placement(cx);
+                    }
+                }
+                Err(error) => {
+                    let stores = cx.global::<AppStores>().clone();
+                    stores.settings.update(cx, |store, cx| {
+                        std::sync::Arc::make_mut(&mut store.snapshot).error =
+                            Some(error.to_string());
+                        cx.notify();
+                    });
+                }
+            }
+        });
+    })
+    .detach();
+}
+
+struct DashboardWindow {
+    stores: AppStores,
+    telemetry: Entity<TelemetryPanel>,
+    requests: Entity<RequestsView>,
+    dns: Entity<DnsTools>,
+    logs: Option<Entity<Logs>>,
+    status: Entity<DashboardStatus>,
+    tab: DashboardTab,
+    traffic_dimension: TrafficDimension,
+    pinned: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl DashboardWindow {
+    fn new(
+        stores: AppStores,
+        tab: DashboardTab,
+        traffic_dimension: TrafficDimension,
+        pinned: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscriptions = vec![
+            cx.observe(&stores.settings, |_, _, cx| cx.notify()),
+            cx.observe(&stores.connections, |this, _, cx| {
+                if this.tab == DashboardTab::Traffic {
+                    cx.notify();
+                }
+            }),
+            cx.observe_window_bounds(window, |_, window, cx| {
+                let state = cx.global_mut::<DashboardState>();
+                if !state.opening
+                    && state.handle == Some(window.window_handle())
+                    && let WindowBounds::Windowed(bounds) = window.window_bounds()
+                {
+                    state.bounds = Some(WindowBounds::Windowed(bounds));
+                }
+            }),
+        ];
+        Self {
+            telemetry: cx.new(|cx| TelemetryPanel::new(stores.clone(), true, cx)),
+            requests: cx.new(|cx| RequestsView::dashboard(stores.clone(), cx)),
+            dns: cx.new(|cx| DnsTools::new(stores.clone(), cx)),
+            logs: None,
+            status: cx.new(|cx| DashboardStatus::new(stores.clone(), cx)),
+            stores,
+            tab,
+            traffic_dimension,
+            pinned,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn ranking(&self, locale: Locale, cx: &App) -> AnyElement {
+        let tab = self.traffic_dimension;
+        let snapshot = self.stores.connections.read(cx).0.clone();
+        let count = tab.ranking(&snapshot).len();
+        if count == 0 {
+            return muted(t(locale, Text::Empty), cx).p_2().into_any_element();
+        }
+        let label = TrafficDimension::ALL
+            .iter()
+            .find_map(|&(value, label)| (value == tab).then_some(label))
+            .map_or("", |label| t(locale, label));
+        column()
+            .size_full()
+            .id("dashboard-ranking-panel")
+            .gap_0()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(px(9.))
+            .overflow_hidden()
+            .bg(cx.theme().background)
+            .child(
+                rank_row(cx)
+                    .text_size(px(11.))
+                    .bg(cx.theme().list_head)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(div().flex_1().child(label))
+                    .child(
+                        div()
+                            .w(px(92.))
+                            .text_right()
+                            .child(t(locale, Text::Connections)),
+                    )
+                    .child(
+                        div()
+                            .w(px(105.))
+                            .text_right()
+                            .child(t(locale, Text::Upload)),
+                    )
+                    .child(
+                        div()
+                            .w(px(105.))
+                            .text_right()
+                            .child(t(locale, Text::Download)),
+                    )
+                    .child(
+                        div()
+                            .w(px(105.))
+                            .text_right()
+                            .child(t(locale, Text::TotalTraffic)),
+                    ),
+            )
+            .child(
+                uniform_list("dashboard-ranking", count, move |range, _, cx| {
+                    let ranking = tab.ranking(&snapshot);
+                    range
+                        .filter_map(|index| ranking.get(index))
+                        .map(|entry| {
+                            let name = if entry.name.is_empty() {
+                                t(locale, Text::Unknown)
+                            } else {
+                                &entry.name
+                            };
+                            rank_row(cx)
+                                .text_size(px(11.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(SharedString::from(name.to_owned())),
+                                )
+                                .child(
+                                    mono(entry.connections.to_string(), cx)
+                                        .w(px(92.))
+                                        .text_right(),
+                                )
+                                .child(mono(bytes(entry.upload), cx).w(px(105.)).text_right())
+                                .child(mono(bytes(entry.download), cx).w(px(105.)).text_right())
+                                .child(
+                                    mono(bytes(entry.total()), cx)
+                                        .w(px(105.))
+                                        .text_right()
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                )
+                        })
+                        .collect()
+                })
+                .flex_1()
+                .min_h_0()
+                .w_full(),
+            )
+            .test_support()
+            .into_any_element()
+    }
+}
+
+fn rank_row(cx: &App) -> Div {
+    row()
+        .w_full()
+        .px_3()
+        .h(px(31.))
+        .border_b_1()
+        .border_color(cx.theme().border)
+}
+
+struct DashboardStatus {
+    stores: AppStores,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl DashboardStatus {
+    fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe(&stores.telemetry, |_, _, cx| cx.notify()),
+            cx.observe(&stores.settings, |_, _, cx| cx.notify()),
+        ];
+        Self {
+            stores,
+            _subscriptions: subscriptions,
+        }
+    }
+}
+
+impl Render for DashboardStatus {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let locale = self.stores.locale(cx);
+        let state = &self.stores.settings.read(cx).snapshot;
+        let telemetry = &self.stores.telemetry.read(cx).0;
+        let theme = cx.theme();
+        row()
+            .h(px(29.))
+            .flex_none()
+            .px_3()
+            .gap_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(theme.title_bar)
+            .text_size(px(11.))
+            .text_color(theme.muted_foreground)
+            .child(status_dot(state.connected, cx))
+            .child(t(
+                locale,
+                if state.mock {
+                    Text::DemoNotice
+                } else if state.connected {
+                    Text::Connected
+                } else {
+                    Text::Disconnected
+                },
+            ))
+            .child(div().flex_1())
+            .child(
+                mono(format!("↓ {}", rate(telemetry.traffic.download)), cx)
+                    .text_color(theme.chart_1),
+            )
+            .child(
+                mono(format!("↑ {}", rate(telemetry.traffic.upload)), cx).text_color(theme.chart_2),
+            )
+            .child(div().h(px(12.)).w(px(1.)).bg(theme.border))
+            .child(t(locale, Text::Connections))
+            .child(mono(telemetry.active_connections.to_string(), cx).text_color(theme.foreground))
+    }
+}
+
+impl Render for DashboardWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let locale = self.stores.locale(cx);
+        let pinned = self.pinned;
+        let mut tabs = row()
+            .h(px(36.))
+            .flex_none()
+            .gap_1()
+            .px_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().title_bar);
+        for (index, (tab, label, icon)) in DashboardTab::ALL.into_iter().enumerate() {
+            let selected = self.tab == tab;
+            tabs = tabs.child(
+                Button::new(("dashboard-tab", index))
+                    .small()
+                    .icon(icon)
+                    .custom(control(cx, selected, cx.theme().accent_foreground))
+                    .label(t(locale, label))
+                    .selected(selected)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.tab = tab;
+                        cx.global_mut::<DashboardState>().tab = tab;
+                        cx.notify();
+                    })),
+            );
+        }
+        let content = match self.tab {
+            DashboardTab::Requests => self.requests.clone().into_any_element(),
+            DashboardTab::Traffic => {
+                let mut dimensions = row().gap_0().bg(cx.theme().muted).rounded(px(6.)).p(px(2.));
+                for (index, (dimension, label)) in TrafficDimension::ALL.into_iter().enumerate() {
+                    let selected = self.traffic_dimension == dimension;
+                    dimensions = dimensions.child(
+                        Button::new(("traffic-dimension", index))
+                            .small()
+                            .label(t(locale, label))
+                            .selected(selected)
+                            .custom(control(cx, selected, cx.theme().accent_foreground))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.traffic_dimension = dimension;
+                                cx.global_mut::<DashboardState>().traffic_dimension = dimension;
+                                cx.notify();
+                            })),
+                    );
+                }
+                column()
+                    .size_full()
+                    .min_h_0()
+                    .p_3()
+                    .gap_2()
+                    .child(div().flex_none().child(self.telemetry.clone()))
+                    .child(row().flex_none().child(dimensions))
+                    .child(div().min_h_0().flex_1().child(self.ranking(locale, cx)))
+                    .into_any_element()
+            }
+            DashboardTab::Dns => column()
+                .size_full()
+                .min_h_0()
+                .p_3()
+                .child(self.dns.clone())
+                .into_any_element(),
+            DashboardTab::Logs => {
+                let logs = self
+                    .logs
+                    .get_or_insert_with(|| cx.new(|cx| Logs::new(self.stores.clone(), cx)));
+                column()
+                    .size_full()
+                    .min_h_0()
+                    .p_3()
+                    .child(logs.clone())
+                    .into_any_element()
+            }
+        };
+        column()
+            .size_full()
+            .gap_0()
+            .bg(workspace(cx))
+            .text_color(cx.theme().foreground)
+            .child(
+                TitleBar::new()
+                    .h(px(42.))
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        row()
+                            .w_full()
+                            .gap_2()
+                            .pr_2()
+                            .child(
+                                Icon::new(IconName::Gauge)
+                                    .small()
+                                    .text_color(cx.theme().chart_1),
+                            )
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(t(locale, Text::Dashboard)),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                Button::new("dashboard-pin")
+                                    .small()
+                                    .ghost()
+                                    .selected(pinned)
+                                    .icon(if pinned {
+                                        IconName::PinOff
+                                    } else {
+                                        IconName::Pin
+                                    })
+                                    .tooltip(t(
+                                        locale,
+                                        if pinned {
+                                            Text::UnpinDashboard
+                                        } else {
+                                            Text::PinDashboard
+                                        },
+                                    ))
+                                    .on_click(move |_, window, cx| {
+                                        cx.global_mut::<DashboardState>().bounds =
+                                            Some(window.window_bounds());
+                                        create_dashboard(!pinned, Some(window.window_handle()), cx);
+                                    }),
+                            ),
+                    ),
+            )
+            .child(tabs)
+            .child(column().gap_0().flex_1().min_h_0().child(content))
+            .child(self.status.clone())
+    }
+}
