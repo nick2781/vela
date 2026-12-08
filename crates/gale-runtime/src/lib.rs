@@ -462,6 +462,7 @@ async fn run_mock(
     let mut settings = SettingsSnapshot {
         mock: true,
         connected: true,
+        managed_core: true,
         core_version: if stress {
             "Mihomo · Mock stress".into()
         } else {
@@ -612,6 +613,18 @@ async fn run_mock(
                     AppCommand::SetSystemProxy(enabled) => settings.system_proxy = enabled,
                     AppCommand::SetTun(enabled) => settings.tun = enabled,
                     AppCommand::UpdateDesktop(setting) => settings.desktop.set(setting),
+                    AppCommand::DownloadCore(channel) => {
+                        settings.core_preference.remember(channel, "mock".into());
+                    }
+                    AppCommand::UseCustomCore(path) => settings.core_preference.custom = Some(path),
+                    AppCommand::SelectCore(channel) => {
+                        settings.core_preference.channel = channel;
+                        settings.core_preference.custom = None;
+                        settings.core_version = match channel {
+                            CoreChannel::Release => "Mihomo · Mock".into(),
+                            CoreChannel::Alpha => "Mihomo Alpha · Mock".into(),
+                        };
+                    }
                     AppCommand::SetLoginItem(enabled) => {
                         settings.login_item = if enabled { LoginItemStatus::Enabled } else { LoginItemStatus::Disabled };
                     }

@@ -341,7 +341,8 @@ Settings persists theme and interface language, including system defaults.
 The menu bar can show live rates and optionally substitute for the Dock icon.
 When keep-running is enabled and the tray is available, closing the main
 window hides Gale. The tray opens both windows, switches routing modes,
-toggles the system proxy, refreshes the active subscription and quits.
+selects a node from the live policy groups, toggles the system proxy,
+refreshes the active subscription and quits.
 Native smoke tests include reopening a closed main window while Dashboard
 and the core remain active. Real-core tests verify that settings queued just
 before quit are still present after restart.
@@ -367,5 +368,13 @@ build observed 114.6–120.2 MiB RSS and 1.1% mean sampled CPU. This is a short
 native run rather than long-term leak or idle-performance certification.
 
 Privileged Service and TUN, Wi-Fi automation, continuous system proxy guard
-and dynamic tray policy menus remain open, along with notarized distribution
-and native testing on Intel.
+remain open, along with notarized distribution and native testing on Intel.
+
+### Managed core updates
+
+On macOS, Settings downloads Stable and Alpha builds from the official Mihomo
+GitHub repository. Gale checks the size and SHA-256 digest before extracting
+an executable into its private data folder. Applying a build runs Mihomo's
+validation against the current profile before stopping the old core. Gale
+tries to restore the old core if the replacement cannot start. The selected
+channel or a custom executable chosen in the native picker is remembered.

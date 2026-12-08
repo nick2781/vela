@@ -18,13 +18,14 @@ fn labels(locale: Locale) -> TrayLabels<'static> {
         rule: t(locale, Text::RuleMode),
         global: t(locale, Text::Global),
         refresh: t(locale, Text::RefreshSubscription),
+        policies: t(locale, Text::ProxyGroups),
         quit: t(locale, Text::Quit),
     }
 }
 
 pub fn install(cx: &mut App) {
     let stores = cx.global::<AppStores>();
-    let tray = match PlatformTray::new(labels(stores.locale(cx))) {
+    let mut tray = match PlatformTray::new(labels(stores.locale(cx))) {
         Ok(tray) => tray,
         Err(error) => {
             tracing::warn!(%error, "tray initialization failed");
@@ -43,6 +44,7 @@ pub fn install(cx: &mut App) {
             ticks += 1;
             cx.update(|cx| {
                 let stores = cx.global::<AppStores>().clone();
+                let action = tray.poll();
                 let state = stores.settings.read(cx);
                 let profiles = stores.profiles.read(cx).0.clone();
                 let refreshable = profiles.profiles.iter().find(|profile| {
@@ -72,6 +74,14 @@ pub fn install(cx: &mut App) {
                         state.snapshot.connected,
                         refreshable.is_some() && !state.snapshot.busy,
                     );
+                    let group_label = t(state.locale, Text::ProxyGroups);
+                    if let Err(error) = tray.update_policies(
+                        group_label,
+                        &stores.proxies.read(cx).0.groups,
+                        state.snapshot.connected,
+                    ) {
+                        tracing::warn!(%error, "native tray policy menu failed");
+                    }
                 }
                 let enabled = state.snapshot.system_proxy;
                 if cfg!(target_os = "macos") && accessory != hide_dock {
@@ -82,7 +92,7 @@ pub fn install(cx: &mut App) {
                         ActivationPolicy::Regular
                     });
                 }
-                match tray.poll() {
+                match action {
                     Some(TrayAction::OpenMain) => {
                         super::show_main(cx);
                     }
@@ -92,6 +102,9 @@ pub fn install(cx: &mut App) {
                     }
                     Some(TrayAction::SelectMode(mode)) => {
                         stores.send(AppCommand::SetMode(mode), cx)
+                    }
+                    Some(TrayAction::SelectNode { group, node }) => {
+                        stores.send(AppCommand::SelectProxy { group, node }, cx)
                     }
                     Some(TrayAction::RefreshProfile) => {
                         if let Some(profile) = refreshable {

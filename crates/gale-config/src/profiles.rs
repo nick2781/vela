@@ -1,7 +1,7 @@
 use crate::{compose_documents, editor::parse_yaml, encode_yaml};
 use gale_domain::{
-    DashboardPlacement, DesktopPreferences, GaleError, Profile, ProfileDocument, ProfileDocuments,
-    ProfileEdit, ProfileSnapshot, ProfileWorkspace, SubscriptionUsage,
+    CorePreference, DashboardPlacement, DesktopPreferences, GaleError, Profile, ProfileDocument,
+    ProfileDocuments, ProfileEdit, ProfileSnapshot, ProfileWorkspace, SubscriptionUsage,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -318,6 +318,47 @@ impl ProfileRepository {
         let data = serde_json::to_vec_pretty(&settings)
             .map_err(|_| invalid("cannot serialize desktop settings"))?;
         write_atomic(&self.root.join("desktop.json"), &data)
+    }
+    pub fn core_preference(&self) -> CorePreference {
+        fs::read(self.root.join("core.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_core_preference(&self, preference: &CorePreference) -> Result<(), GaleError> {
+        let data = serde_json::to_vec_pretty(preference)
+            .map_err(|_| invalid("cannot serialize core preference"))?;
+        write_atomic(&self.root.join("core.json"), &data)
+    }
+
+    pub fn cached_core(&self, digest: &str) -> Option<PathBuf> {
+        (digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then(|| self.root.join("bin").join(format!("mihomo-{digest}")))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn cache_core(&self, digest: &str, binary: &[u8]) -> Result<PathBuf, GaleError> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = self
+            .cached_core(digest)
+            .ok_or_else(|| invalid("invalid core checksum"))?;
+        ensure_destination(&path)?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| invalid("missing core directory"))?;
+        fs::create_dir_all(parent).map_err(io)?;
+        let mut file = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempfile_in(parent)
+            .map_err(io)?;
+        file.write_all(binary).map_err(io)?;
+        file.as_file().sync_all().map_err(io)?;
+        file.persist(&path).map_err(|error| io(error.error))?;
+        fs::File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(io)?;
+        Ok(path)
     }
     pub fn proxy_journal(&self) -> Result<Option<Vec<u8>>, GaleError> {
         match fs::read(self.root.join("proxy-ownership.json")) {

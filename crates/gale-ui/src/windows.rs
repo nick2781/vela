@@ -848,7 +848,12 @@ impl Render for PageView {
                                         .accessibility_label(t(locale, Text::BrowseFile))
                                         .disabled(state.mock || state.busy)
                                         .on_click(move |_, _, cx| {
-                                            let path = migration::choose_path(false, locale, cx);
+                                            let path = migration::choose_path(
+                                                false,
+                                                Text::BrowseFile,
+                                                locale,
+                                                cx,
+                                            );
                                             let local = local.clone();
                                             cx.spawn(async move |cx| match path.await {
                                                 Ok(Some(path)) => {
@@ -1093,8 +1098,10 @@ impl Render for PageView {
                     .child(
                         card(cx)
                             .child(t(locale, Text::Core))
-                            .child(muted(t(locale, Text::SidecarHint), cx))
-                            .child(mono(state.core_version.clone(), cx)),
+                            .child(mono(state.core_version.clone(), cx))
+                            .when(cfg!(target_os = "macos") && state.managed_core, |card| {
+                                card.child(core_channels(&self.stores, &state, locale, cx))
+                            }),
                     )
                     .child(
                         row()
@@ -1147,4 +1154,107 @@ impl Render for PageView {
         }
         content.into_any_element()
     }
+}
+
+fn core_channels(stores: &AppStores, state: &SettingsSnapshot, locale: Locale, cx: &App) -> Div {
+    let custom_core = stores.clone();
+    let custom_name = state
+        .core_preference
+        .custom
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned());
+    column()
+        .gap_1()
+        .children(
+            [
+                (CoreChannel::Release, Text::CoreRelease),
+                (CoreChannel::Alpha, Text::CoreAlpha),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (channel, label))| {
+                let download = stores.clone();
+                let activate = stores.clone();
+                let selected = state.core_preference.channel == channel && custom_name.is_none();
+                let downloaded = state.core_preference.installed(channel).is_some();
+                row()
+                    .min_h(px(34.))
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_sm()
+                            .child(t(locale, label)),
+                    )
+                    .child(
+                        Button::new(("download-core", index))
+                            .small()
+                            .ghost()
+                            .icon(IconName::Download)
+                            .label(t(locale, Text::DownloadCore))
+                            .disabled(state.busy)
+                            .on_click(move |_, _, cx| {
+                                download.send(AppCommand::DownloadCore(channel), cx)
+                            }),
+                    )
+                    .child(
+                        Button::new(("activate-core", index))
+                            .small()
+                            .label(t(
+                                locale,
+                                if downloaded {
+                                    Text::UseUpdatedCore
+                                } else {
+                                    Text::UseCore
+                                },
+                            ))
+                            .selected(selected)
+                            .disabled(state.busy)
+                            .on_click(move |_, _, cx| {
+                                activate.send(AppCommand::SelectCore(channel), cx)
+                            }),
+                    )
+            }),
+        )
+        .child(
+            row()
+                .min_h(px(34.))
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_sm()
+                        .child(t(locale, Text::CustomCore)),
+                )
+                .child(
+                    div().flex_1().min_w_0().children(
+                        custom_name.map(|name| mono(name, cx).text_size(px(11.)).truncate()),
+                    ),
+                )
+                .child(
+                    Button::new("choose-core-executable")
+                        .small()
+                        .ghost()
+                        .icon(IconName::FolderOpen)
+                        .label(t(locale, Text::BrowseCore))
+                        .disabled(state.busy)
+                        .on_click(move |_, _, cx| {
+                            let selection =
+                                migration::choose_path(false, Text::BrowseCore, locale, cx);
+                            let stores = custom_core.clone();
+                            cx.spawn(async move |cx| match selection.await {
+                                Ok(Some(path)) => {
+                                    cx.update(|cx| stores.send(AppCommand::UseCustomCore(path), cx))
+                                }
+                                Ok(None) => {}
+                                Err(error) => cx.update(|cx| stores.report_error(error, cx)),
+                            })
+                            .detach();
+                        }),
+                ),
+        )
 }

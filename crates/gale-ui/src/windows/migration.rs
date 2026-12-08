@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 pub(super) fn choose_path(
     directory: bool,
+    label: Text,
     locale: Locale,
     cx: &App,
 ) -> impl Future<Output = Result<Option<PathBuf>, GaleError>> + use<> {
@@ -20,17 +21,7 @@ pub(super) fn choose_path(
         files: !directory,
         directories: directory,
         multiple: false,
-        prompt: Some(
-            t(
-                locale,
-                if directory {
-                    Text::ChooseVergeFolder
-                } else {
-                    Text::BrowseFile
-                },
-            )
-            .into(),
-        ),
+        prompt: Some(t(locale, label).into()),
     });
     async move {
         selection
@@ -59,7 +50,7 @@ impl MigrationView {
     }
 
     fn import(&mut self, directory: bool, locale: Locale, cx: &mut Context<Self>) {
-        let picker = directory.then(|| choose_path(true, locale, cx));
+        let picker = directory.then(|| choose_path(true, Text::ChooseVergeFolder, locale, cx));
         let runtime = self.stores.runtime.clone();
         self.pending = true;
         self.result = None;

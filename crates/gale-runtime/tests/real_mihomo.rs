@@ -61,6 +61,78 @@ async fn desktop_preferences_survive_runtime_restart() -> Result<(), Box<dyn std
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires GALE_VERIFY_CORE_DOWNLOAD and network access to the official Mihomo releases"]
+async fn downloads_and_switches_both_macos_core_channels() -> Result<(), Box<dyn std::error::Error>>
+{
+    use gale_domain::CoreChannel;
+    if std::env::var_os("GALE_VERIFY_CORE_DOWNLOAD").is_none() {
+        return Ok(());
+    }
+    let executable =
+        PathBuf::from(std::env::var_os("GALE_TEST_MIHOMO").ok_or("set GALE_TEST_MIHOMO")?);
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("gale");
+    let repo = ProfileRepository::open(root.clone())?;
+    let custom = executable.clone();
+    let engine = RuntimeEngine::start_options(RuntimeOptions {
+        core_path: Some(executable),
+        data_home: Some(root),
+        ..Default::default()
+    })?;
+    let handle = &engine.handle;
+    ready(handle, |settings| settings.connected).await?;
+    handle.send(AppCommand::SetMode(OutboundMode::Global))?;
+    ready(handle, |settings| {
+        settings.mode == OutboundMode::Global && !settings.busy
+    })
+    .await?;
+    for channel in [CoreChannel::Alpha, CoreChannel::Release] {
+        handle.send(AppCommand::DownloadCore(channel))?;
+        ready(handle, |settings| {
+            !settings.busy
+                && (settings.core_preference.installed(channel).is_some()
+                    || settings.error.is_some())
+        })
+        .await?;
+        if let Some(error) = &handle.settings.borrow().error {
+            return Err(error.clone().into());
+        }
+    }
+    let old_port = handle.settings.borrow().mixed_port;
+    let mut versions = Vec::new();
+    for channel in [CoreChannel::Alpha, CoreChannel::Release] {
+        handle.send(AppCommand::SelectCore(channel))?;
+        ready(handle, |settings| {
+            !settings.busy
+                && (settings.error.is_some()
+                    || settings.connected && settings.core_preference.channel == channel)
+        })
+        .await?;
+        let settings = handle.settings.borrow();
+        if let Some(error) = &settings.error {
+            return Err(error.clone().into());
+        }
+        assert_eq!(settings.mode, OutboundMode::Global);
+        assert_eq!(settings.mixed_port, old_port);
+        assert_eq!(repo.core_preference().channel, channel);
+        versions.push(settings.core_version.clone());
+    }
+    assert_ne!(versions[0], versions[1]);
+    handle.send(AppCommand::UseCustomCore(custom))?;
+    ready(handle, |settings| {
+        settings.connected
+            && !settings.busy
+            && (settings.core_preference.custom.is_some() || settings.error.is_some())
+    })
+    .await?;
+    assert!(repo.core_preference().custom.is_some());
+    assert!(handle.settings.borrow().error.is_none());
+    handle.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires GALE_TEST_MIHOMO pointing to a real Mihomo executable"]
 async fn editor_validates_reloads_and_retains_previous_configuration()

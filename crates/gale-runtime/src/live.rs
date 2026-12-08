@@ -6,7 +6,7 @@ use gale_config::{
 use gale_domain::*;
 use gale_mihomo::{ControllerEndpoint, MihomoClient, StreamKind, decode_connections};
 use gale_platform::{PlatformSystemProxy, ProxyAddress, SystemProxy};
-use gale_service::{CoreChannel, Sidecar, resolve_core, validate};
+use gale_service::{Sidecar, resolve_core, validate};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
@@ -318,29 +318,31 @@ async fn initialize(
     let root = options.data_home.map_or_else(data_directory, Ok)?;
     let repo = disk(move || ProfileRepository::open(root)).await?;
     let r = repo.clone();
-    let (snapshot, secret, data_lock, dashboard, desktop, login_item) = disk(move || {
-        let lock = r.acquire_lock()?;
-        if r.snapshot()?.profiles.is_empty() {
-            let id = r.import(
-                "Direct".into(),
-                "builtin".into(),
-                DownloadedProfile {
-                    yaml: DIRECT_PROFILE.into(),
-                    subscription: None,
-                },
-            )?;
-            r.select(&id)?;
-        }
-        Ok((
-            r.snapshot()?,
-            r.controller_secret()?,
-            lock,
-            r.dashboard_placement(),
-            r.desktop_preferences(),
-            gale_platform::login_item_status(),
-        ))
-    })
-    .await?;
+    let (snapshot, secret, data_lock, dashboard, desktop, login_item, mut core_preference) =
+        disk(move || {
+            let lock = r.acquire_lock()?;
+            if r.snapshot()?.profiles.is_empty() {
+                let id = r.import(
+                    "Direct".into(),
+                    "builtin".into(),
+                    DownloadedProfile {
+                        yaml: DIRECT_PROFILE.into(),
+                        subscription: None,
+                    },
+                )?;
+                r.select(&id)?;
+            }
+            Ok((
+                r.snapshot()?,
+                r.controller_secret()?,
+                lock,
+                r.dashboard_placement(),
+                r.desktop_preferences(),
+                gale_platform::login_item_status(),
+                r.core_preference(),
+            ))
+        })
+        .await?;
     let proxy = Arc::new(PlatformSystemProxy::default());
     let recovery_error = {
         let repo = repo.clone();
@@ -351,20 +353,18 @@ async fn initialize(
     };
     tx.profiles.send_replace(Arc::new(snapshot));
     let explicit_core = options.core_path.is_some();
+    if options.alpha {
+        core_preference.channel = CoreChannel::Alpha;
+        core_preference.custom = None;
+    }
     #[cfg(unix)]
     let mut socket_directory = None;
     let (endpoint, injections, core) = if let Some(controller) = options.controller {
         (ControllerEndpoint::parse(&controller)?, json!({}), None)
     } else {
-        let executable = resolve_core(
-            repo.root(),
-            if options.alpha {
-                CoreChannel::Alpha
-            } else {
-                CoreChannel::Release
-            },
-            options.core_path.as_deref(),
-        );
+        let executable = options
+            .core_path
+            .unwrap_or_else(|| configured_core(&repo, &core_preference));
         #[cfg(windows)]
         let endpoint = ControllerEndpoint::NamedPipe(r"\\.\pipe\gale-mihomo".into());
         #[cfg(unix)]
@@ -424,6 +424,7 @@ async fn initialize(
         options.secret.as_deref()
     };
     let client = MihomoClient::new(endpoint, controller_secret)?;
+    let managed_core = core.is_some();
     let mut live = Live {
         client,
         repo,
@@ -440,6 +441,8 @@ async fn initialize(
             dashboard,
             desktop,
             login_item,
+            core_preference,
+            managed_core,
             error: recovery_error.map(|error| error.to_string()),
             ..Default::default()
         },
@@ -465,6 +468,158 @@ impl Live {
         let proxy = self.proxy.clone();
         disk(move || restore_proxy(proxy.as_ref(), &repo)).await?;
         self.settings.system_proxy = false;
+        Ok(())
+    }
+
+    async fn enable_system_proxy(&mut self) -> Result<(), GaleError> {
+        if !self.client.endpoint.is_local()
+            || !self.settings.connected
+            || self.settings.mixed_port == 0
+        {
+            return Err(GaleError::Unavailable(
+                "system proxy requires a connected local mixed-port controller".into(),
+            ));
+        }
+        if !self.settings.system_proxy {
+            self.restore_system_proxy().await?;
+            let address = ProxyAddress {
+                host: "127.0.0.1".into(),
+                port: self.settings.mixed_port,
+            };
+            let proxy = self.proxy.clone();
+            let repo = self.repo.clone();
+            disk(move || proxy.enable(&address, &|data| repo.save_proxy_journal(data))).await?;
+            self.settings.system_proxy = true;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn download_core(&mut self, channel: CoreChannel) -> Result<(), GaleError> {
+        if self.core.is_none() {
+            return Err(GaleError::Unavailable(
+                "External controllers manage their own core".into(),
+            ));
+        }
+        let download = gale_service::download_core(channel).await?;
+        let digest = download.digest.clone();
+        let repo = self.repo.clone();
+        let path = disk(move || repo.cache_core(&download.digest, &download.executable()?)).await?;
+        let _ = gale_service::core_version(&path).await?;
+        let mut preference = self.settings.core_preference.clone();
+        preference.remember(channel, digest);
+        self.persist_core_preference(preference).await
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    async fn download_core(&mut self, _: CoreChannel) -> Result<(), GaleError> {
+        Err(GaleError::Unavailable(
+            "Online core downloads are available on macOS".into(),
+        ))
+    }
+
+    async fn persist_core_preference(
+        &mut self,
+        preference: CorePreference,
+    ) -> Result<(), GaleError> {
+        let repo = self.repo.clone();
+        let saved = preference.clone();
+        disk(move || repo.save_core_preference(&saved)).await?;
+        self.settings.core_preference = preference;
+        Ok(())
+    }
+
+    async fn select_core(&mut self, channel: CoreChannel) -> Result<(), GaleError> {
+        let mut preference = self.settings.core_preference.clone();
+        preference.channel = channel;
+        preference.custom = None;
+        self.switch_core(preference).await
+    }
+
+    async fn use_custom_core(&mut self, path: PathBuf) -> Result<(), GaleError> {
+        let path = disk(move || {
+            std::fs::canonicalize(path)
+                .map_err(|_| GaleError::Unavailable("Custom core path is unavailable".into()))
+        })
+        .await?;
+        let mut preference = self.settings.core_preference.clone();
+        preference.custom = Some(path);
+        self.switch_core(preference).await
+    }
+
+    async fn switch_core(&mut self, preference: CorePreference) -> Result<(), GaleError> {
+        let previous = self.core.as_ref().ok_or_else(|| {
+            GaleError::Unavailable("External controllers manage their own core".into())
+        })?;
+        let executable = configured_core(&self.repo, &preference);
+        if executable == previous.executable() && self.settings.connected {
+            return self.persist_core_preference(preference).await;
+        }
+        if !gale_service::core_version(&executable)
+            .await?
+            .contains("Mihomo")
+        {
+            return Err(GaleError::Configuration(
+                "The selected executable does not report a Mihomo version".into(),
+            ));
+        }
+        let repo = self.repo.clone();
+        let injections = self.injections.clone();
+        let candidate = disk(move || {
+            let id = repo
+                .snapshot()?
+                .selected
+                .ok_or_else(|| GaleError::Configuration("select a profile first".into()))?;
+            let payload = repo.effective(&id, injections)?;
+            repo.write_candidate(&payload)
+        })
+        .await?;
+        validate(&executable, self.repo.root(), &candidate).await?;
+        let proxy_was_enabled = self.settings.system_proxy;
+        let core_was_connected = self.settings.connected;
+        let mode = self.settings.mode;
+        if proxy_was_enabled {
+            self.restore_system_proxy().await?;
+        }
+        let mut previous = self.core.take().ok_or_else(|| {
+            GaleError::Unavailable("External controllers manage their own core".into())
+        })?;
+        if let Err(error) = previous.stop().await {
+            self.core = Some(previous);
+            return Err(error);
+        }
+        self.settings.connected = false;
+        self.core = Some(Sidecar::new(
+            executable,
+            self.repo.root().into(),
+            self.repo.root().join("runtime-config.yaml"),
+        ));
+        let applied = async {
+            self.start_core().await?;
+            self.client.set_mode(mode).await?;
+            self.settings.mode = mode;
+            self.persist_core_preference(preference).await
+        }
+        .await;
+        if let Err(error) = applied {
+            if let Some(core) = &mut self.core {
+                let _ = core.stop().await;
+            }
+            self.core = Some(previous);
+            self.settings.connected = false;
+            if core_was_connected {
+                self.start_core().await?;
+                self.client.set_mode(mode).await?;
+                self.settings.mode = mode;
+                if proxy_was_enabled {
+                    self.enable_system_proxy().await?;
+                }
+            }
+            return Err(error);
+        }
+        if proxy_was_enabled {
+            self.enable_system_proxy().await?;
+        }
         Ok(())
     }
 
@@ -631,8 +786,13 @@ impl Live {
         self.injections["mixed-port"] = port.into();
         let r = self.repo.clone();
         let injections = self.injections.clone();
+        let shared = self.settings.lan_proxy.clone();
         let (payload, candidate) = disk(move || {
             let payload = r.effective(&profile_id, injections)?;
+            let payload = match shared {
+                Some(proxy) => gale_config::add_lan_listener(&payload, &proxy)?,
+                None => payload,
+            };
             let candidate = r.write_candidate(&payload)?;
             Ok((payload, candidate))
         })
@@ -854,28 +1014,10 @@ impl Live {
                 self.refresh().await?;
             }
             AppCommand::SetSystemProxy(enabled) => {
-                if enabled
-                    && (!self.client.endpoint.is_local()
-                        || !self.settings.connected
-                        || self.settings.mixed_port == 0)
-                {
-                    return Err(GaleError::Unavailable(
-                        "system proxy requires a connected local mixed-port controller".into(),
-                    ));
-                }
-                if !enabled {
+                if enabled {
+                    self.enable_system_proxy().await?;
+                } else {
                     self.restore_system_proxy().await?;
-                } else if !self.settings.system_proxy {
-                    self.restore_system_proxy().await?;
-                    let address = ProxyAddress {
-                        host: "127.0.0.1".into(),
-                        port: self.settings.mixed_port,
-                    };
-                    let proxy = self.proxy.clone();
-                    let repo = self.repo.clone();
-                    disk(move || proxy.enable(&address, &|data| repo.save_proxy_journal(data)))
-                        .await?;
-                    self.settings.system_proxy = true;
                 }
             }
             AppCommand::SelectProxy { group, node } => {
@@ -927,6 +1069,9 @@ impl Live {
                 self.tx.profiles.send_replace(Arc::new(snapshot));
             }
             AppCommand::StartCore => self.start_core().await?,
+            AppCommand::DownloadCore(channel) => self.download_core(channel).await?,
+            AppCommand::SelectCore(channel) => self.select_core(channel).await?,
+            AppCommand::UseCustomCore(path) => self.use_custom_core(path).await?,
             AppCommand::StopCore => {
                 self.restore_system_proxy().await?;
                 if let Some(core) = &mut self.core {
@@ -984,6 +1129,18 @@ fn restore_proxy(proxy: &dyn SystemProxy, repo: &ProfileRepository) -> Result<()
     } else {
         proxy.restore()
     }
+}
+
+fn configured_core(repo: &ProfileRepository, preference: &CorePreference) -> PathBuf {
+    if let Some(path) = &preference.custom {
+        return path.clone();
+    }
+    let channel = preference.channel;
+    preference
+        .installed(channel)
+        .and_then(|digest| repo.cached_core(digest))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| resolve_core(repo.root(), channel, None))
 }
 
 async fn feed(client: MihomoClient, kind: StreamKind, events: mpsc::Sender<Event>) {

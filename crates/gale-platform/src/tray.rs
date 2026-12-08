@@ -1,6 +1,6 @@
 //! Native OS packaging icon and menu. Construct and poll only on the UI thread.
 //! This icon never renders inside an application window.
-use gale_domain::{GaleError, OutboundMode};
+use gale_domain::{GaleError, OutboundMode, ProxyGroup};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -13,6 +13,7 @@ pub struct TrayLabels<'a> {
     pub rule: &'a str,
     pub global: &'a str,
     pub refresh: &'a str,
+    pub policies: &'a str,
     pub quit: &'a str,
 }
 pub enum TrayAction {
@@ -21,6 +22,7 @@ pub enum TrayAction {
     ToggleProxy,
     SelectMode(OutboundMode),
     RefreshProfile,
+    SelectNode { group: String, node: String },
     Quit,
 }
 
@@ -33,7 +35,15 @@ pub struct PlatformTray {
     mode: Submenu,
     modes: [CheckMenuItem; 3],
     refresh: MenuItem,
+    policies: Submenu,
+    policy_menus: Vec<PolicyMenu>,
     quit: MenuItem,
+}
+
+struct PolicyMenu {
+    name: String,
+    submenu: Submenu,
+    nodes: Vec<(String, CheckMenuItem)>,
 }
 
 impl PlatformTray {
@@ -45,6 +55,7 @@ impl PlatformTray {
             .map(|label| CheckMenuItem::new(label, true, false, None));
         let mode = Submenu::new(labels.mode, true);
         let refresh = MenuItem::new(labels.refresh, false, None);
+        let policies = Submenu::new(labels.policies, false);
         mode.append_items(&[&modes[0], &modes[1], &modes[2]])
             .map_err(|_| GaleError::Unavailable("native tray mode menu failed".into()))?;
         let quit = MenuItem::new(labels.quit, true, None);
@@ -55,6 +66,7 @@ impl PlatformTray {
             &PredefinedMenuItem::separator(),
             &proxy,
             &mode,
+            &policies,
             &refresh,
             &PredefinedMenuItem::separator(),
             &quit,
@@ -91,6 +103,8 @@ impl PlatformTray {
             mode,
             modes,
             refresh,
+            policies,
+            policy_menus: Vec::new(),
             quit,
         })
     }
@@ -136,6 +150,59 @@ impl PlatformTray {
             item.set_checked(mode == value);
         }
     }
+    pub fn update_policies(
+        &mut self,
+        label: &str,
+        groups: &[ProxyGroup],
+        connected: bool,
+    ) -> Result<(), GaleError> {
+        self.policies.set_text(label);
+        self.policies.set_enabled(connected && !groups.is_empty());
+        let same_nodes = groups.len() == self.policy_menus.len()
+            && groups.iter().zip(&self.policy_menus).all(|(group, menu)| {
+                group.name == menu.name
+                    && group.nodes.len() == menu.nodes.len()
+                    && group
+                        .nodes
+                        .iter()
+                        .zip(&menu.nodes)
+                        .all(|(node, (name, _))| node.name == *name)
+            });
+        let error = |_| GaleError::Unavailable("native policy menu could not be updated".into());
+        if !same_nodes {
+            while let Some(current) = self.policy_menus.last() {
+                self.policies.remove(&current.submenu).map_err(error)?;
+                self.policy_menus.pop();
+            }
+            for group in groups {
+                let submenu = Submenu::new(&group.name, true);
+                let mut nodes = Vec::with_capacity(group.nodes.len());
+                for node in &group.nodes {
+                    let item =
+                        CheckMenuItem::new(&node.name, true, node.name == group.selected, None);
+                    submenu.append(&item).map_err(error)?;
+                    nodes.push((node.name.clone(), item));
+                }
+                self.policies.append(&submenu).map_err(error)?;
+                self.policy_menus.push(PolicyMenu {
+                    name: group.name.clone(),
+                    submenu,
+                    nodes,
+                });
+            }
+        } else {
+            for (group, menu) in groups.iter().zip(&self.policy_menus) {
+                for (name, item) in &menu.nodes {
+                    let selected = group.selected == *name;
+                    if selected != item.is_checked() {
+                        item.set_checked(selected);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn poll(&self) -> Option<TrayAction> {
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if event.id == *self.open.id() {
@@ -157,6 +224,15 @@ impl PlatformTray {
             ]) {
                 if event.id == *item.id() {
                     return Some(TrayAction::SelectMode(mode));
+                }
+            }
+            for group in &self.policy_menus {
+                if let Some((node, _)) = group.nodes.iter().find(|(_, item)| event.id == *item.id())
+                {
+                    return Some(TrayAction::SelectNode {
+                        group: group.name.clone(),
+                        node: node.clone(),
+                    });
                 }
             }
             if event.id == *self.quit.id() {

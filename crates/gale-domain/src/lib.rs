@@ -1,11 +1,13 @@
 //! Pure contracts shared by the async engine and the desktop. No OS or UI types.
 mod connection_details;
 mod connection_search;
+mod core;
 mod desktop;
 mod network_tools;
 mod profile_editor;
 pub use connection_details::{ConnectionFacet, ConnectionRow, ConnectionStart};
 pub use connection_search::{ConnectionQuery, ConnectionSearch};
+pub use core::*;
 pub use desktop::*;
 pub use network_tools::*;
 pub use profile_editor::*;
@@ -234,6 +236,8 @@ pub struct SettingsSnapshot {
     pub system_proxy: bool,
     pub tun: bool,
     pub core_version: String,
+    pub core_preference: CorePreference,
+    pub managed_core: bool,
     pub mixed_port: u16,
     pub lan_proxy: Option<LanProxy>,
     pub busy: bool,
@@ -253,6 +257,8 @@ impl Default for SettingsSnapshot {
             system_proxy: false,
             tun: false,
             core_version: String::new(),
+            core_preference: CorePreference::default(),
+            managed_core: false,
             mixed_port: 7890,
             lan_proxy: None,
             busy: false,
@@ -296,6 +302,9 @@ pub enum AppCommand {
     RemoveProfile { id: String },
     StartCore,
     StopCore,
+    SelectCore(CoreChannel),
+    DownloadCore(CoreChannel),
+    UseCustomCore(std::path::PathBuf),
     OpenDataDirectory,
     SetLanSharing(bool),
     Disconnect { id: String },
