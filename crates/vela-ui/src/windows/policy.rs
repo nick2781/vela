@@ -1,5 +1,5 @@
 use super::{
-    Locale, Text, card, column, control, mono, muted, row, rule_management::ProvidersView, t,
+    Locale, Text, card, column, control, data_text, muted, row, rule_management::ProvidersView, t,
 };
 use crate::stores::AppStores;
 use gpui_kit::{
@@ -360,7 +360,11 @@ fn node_card(
                     )
                 }),
         )
-        .child(mono(delay, cx).text_size(px(11.)).text_color(delay_style))
+        .child(
+            data_text(delay, cx)
+                .text_size(px(11.))
+                .text_color(delay_style),
+        )
         .child(
             Button::new(SharedString::from(format!("policy-delay-{key}")))
                 .xsmall()

@@ -1,4 +1,4 @@
-use super::{Locale, Text, card, column, mono, muted, row, t};
+use super::{Locale, Text, card, column, data_text, muted, row, t};
 use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
@@ -161,12 +161,12 @@ fn lan_details(proxy: &LanProxy, locale: Locale, cx: &App) -> Div {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(t(locale, Text::Lan)),
                 )
-                .child(mono(proxy.address.to_string(), cx))
+                .child(data_text(proxy.address.to_string(), cx))
                 .child(
                     row()
                         .child(muted(t(locale, Text::LanCredentials), cx))
                         .child(
-                            mono(format!("{} / {}", LanProxy::USERNAME, proxy.password), cx)
+                            data_text(format!("{} / {}", LanProxy::USERNAME, proxy.password), cx)
                                 .truncate(),
                         ),
                 )
@@ -204,7 +204,7 @@ fn report_result(report: &EgressReport, locale: Locale, cx: &App) -> Div {
                             .flex_1()
                             .child(muted(t(locale, Text::ExitAddress), cx))
                             .child(
-                                row().child(mono(ip.clone(), cx)).child(
+                                row().child(data_text(ip.clone(), cx)).child(
                                     Button::new("copy-exit-ip")
                                         .xsmall()
                                         .ghost()
@@ -272,7 +272,7 @@ fn report_result(report: &EgressReport, locale: Locale, cx: &App) -> Div {
                         .child(t(locale, label)),
                 )
                 .child(
-                    mono(
+                    data_text(
                         check.http_status.map_or_else(
                             || "—".into(),
                             |status| format!("{status} · {} ms", check.elapsed_ms),
@@ -293,7 +293,7 @@ fn fact(label: &str, value: String, cx: &App) -> Div {
         .gap_1()
         .flex_1()
         .child(muted(label.to_owned(), cx))
-        .child(mono(
+        .child(data_text(
             if value.is_empty() {
                 "—".into()
             } else {

@@ -1,4 +1,4 @@
-use super::{Locale, Text, bytes, card, column, control, mono, muted, row, t};
+use super::{Locale, Text, bytes, card, column, control, data_text, muted, row, t};
 use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
@@ -190,8 +190,8 @@ fn result_line(label: Text, rule: &Rule, locale: Locale, cx: &App) -> Div {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(rule.policy.clone()),
             )
-            .child(mono(rule.kind.clone(), cx))
-            .child(mono(rule.payload.clone(), cx).truncate()),
+            .child(data_text(rule.kind.clone(), cx))
+            .child(data_text(rule.payload.clone(), cx).truncate()),
     )
 }
 
@@ -342,7 +342,7 @@ impl Render for RulesView {
                     )
                     .child(filter)
                     .child(
-                        mono(count.to_string(), cx)
+                        data_text(count.to_string(), cx)
                             .text_sm()
                             .text_color(cx.theme().muted_foreground),
                     ),
@@ -490,7 +490,7 @@ impl Render for ProvidersView {
                                 );
                                 if let Some(usage) = &provider.usage {
                                     identity = identity.child(
-                                        mono(
+                                        data_text(
                                             format!(
                                                 "{} / {}",
                                                 bytes(usage.upload.saturating_add(usage.download)),
@@ -510,12 +510,12 @@ impl Render for ProvidersView {
                                     .child(identity)
                                     .child(div().w(px(154.)).truncate().child(source))
                                     .child(
-                                        mono(provider.count.to_string(), cx)
+                                        data_text(provider.count.to_string(), cx)
                                             .w(px(52.))
                                             .text_right(),
                                     )
                                     .child(
-                                        mono(
+                                        data_text(
                                             provider.updated.clone().unwrap_or_else(|| "—".into()),
                                             cx,
                                         )

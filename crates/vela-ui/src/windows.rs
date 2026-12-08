@@ -39,6 +39,7 @@ use network_tools::NetworkTools;
 use profile_editor::ProfileEditorView;
 use requests::{OverviewActivity, RequestsView};
 use rule_management::RulesView;
+use std::sync::{Arc, LazyLock};
 use telemetry::{TelemetryPanel, rate};
 use vela_domain::*;
 
@@ -127,9 +128,12 @@ fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
 }
-fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
+fn data_text(text: impl Into<SharedString>, cx: &App) -> Div {
+    static FIGURES: LazyLock<FontFeatures> =
+        LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1), ("zero".into(), 0)])));
     div()
-        .font_family(cx.theme().mono_font_family.clone())
+        .font_family(cx.theme().font_family.clone())
+        .font_features(FIGURES.clone())
         .child(text.into())
 }
 
@@ -324,7 +328,7 @@ impl Render for MainWindow {
                     });
                 if page == Page::Requests && self.active_requests > 0 {
                     button = button.child(
-                        mono(self.active_requests.to_string(), cx)
+                        data_text(self.active_requests.to_string(), cx)
                             .px_1p5()
                             .rounded(px(4.))
                             .text_size(px(10.))
@@ -624,7 +628,7 @@ impl PageView {
             .when(!draft.name.is_empty(), |card| {
                 card.child(div().truncate().child(draft.name.clone()))
             })
-            .child(mono(draft.origin.clone(), cx).truncate())
+            .child(data_text(draft.origin.clone(), cx).truncate())
             .child(muted(t(locale, Text::ReviewSubscriptionHint), cx))
             .child(
                 row()
@@ -717,7 +721,7 @@ impl PageView {
             let used = usage.upload.saturating_add(usage.download);
             profile_card = profile_card.child(
                 row().child(caption(Text::Usage)).child(
-                    mono(
+                    data_text(
                         format!(
                             "{} / {}",
                             bytes(used),
@@ -776,7 +780,7 @@ impl PageView {
                             .child(div().text_size(px(11.)).child(t(locale, mode)))
                             .child(caption(Text::MixedPort))
                             .child(
-                                mono(
+                                data_text(
                                     if state.mixed_port > 0 && state.connected {
                                         state.mixed_port.to_string()
                                     } else {
@@ -1105,14 +1109,16 @@ impl Render for PageView {
                     profile_card = profile_card.child(muted(profile.source.clone(), cx).truncate());
                     if let Some(usage) = &profile.subscription {
                         profile_card = profile_card.child(
-                            row().child(muted(t(locale, Text::Usage), cx)).child(mono(
-                                format!(
-                                    "{} / {}",
-                                    bytes(usage.upload.saturating_add(usage.download)),
-                                    usage.total.map_or("—".into(), bytes)
-                                ),
-                                cx,
-                            )),
+                            row()
+                                .child(muted(t(locale, Text::Usage), cx))
+                                .child(data_text(
+                                    format!(
+                                        "{} / {}",
+                                        bytes(usage.upload.saturating_add(usage.download)),
+                                        usage.total.map_or("—".into(), bytes)
+                                    ),
+                                    cx,
+                                )),
                         );
                     }
                     let stores = self.stores.clone();
@@ -1283,7 +1289,7 @@ impl Render for PageView {
                     .child(
                         card(cx)
                             .child(t(locale, Text::Core))
-                            .child(mono(state.core_version.clone(), cx))
+                            .child(data_text(state.core_version.clone(), cx))
                             .when(cfg!(target_os = "macos") && state.managed_core, |card| {
                                 card.child(core_channels(&self.stores, &state, locale, cx))
                             }),
@@ -1415,11 +1421,9 @@ fn core_channels(stores: &AppStores, state: &SettingsSnapshot, locale: Locale, c
                         .text_sm()
                         .child(t(locale, Text::CustomCore)),
                 )
-                .child(
-                    div().flex_1().min_w_0().children(
-                        custom_name.map(|name| mono(name, cx).text_size(px(11.)).truncate()),
-                    ),
-                )
+                .child(div().flex_1().min_w_0().children(
+                    custom_name.map(|name| data_text(name, cx).text_size(px(11.)).truncate()),
+                ))
                 .child(
                     Button::new("choose-core-executable")
                         .small()

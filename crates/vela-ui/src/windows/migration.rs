@@ -1,4 +1,4 @@
-use super::{Locale, Page, Text, card, mono, muted, palette::NavigatePage, row, t};
+use super::{Locale, Page, Text, card, data_text, muted, palette::NavigatePage, row, t};
 use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
@@ -124,7 +124,7 @@ impl Render for MigrationView {
                     |(label, count)| {
                         row()
                             .child(muted(t(locale, label), cx))
-                            .child(mono(count.to_string(), cx))
+                            .child(data_text(count.to_string(), cx))
                     },
                 )));
                 if let Some(name) = &report.previous_active_name {

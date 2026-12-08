@@ -1,5 +1,5 @@
 use super::hosts::HostsView;
-use super::{Locale, Text, card, column, control, mono, muted, row, t};
+use super::{Locale, Text, card, column, control, data_text, muted, row, t};
 use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
@@ -273,7 +273,7 @@ impl Render for Logs {
             .child(levels)
             .child(div().flex_1().min_w(px(90.)).child(search))
             .child(
-                mono(count.to_string(), cx)
+                data_text(count.to_string(), cx)
                     .text_size(px(11.))
                     .text_color(cx.theme().muted_foreground),
             )
@@ -387,13 +387,17 @@ impl Render for Logs {
                             })
                             .id(("live-log", entry.sequence as usize))
                             .child(
-                                mono(format!("{:06}", entry.sequence), cx)
+                                data_text(format!("{:06}", entry.sequence), cx)
                                     .w(px(66.))
                                     .text_color(cx.theme().muted_foreground),
                             )
-                            .child(mono(entry.level.name(), cx).w(px(78.)).text_color(color))
                             .child(
-                                mono(entry.message.clone(), cx)
+                                data_text(entry.level.name(), cx)
+                                    .w(px(78.))
+                                    .text_color(color),
+                            )
+                            .child(
+                                data_text(entry.message.clone(), cx)
                                     .min_w_0()
                                     .truncate()
                                     .flex_1(),
@@ -492,7 +496,7 @@ fn dns_result(answer: &DnsResponse, locale: Locale, cx: &App) -> AnyElement {
         number => format!("RCODE {number}"),
     };
     let mut result = column().gap_1().id("dns-response").test_support().child(
-        mono(status, cx)
+        data_text(status, cx)
             .text_size(px(11.))
             .text_color(if answer.status == 0 {
                 cx.theme().success
@@ -535,15 +539,15 @@ fn dns_result(answer: &DnsResponse, locale: Locale, cx: &App) -> AnyElement {
                 |kind| kind.name().to_owned(),
             );
         result = result.child(record_row(
-            mono(record_type, cx),
-            mono(entry.ttl.to_string(), cx),
-            mono(entry.name.clone(), cx),
-            mono(entry.data.clone(), cx),
+            data_text(record_type, cx),
+            data_text(entry.ttl.to_string(), cx),
+            data_text(entry.name.clone(), cx),
+            data_text(entry.data.clone(), cx),
         ));
     }
     if answer.answers.len() > 64 {
-        result =
-            result.child(mono(format!("64 / {}", answer.answers.len()), cx).text_size(px(11.)));
+        result = result
+            .child(data_text(format!("64 / {}", answer.answers.len()), cx).text_size(px(11.)));
     }
     result.into_any_element()
 }
@@ -613,7 +617,8 @@ impl Render for DnsTools {
                     ),
             );
         if let Some((name, kind, answer)) = &self.answer {
-            lookup = lookup.child(mono(format!("{name} · {}", kind.name()), cx).text_size(px(12.)));
+            lookup =
+                lookup.child(data_text(format!("{name} · {}", kind.name()), cx).text_size(px(12.)));
             lookup = match answer {
                 Ok(answer) => lookup.child(dns_result(answer, locale, cx)),
                 Err(error) => lookup.child(

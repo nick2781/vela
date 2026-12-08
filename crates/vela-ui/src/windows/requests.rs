@@ -1,7 +1,7 @@
 mod browser;
 
 use super::{
-    Locale, Page, Text, bytes, column, control, mono, muted, palette::NavigatePage, row, t,
+    Locale, Page, Text, bytes, column, control, data_text, muted, palette::NavigatePage, row, t,
 };
 use crate::stores::AppStores;
 use browser::{DetailedColumns, Facet, Scope, elapsed};
@@ -245,7 +245,7 @@ impl RequestsView {
             .child(tabs)
             .child(div().flex_1().min_w(px(82.)).child(input))
             .child(
-                mono(
+                data_text(
                     if count == total {
                         count.to_string()
                     } else {
@@ -588,13 +588,13 @@ impl Columns {
             row()
                 .gap_1p5()
                 .child(super::appearance::status_dot(!history, cx))
-                .child(mono(connection.address(), cx).min_w_0().truncate()),
+                .child(data_text(connection.address(), cx).min_w_0().truncate()),
             div().truncate().child(connection.process.clone()),
             div()
                 .truncate()
                 .child(connection.chains.first().cloned().unwrap_or_default()),
-            mono(bytes(connection.upload), cx),
-            mono(bytes(connection.download), cx),
+            data_text(bytes(connection.upload), cx),
+            data_text(bytes(connection.download), cx),
         )
         .id(SharedString::from(connection.id.clone()))
         .relative()
@@ -632,7 +632,7 @@ fn detail(label: Text, value: String, locale: Locale, cx: &App) -> Div {
             | Text::ResolvedAddress
             | Text::RemoteAddress
     ) {
-        mono(value, cx)
+        data_text(value, cx)
     } else {
         div().child(value)
     };
@@ -738,7 +738,7 @@ fn inspector(
             .gap_1p5()
             .flex_none()
             .child(
-                mono(address, cx)
+                data_text(address, cx)
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate(),

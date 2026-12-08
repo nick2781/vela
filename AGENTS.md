@@ -31,8 +31,9 @@ user-facing text, `vela-*` for Cargo packages, `vela` for the executable,
   a view renders. Share the runtime and stores between the main window and
   Dashboard. Diff connections, prepare searches, aggregate traffic, and batch
   logs at 100 ms on Tokio workers.
-- Virtualize Requests, Rules, and Logs. Use tabular or monospace numbers for
-  rates, bytes, latency, ports, IP addresses, and durations.
+- Virtualize Requests, Rules, and Logs. Use the system interface font throughout,
+  including the editor. Use tabular figures with a plain zero for rates, bytes,
+  latency, ports, IP addresses, and durations.
 
 ## Storage and platform integrations
 

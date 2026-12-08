@@ -1,4 +1,4 @@
-use super::{Locale, Text, bytes, card, column, control, mono, row, t};
+use super::{Locale, Text, bytes, card, column, control, data_text, row, t};
 use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
@@ -58,12 +58,12 @@ fn metric(value: &str, label: Text, icon: IconName, color: Hsla, locale: Locale,
                 .gap_1()
                 .min_w_0()
                 .child(
-                    mono(number.to_owned(), cx)
+                    data_text(number.to_owned(), cx)
                         .text_size(px(23.))
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(
-                    mono(unit.to_owned(), cx)
+                    data_text(unit.to_owned(), cx)
                         .text_size(px(10.))
                         .text_color(cx.theme().muted_foreground),
                 ),
@@ -203,12 +203,12 @@ impl Render for TelemetryPanel {
                     .child(t(locale, Text::TotalTraffic)),
             )
             .child(
-                mono(format!("↓ {}", bytes(data.download_total)), cx)
+                data_text(format!("↓ {}", bytes(data.download_total)), cx)
                     .text_size(px(11.))
                     .text_color(download),
             )
             .child(
-                mono(format!("↑ {}", bytes(data.upload_total)), cx)
+                data_text(format!("↑ {}", bytes(data.upload_total)), cx)
                     .text_size(px(11.))
                     .text_color(upload),
             );

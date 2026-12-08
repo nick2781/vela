@@ -119,7 +119,7 @@ flowchart TD
    - 拆分为 `TelemetryStore`、`ProxyStore`、`ConnectionStore`、`RuleStore`、`ProfileStore`、`LogStore`、`SettingsStore`，挂载于 `Global` 的 `AppStores`。
    - 每个视图仅 `cx.observe` 自身关心的 Store；当所有窗口隐藏时暂停非必要 UI 推送（仅保留 1Hz 速率供 macOS 状态栏更新）。
 5. **大列表虚拟化与等宽数字**：
-   - `Requests`、`Rules`、`Logs` 强制使用虚拟滚动列表/表格；所有网速、延迟、字节、IP、端口、时长采用等宽字体右对齐。
+   - `Requests`、`Rules`、`Logs` 强制使用虚拟滚动列表/表格；网速、延迟、字节、IP、端口、时长等数值列使用系统字体的等宽数字并右对齐。
 6. **Rust 质量与安全红线**：
    - `unsafe_op_in_unsafe_fn = "deny"`，`clippy::dbg_macro = "deny"`，`unwrap_used`/`expect_used`/`panic` 设为 warning（生产路径禁止随意 unwrap）。
    - 配置写盘统一原子替换（`.tmp` → `sync_all` → `rename`）+ 写前备份。
@@ -131,7 +131,7 @@ flowchart TD
 
 ### 4.1 视觉语言
 - 通过 `gpui-kit` 的 `ThemeRegistry` 注册内置明暗主题，可跟随系统或手动切换。工作区、侧栏、标题栏和卡片使用不同明度的蓝灰，弹窗、列表、图表和编辑器从同一主题读取颜色。
-- 界面使用系统字体，代码、速率和端口使用平台提供的等宽字体。
+- 界面和代码编辑器使用系统界面字体。数值读数启用等宽数字并关闭斜杠零。
 - 语义色：延迟 `<150ms` 绿 / `150-400ms` 琥珀 / `>400ms` 珊瑚红 / 超时灰红；模式 `Rule` 蓝 / `Global` 紫 / `Direct` 绿。
 
 ### 4.2 主窗口布局（Main Window，默认 `1180×760`，最小 `920×620`）

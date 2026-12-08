@@ -469,7 +469,15 @@ fn main() -> Result<()> {
                     let connected = stores.settings.read(cx).snapshot.connected;
                     let status_item_ok = !cfg!(target_os = "macos") || cx.global::<TrayReady>().rates_verified;
                     let theme = gpui_kit::component::theme::Theme::global(cx);
-                    let theme_ok = theme.light_theme.name == "Vela Light" && theme.dark_theme.name == "Vela Dark";
+                    let system_font = ".SystemUIFont";
+                    let theme_ok = theme.light_theme.name == "Vela Light"
+                        && theme.dark_theme.name == "Vela Dark"
+                        && [&theme.light_theme, &theme.dark_theme].iter().all(|config| {
+                            config.font_family.as_deref() == Some(system_font)
+                                && config.mono_font_family.as_deref() == Some(system_font)
+                        })
+                        && theme.font_family == system_font
+                        && theme.mono_font_family == system_font;
                     #[cfg(target_os = "macos")]
                     let dock_ok = dock_hidden_when_closed
                         && (vela_platform::dock_visible() != stores.settings.read(cx).snapshot.desktop.hide_dock);

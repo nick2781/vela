@@ -1,4 +1,4 @@
-use super::{Locale, RequestsView, Text, bytes, column, control, mono, row, t};
+use super::{Locale, RequestsView, Text, bytes, column, control, data_text, row, t};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -189,7 +189,7 @@ fn facet_button(
         .selected(selected)
         .child(div().flex_1())
         .child(
-            mono(count.to_string(), cx)
+            data_text(count.to_string(), cx)
                 .text_size(px(10.))
                 .text_color(cx.theme().muted_foreground),
         )
@@ -241,7 +241,7 @@ impl DetailedColumns {
         };
         let mut request = self.grid(
             |text| match text {
-                Text::Started => mono(
+                Text::Started => data_text(
                     connection
                         .started
                         .as_ref()
@@ -252,16 +252,16 @@ impl DetailedColumns {
                 Text::Host => row()
                     .gap_1p5()
                     .child(div().size(px(5.)).rounded_full().bg(status).flex_none())
-                    .child(mono(connection.address(), cx).min_w_0().truncate()),
+                    .child(data_text(connection.address(), cx).min_w_0().truncate()),
                 Text::Process => div().child(connection.process.clone()),
-                Text::Protocol => mono(connection.network.to_uppercase(), cx),
+                Text::Protocol => data_text(connection.network.to_uppercase(), cx),
                 Text::Policy => div()
                     .text_color(theme.accent_foreground)
                     .child(connection.chains.first().cloned().unwrap_or_default()),
                 Text::Rules => div().child(connection.rule.clone()),
-                Text::Download => mono(bytes(connection.download), cx),
-                Text::Upload => mono(bytes(connection.upload), cx),
-                Text::Elapsed => mono(
+                Text::Download => data_text(bytes(connection.download), cx),
+                Text::Upload => data_text(bytes(connection.upload), cx),
+                Text::Elapsed => data_text(
                     connection
                         .duration_at(observed_ms)
                         .map_or_else(|| "—".into(), elapsed),

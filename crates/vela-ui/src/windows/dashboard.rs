@@ -1,5 +1,5 @@
 use super::{
-    RequestsView, TelemetryPanel, bytes, column, control, mono, muted,
+    RequestsView, TelemetryPanel, bytes, column, control, data_text, muted,
     network_tools::{DnsTools, Logs},
     rate, row, status_dot, window_options,
 };
@@ -348,14 +348,18 @@ impl DashboardWindow {
                                         .child(SharedString::from(name.to_owned())),
                                 )
                                 .child(
-                                    mono(entry.connections.to_string(), cx)
+                                    data_text(entry.connections.to_string(), cx)
                                         .w(px(92.))
                                         .text_right(),
                                 )
-                                .child(mono(bytes(entry.upload), cx).w(px(105.)).text_right())
-                                .child(mono(bytes(entry.download), cx).w(px(105.)).text_right())
+                                .child(data_text(bytes(entry.upload), cx).w(px(105.)).text_right())
                                 .child(
-                                    mono(bytes(entry.total()), cx)
+                                    data_text(bytes(entry.download), cx)
+                                        .w(px(105.))
+                                        .text_right(),
+                                )
+                                .child(
+                                    data_text(bytes(entry.total()), cx)
                                         .w(px(105.))
                                         .text_right()
                                         .font_weight(FontWeight::SEMIBOLD),
@@ -428,15 +432,19 @@ impl Render for DashboardStatus {
             ))
             .child(div().flex_1())
             .child(
-                mono(format!("↓ {}", rate(telemetry.traffic.download)), cx)
+                data_text(format!("↓ {}", rate(telemetry.traffic.download)), cx)
                     .text_color(theme.chart_1),
             )
             .child(
-                mono(format!("↑ {}", rate(telemetry.traffic.upload)), cx).text_color(theme.chart_2),
+                data_text(format!("↑ {}", rate(telemetry.traffic.upload)), cx)
+                    .text_color(theme.chart_2),
             )
             .child(div().h(px(12.)).w(px(1.)).bg(theme.border))
             .child(t(locale, Text::Connections))
-            .child(mono(telemetry.active_connections.to_string(), cx).text_color(theme.foreground))
+            .child(
+                data_text(telemetry.active_connections.to_string(), cx)
+                    .text_color(theme.foreground),
+            )
     }
 }
 
