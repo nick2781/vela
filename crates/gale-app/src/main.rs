@@ -27,6 +27,9 @@ struct Cli {
     /// Simulated offline data. Never changes the host proxy or starts a core.
     #[arg(long, conflicts_with = "controller")]
     mock: bool,
+    /// Seed 10,000 closed connections, a full log buffer and 200 demo nodes.
+    #[arg(long, requires = "mock")]
+    mock_stress: bool,
     /// External Mihomo controller (Phase 1 transport).
     #[arg(long)]
     controller: Option<String>,
@@ -153,6 +156,7 @@ fn main() -> Result<()> {
         .init();
     let engine = RuntimeEngine::start_options(RuntimeOptions {
         mock: cli.mock,
+        mock_stress: cli.mock_stress,
         controller: cli.controller,
         secret: std::env::var("GALE_CONTROLLER_SECRET").ok(),
         core_path: cli.core,
@@ -211,9 +215,9 @@ fn main() -> Result<()> {
             if !cli.smoke_test { result.store(true, Ordering::Relaxed); }
             if cli.smoke_test {
                 cx.update(open_dashboard);
-                for step in 0..7 {
+                for step in 0..if cli.mock_stress { 140 } else { 7 } {
                     cx.background_executor().timer(Duration::from_millis(450)).await;
-                    main.update(cx, |view, cx| view.smoke_step(step, cx));
+                    main.update(cx, |view, cx| view.smoke_step(step % 7, cx));
                     cx.update(|cx| {
                         let mode = if step % 2 == 0 { gpui_kit::component::theme::ThemeMode::Dark }
                             else { gpui_kit::component::theme::ThemeMode::Light };
@@ -240,10 +244,14 @@ fn main() -> Result<()> {
                     let connected = stores.settings.read(cx).snapshot.connected;
                     let reopened = cx.global::<MainHandle>().handle
                         .is_some_and(|handle| Some(handle) != previous_main);
-                    if revision >= 3 && windows == 2 && connected && reopened {
+                    let stress_ok = !cli.mock_stress ||
+                        (stores.connections.read(cx).0.history.len() == gale_domain::CONNECTION_CAPACITY
+                            && stores.logs.read(cx).0.entries.len() == gale_domain::LOG_CAPACITY
+                            && stores.proxies.read(cx).0.groups.first().is_some_and(|group| group.nodes.len() == 200));
+                    if revision >= 3 && windows == 2 && connected && reopened && stress_ok {
                         result.store(true, Ordering::Relaxed);
-                        tracing::info!(revision, windows, connected, reopened, "native smoke passed: seven pages, themes, locales, shared telemetry, and main window reopening");
-                    } else { tracing::error!(revision, windows, connected, reopened, "native smoke failed"); }
+                        tracing::info!(revision, windows, connected, reopened, stress = cli.mock_stress, "native smoke passed: seven pages, themes, locales, shared telemetry, and main window reopening");
+                    } else { tracing::error!(revision, windows, connected, reopened, stress_ok, "native smoke failed"); }
                     request_quit(cx);
                 });
             }

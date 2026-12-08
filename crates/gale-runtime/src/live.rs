@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 #[derive(Default)]
 pub struct RuntimeOptions {
     pub mock: bool,
+    pub mock_stress: bool,
     pub controller: Option<String>,
     pub secret: Option<String>,
     /// A supplied executable opts into starting an owned sidecar at launch.

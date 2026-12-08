@@ -358,6 +358,14 @@ own endpoint and leaves settings that were changed elsewhere alone. A native
 test stops the runtime without its regular shutdown and verifies that the
 next start recovers the original system proxy settings.
 
+The opt-in `--mock --mock-stress --smoke-test` run sends 10,000 closed
+connections through the production history cap, seeds 5,000 logs and a
+200-node policy group, and repeatedly cycles the native pages, themes and
+languages. It verifies the retained buffers and main-window reopen.
+On the Apple Silicon development host, 13 five-second samples of an optimized
+build observed 114.6–120.2 MiB RSS and 1.1% mean sampled CPU. This is a short
+native run rather than long-term leak or idle-performance certification.
+
 Privileged Service and TUN, Wi-Fi automation, continuous system proxy guard
-and dynamic tray policy menus remain open, along with sustained performance
-testing and notarized distribution on Apple Silicon and Intel.
+and dynamic tray policy menus remain open, along with notarized distribution
+and native testing on Intel.

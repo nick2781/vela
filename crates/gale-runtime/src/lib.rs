@@ -198,7 +198,7 @@ impl RuntimeEngine {
             .map_err(|e| GaleError::Io(e.to_string()))?;
         let (senders, handle, commands, stop) = channels();
         if options.mock {
-            runtime.spawn(run_mock(true, senders, commands, stop));
+            runtime.spawn(run_mock(options.mock_stress, senders, commands, stop));
         } else {
             runtime.spawn(live::run(options, senders, commands, stop));
         }
@@ -326,6 +326,7 @@ impl Aggregator {
             self.connections
                 .active
                 .iter()
+                .rev()
                 .filter(|old| !ids.contains(old.id.as_str()))
                 .cloned()
                 .map(|mut closed| {
@@ -453,71 +454,70 @@ fn rank_connections(active: &[Connection]) -> [Vec<TrafficRank>; 3] {
 }
 
 async fn run_mock(
-    mock: bool,
+    stress: bool,
     tx: Publishers,
     mut commands: mpsc::Receiver<RuntimeCommand>,
     mut stop: StopSignal,
 ) {
     let mut settings = SettingsSnapshot {
-        mock,
-        connected: mock,
-        core_version: if mock {
-            "Mihomo · Mock".into()
+        mock: true,
+        connected: true,
+        core_version: if stress {
+            "Mihomo · Mock stress".into()
         } else {
-            String::new()
+            "Mihomo · Mock".into()
         },
         ..Default::default()
     };
     tx.settings.send_replace(Arc::new(settings.clone()));
-    let mut proxies = if mock {
-        MockSource::proxies()
-    } else {
-        ProxySnapshot::default()
-    };
-    tx.proxies.send_replace(Arc::new(proxies.clone()));
-    if mock {
-        tx.profiles.send_replace(Arc::new(ProfileSnapshot {
-            profiles: vec![Profile {
-                id: "demo".into(),
-                name: "Gale Demo".into(),
-                source: "mock".into(),
-                subscription: None,
-                refreshable: false,
-            }],
-            selected: Some("demo".into()),
-        }));
-        tx.rules.send_replace(Arc::new(RuleSnapshot {
-            rules: vec![
-                Rule {
-                    kind: "DOMAIN-SUFFIX".into(),
-                    payload: "github.com".into(),
-                    policy: "Proxy".into(),
-                    disabled: false,
-                },
-                Rule {
-                    kind: "MATCH".into(),
-                    payload: String::new(),
-                    policy: "DIRECT".into(),
-                    disabled: false,
-                },
-            ],
-        }));
-    }
+    let mut proxies = MockSource::proxies();
     let mut source = MockSource::default();
+    let mut state = Aggregator::default();
+    if stress {
+        seed_pressure_fixture(&mut state, &mut proxies, &mut source);
+        tx.connections
+            .send_replace(Arc::new(state.connections.clone()));
+    }
+    tx.proxies.send_replace(Arc::new(proxies.clone()));
+    tx.profiles.send_replace(Arc::new(ProfileSnapshot {
+        profiles: vec![Profile {
+            id: "demo".into(),
+            name: "Gale Demo".into(),
+            source: "mock".into(),
+            subscription: None,
+            refreshable: false,
+        }],
+        selected: Some("demo".into()),
+    }));
+    tx.rules.send_replace(Arc::new(RuleSnapshot {
+        rules: vec![
+            Rule {
+                kind: "DOMAIN-SUFFIX".into(),
+                payload: "github.com".into(),
+                policy: "Proxy".into(),
+                disabled: false,
+            },
+            Rule {
+                kind: "MATCH".into(),
+                payload: String::new(),
+                policy: "DIRECT".into(),
+                disabled: false,
+            },
+        ],
+    }));
     let mut demo_documents = ProfileDocuments {
         base: gale_config::DIRECT_PROFILE.into(),
         ..Default::default()
     };
-    let mut state = Aggregator::default();
     let mut telemetry_tick = tokio::time::interval(Duration::from_secs(1));
     let mut log_tick = tokio::time::interval(Duration::from_millis(100));
     telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     log_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut logs_dirty = false;
+    let mut logs_dirty = stress;
     loop {
         tokio::select! {
             _ = stop.requested.changed() => { let _ = stop.complete.send(true); break; }
-            _ = telemetry_tick.tick(), if mock => {
+            _ = telemetry_tick.tick() => {
                 let (traffic, connections) = source.sample();
                 let previous_revision = state.connections.revision;
                 state.ingest(traffic, connections);
@@ -607,11 +607,6 @@ async fn run_mock(
                         continue;
                     }
                 };
-                if !mock {
-                    settings.error = Some("controller_unavailable".into());
-                    tx.settings.send_replace(Arc::new(settings.clone()));
-                    continue;
-                }
                 match command {
                     AppCommand::SetMode(mode) => settings.mode = mode,
                     AppCommand::SetSystemProxy(enabled) => settings.system_proxy = enabled,
@@ -670,6 +665,42 @@ async fn run_mock(
                 });
             }
         }
+    }
+}
+
+fn seed_pressure_fixture(
+    state: &mut Aggregator,
+    proxies: &mut ProxySnapshot,
+    source: &mut MockSource,
+) {
+    let (_, samples) = source.sample();
+    let connections = (0..10_000)
+        .zip(samples.iter().cycle())
+        .map(|(index, sample)| {
+            let mut connection = sample.clone();
+            connection.id = format!("stress-{index}");
+            connection.host = format!("host-{index}.example.test");
+            connection.rule_payload = connection.host.clone();
+            connection.search_index = (&connection).into();
+            connection
+        })
+        .collect();
+    state.set_connections(connections);
+    state.set_connections(Vec::new());
+    for index in 0..LOG_CAPACITY {
+        state.log(
+            LogLevel::Info,
+            format!("offline pressure fixture event {index}"),
+        );
+    }
+    if let Some(group) = proxies.groups.first_mut() {
+        group.nodes.extend(
+            (0..200_usize.saturating_sub(group.nodes.len())).map(|index| ProxyNode {
+                name: format!("Test node {:03}", index + 1),
+                protocol: "Shadowsocks".into(),
+                delay_ms: Some(30 + (index as u32 * 17) % 525),
+            }),
+        );
     }
 }
 
