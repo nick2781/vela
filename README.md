@@ -63,7 +63,8 @@ git push origin v0.1.0
 The macOS workflow tests both architectures, verifies each DMG, and publishes
 the installers and checksums to GitHub Releases after both builds pass. Tags
 such as `v0.2.0-rc.1` publish as prereleases. An interrupted publication can be
-retried from the original Actions run.
+retried from the original Actions run. To rebuild a tag using the current
+workflow, run **macOS** from `main` and enter the existing tag in `release_tag`.
 
 ### Development
 
