@@ -13,6 +13,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod verge;
+
 pub(crate) const LIMIT: usize = 16 * 1024 * 1024;
 
 fn io(error: std::io::Error) -> GaleError {
@@ -229,6 +231,8 @@ struct Record {
     name: String,
     source: String,
     subscription: Option<SubscriptionUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verge_origin: Option<(PathBuf, String)>,
 }
 
 #[derive(Clone)]
@@ -362,6 +366,7 @@ impl ProfileRepository {
             },
             source,
             subscription: data.subscription,
+            verge_origin: None,
         });
         self.save(&index)?;
         Ok(id)

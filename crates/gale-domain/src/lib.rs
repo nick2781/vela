@@ -176,6 +176,15 @@ pub struct ProfileSnapshot {
     pub selected: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProfileMigration {
+    pub imported: usize,
+    pub existing: usize,
+    pub skipped: usize,
+    pub extra_overrides: usize,
+    pub previous_active_name: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LogEntry {
     pub sequence: u64,

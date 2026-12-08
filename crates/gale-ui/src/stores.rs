@@ -165,10 +165,14 @@ impl AppStores {
 
     pub fn send(&self, command: AppCommand, cx: &mut App) {
         if let Err(error) = self.runtime.send(command) {
-            self.settings.update(cx, |store, cx| {
-                Arc::make_mut(&mut store.snapshot).error = Some(error.to_string());
-                cx.notify();
-            });
+            self.report_error(error, cx);
         }
+    }
+
+    pub(crate) fn report_error(&self, error: gale_domain::GaleError, cx: &mut App) {
+        self.settings.update(cx, |store, cx| {
+            Arc::make_mut(&mut store.snapshot).error = Some(error.to_string());
+            cx.notify();
+        });
     }
 }

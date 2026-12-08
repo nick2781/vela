@@ -23,6 +23,10 @@ enum RuntimeCommand {
         edit: ProfileEdit,
         reply: oneshot::Sender<Result<ProfileSave, GaleError>>,
     },
+    ImportVerge {
+        directory: Option<PathBuf>,
+        reply: oneshot::Sender<Result<ProfileMigration, GaleError>>,
+    },
     QueryDns {
         name: String,
         kind: DnsRecordType,
@@ -72,6 +76,16 @@ impl RuntimeHandle {
         let (reply, result) = oneshot::channel();
         self.commands
             .try_send(RuntimeCommand::SaveProfile { edit, reply })
+            .map_err(|_| GaleError::CommandUnavailable)?;
+        result.await.map_err(|_| GaleError::CommandUnavailable)?
+    }
+    pub async fn import_verge(
+        &self,
+        directory: Option<PathBuf>,
+    ) -> Result<ProfileMigration, GaleError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ImportVerge { directory, reply })
             .map_err(|_| GaleError::CommandUnavailable)?;
         result.await.map_err(|_| GaleError::CommandUnavailable)?
     }
@@ -511,6 +525,12 @@ async fn run_mock(
                             if let Some(documents) = documents { demo_documents = documents; }
                             result
                         }));
+                        continue;
+                    }
+                    RuntimeCommand::ImportVerge { reply, .. } => {
+                        let _ = reply.send(Err(GaleError::Unavailable(
+                            "Clash Verge Rev import requires a Gale data folder".into(),
+                        )));
                         continue;
                     }
                     RuntimeCommand::QueryDns { name, kind, reply } => {

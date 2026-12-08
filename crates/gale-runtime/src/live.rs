@@ -155,6 +155,22 @@ pub(super) async fn run(
                         let _ = reply.send(result);
                         continue;
                     }
+                    RuntimeCommand::ImportVerge { directory, reply } => {
+                        live.settings.busy = true;
+                        live.publish_settings();
+                        let repo = live.repo.clone();
+                        let result = disk(move || {
+                            let report = repo.import_verge(directory)?;
+                            Ok((report, repo.snapshot()?))
+                        }).await.map(|(report, snapshot)| {
+                            live.tx.profiles.send_replace(Arc::new(snapshot));
+                            report
+                        });
+                        live.settings.busy = false;
+                        live.publish_settings();
+                        let _ = reply.send(result);
+                        continue;
+                    }
                     RuntimeCommand::QueryDns { name, kind, reply } => {
                         let client = live.client.clone();
                         tokio::spawn(async move {

@@ -282,8 +282,23 @@ answer records with TTLs, and clears DNS and FakeIP caches independently.
 Queries need an enabled Mihomo DNS resolver. A loopback DNS fixture verified
 lookup and both cache operations with the bundled Mihomo version.
 
-Remaining macOS work includes read-only Clash Verge Rev import, the rule
-tester and providers, a dedicated Hosts editor, public-IP and service
+### Clash Verge Rev migration
+
+Settings offers import from the default Clash Verge Rev folder or a folder
+selected in the native picker. Gale reads `profiles.yaml` and copies cached
+local and subscription profiles, usage, Merge YAML, and plain JavaScript
+overrides. A second import from the same directory skips previously copied
+profile IDs. The imported profiles appear for review in Profiles and do not
+change the active Gale profile. The import reports missing or unreadable
+profiles and warns about separate rule, proxy and group list overrides.
+Profiles also accepts local YAML through the native file picker.
+
+The import fixture checks repeat imports, the unchanged source and active
+profile, subscription metadata, and composition of both script and merge
+layers. Folder layout follows the upstream [Clash Verge Rev data paths](https://github.com/clash-verge-rev/clash-verge-rev/blob/dev/src-tauri/src/utils/dirs.rs).
+
+Remaining macOS work includes the rule tester and providers, a dedicated Hosts
+editor, public-IP and service
 availability checks, and LAN sharing and QR.
 The privileged
 Service, TUN, Wi-Fi automation, system proxy guard, full tray and login startup

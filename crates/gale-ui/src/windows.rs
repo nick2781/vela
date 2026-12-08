@@ -1,5 +1,6 @@
 mod appearance;
 mod dashboard;
+mod migration;
 mod network_tools;
 mod palette;
 mod profile_editor;
@@ -20,7 +21,7 @@ use gpui_kit::{
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable, TitleBar,
         button::{Button, ButtonVariants},
-        input::{Input, InputState},
+        input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
         resizable::{h_resizable, resizable_panel},
         theme::{Theme, ThemeMode},
@@ -513,6 +514,7 @@ struct PageView {
     requests: Option<Entity<RequestsView>>,
     profile_editor: Option<Entity<ProfileEditorView>>,
     network_tools: Option<Entity<NetworkTools>>,
+    migration: Option<Entity<migration::MigrationView>>,
     profile_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
     profile_rename: Option<(String, Entity<InputState>)>,
     _subscriptions: Vec<Subscription>,
@@ -543,6 +545,8 @@ impl PageView {
                 .then(|| cx.new(|cx| ProfileEditorView::new(stores.clone(), cx))),
             network_tools: (page == Page::Logs)
                 .then(|| cx.new(|cx| NetworkTools::new(stores.clone(), cx))),
+            migration: (page == Page::Settings)
+                .then(|| cx.new(|cx| migration::MigrationView::new(stores.clone(), cx))),
             stores,
             profile_inputs: None,
             profile_rename: None,
@@ -857,48 +861,94 @@ impl Render for PageView {
                 let (name, source) = self
                     .profile_inputs
                     .get_or_insert_with(|| {
-                        (
-                            cx.new(|cx| InputState::new(window, cx)),
-                            cx.new(|cx| InputState::new(window, cx)),
-                        )
+                        let name = cx.new(|cx| InputState::new(window, cx));
+                        let source = cx.new(|cx| InputState::new(window, cx));
+                        cx.subscribe(&source, |_, _, event: &InputEvent, cx| {
+                            if matches!(event, InputEvent::Change) {
+                                cx.notify();
+                            }
+                        })
+                        .detach();
+                        (name, source)
                     })
                     .clone();
+                name.update(cx, |input, cx| {
+                    input.set_placeholder(t(locale, Text::ProfileNamePlaceholder), window, cx);
+                });
+                source.update(cx, |input, cx| {
+                    input.set_placeholder(t(locale, Text::ProfileSourcePlaceholder), window, cx);
+                });
+                let have_source = !source.read(cx).value().trim().is_empty();
                 let stores = self.stores.clone();
+                let local = self.stores.clone();
                 list = list.child(
                     card(cx)
+                        .gap_2()
                         .p_2()
+                        .child(Input::new(&source).small())
+                        .child(Input::new(&name).small())
                         .child(
-                            column()
-                                .gap_2()
+                            row()
+                                .justify_between()
                                 .child(
-                                    column()
-                                        .w_full()
-                                        .gap_1()
-                                        .child(muted(t(locale, Text::Name), cx))
-                                        .child(Input::new(&name)),
+                                    Button::new("import")
+                                        .small()
+                                        .icon(IconName::Import)
+                                        .label(t(locale, Text::Import))
+                                        .disabled(state.mock || state.busy || !have_source)
+                                        .on_click(move |_, _, cx| {
+                                            stores.send(
+                                                AppCommand::ImportProfile {
+                                                    name: name.read(cx).value().trim().to_string(),
+                                                    source: source
+                                                        .read(cx)
+                                                        .value()
+                                                        .trim()
+                                                        .to_string(),
+                                                },
+                                                cx,
+                                            )
+                                        }),
                                 )
                                 .child(
-                                    column()
-                                        .w_full()
-                                        .gap_1()
-                                        .child(muted(t(locale, Text::Source), cx))
-                                        .child(Input::new(&source)),
+                                    Button::new("browse-profile")
+                                        .small()
+                                        .ghost()
+                                        .icon(IconName::FolderOpen)
+                                        .tooltip(t(locale, Text::BrowseFile))
+                                        .accessibility_label(t(locale, Text::BrowseFile))
+                                        .disabled(state.mock || state.busy)
+                                        .on_click(move |_, _, cx| {
+                                            let path = migration::choose_path(false, locale, cx);
+                                            let local = local.clone();
+                                            cx.spawn(async move |cx| match path.await {
+                                                Ok(Some(path)) => {
+                                                    let name = path
+                                                        .file_stem()
+                                                        .map(|name| {
+                                                            name.to_string_lossy().into_owned()
+                                                        })
+                                                        .unwrap_or_default();
+                                                    cx.update(|cx| {
+                                                        local.send(
+                                                            AppCommand::ImportProfile {
+                                                                name,
+                                                                source: path
+                                                                    .to_string_lossy()
+                                                                    .into_owned(),
+                                                            },
+                                                            cx,
+                                                        )
+                                                    });
+                                                }
+                                                Ok(None) => {}
+                                                Err(error) => {
+                                                    cx.update(|cx| local.report_error(error, cx))
+                                                }
+                                            })
+                                            .detach();
+                                        }),
                                 ),
-                        )
-                        .child(
-                            Button::new("import")
-                                .small()
-                                .label(t(locale, Text::Import))
-                                .disabled(state.mock || state.busy)
-                                .on_click(move |_, _, cx| {
-                                    stores.send(
-                                        AppCommand::ImportProfile {
-                                            name: name.read(cx).value().to_string(),
-                                            source: source.read(cx).value().to_string(),
-                                        },
-                                        cx,
-                                    )
-                                }),
                         ),
                 );
                 let profiles = self.stores.profiles.read(cx).0.clone();
@@ -1153,7 +1203,8 @@ impl Render for PageView {
                         card(cx)
                             .child(t(locale, Text::Data))
                             .child(muted(t(locale, Text::DataHint), cx)),
-                    );
+                    )
+                    .children(self.migration.clone());
             }
         }
         content.into_any_element()
