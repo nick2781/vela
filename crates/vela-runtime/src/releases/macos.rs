@@ -1,4 +1,5 @@
-use super::github_cli;
+use super::{REPO, github_cli};
+use futures_util::StreamExt as _;
 use semver::Version;
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
+use tokio::io::AsyncWriteExt as _;
 use vela_domain::VelaError;
 
 const PREFIX: &str = ".vela-update-";
@@ -46,34 +48,101 @@ async fn prepare(version: &Version) -> Result<(), VelaError> {
     };
     let image = format!("Vela-{version}-macos-{arch}.dmg");
     let checksum = format!("{image}.sha256");
-    let download = tokio::time::timeout(
-        Duration::from_secs(300),
-        tokio::process::Command::new(github_cli().await)
-            .args([
-                "release",
-                "download",
-                &format!("v{version}"),
-                "--repo",
-                "github.com/nick2781/vela",
-            ])
-            .args(["--pattern", &image, "--pattern", &checksum, "--dir"])
-            .arg(stage.path())
-            .env("GH_PROMPT_DISABLED", "1")
-            .env("GH_NO_UPDATE_NOTIFIER", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .status(),
-    )
-    .await;
-    if !matches!(download, Ok(Ok(status)) if status.success()) {
-        return Err(unavailable(
-            "Could not download the signed GitHub Release and checksum",
-        ));
+    if !download_release_http(version, &image, &checksum, stage.path()).await {
+        let download = tokio::time::timeout(
+            Duration::from_secs(300),
+            tokio::process::Command::new(github_cli().await)
+                .args([
+                    "release",
+                    "download",
+                    &format!("v{version}"),
+                    "--repo",
+                    &format!("github.com/{REPO}"),
+                ])
+                .args(["--pattern", &image, "--pattern", &checksum, "--dir"])
+                .arg(stage.path())
+                .env("GH_PROMPT_DISABLED", "1")
+                .env("GH_NO_UPDATE_NOTIFIER", "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .status(),
+        )
+        .await;
+        if !matches!(download, Ok(Ok(status)) if status.success()) {
+            return Err(unavailable(
+                "Could not download the signed GitHub Release and checksum",
+            ));
+        }
     }
     let version = version.to_string();
     crate::live::disk(move || arm(stage, &executable, &image, &checksum, &version)).await
+}
+
+async fn download_release_http(version: &Version, image: &str, checksum: &str, dir: &Path) -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .user_agent(format!("Vela/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+    else {
+        return false;
+    };
+    let base = format!("https://github.com/{REPO}/releases/download/v{version}");
+    let checksum_ok = download_file(
+        &client,
+        &format!("{base}/{checksum}"),
+        &dir.join(checksum),
+        1024,
+    )
+    .await;
+    if !checksum_ok {
+        return false;
+    }
+    download_file(
+        &client,
+        &format!("{base}/{image}"),
+        &dir.join(image),
+        MAX_IMAGE_SIZE,
+    )
+    .await
+}
+
+async fn download_file(
+    client: &reqwest::Client,
+    url: &str,
+    destination: &Path,
+    max_bytes: u64,
+) -> bool {
+    let Ok(response) = client.get(url).send().await else {
+        return false;
+    };
+    if !response.status().is_success() {
+        return false;
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes)
+    {
+        return false;
+    }
+    let Ok(mut file) = tokio::fs::File::create(destination).await else {
+        return false;
+    };
+    let mut stream = response.bytes_stream();
+    let mut written = 0_u64;
+    while let Some(chunk) = stream.next().await {
+        let Ok(bytes) = chunk else {
+            let _ = tokio::fs::remove_file(destination).await;
+            return false;
+        };
+        written = written.saturating_add(bytes.len() as u64);
+        if written > max_bytes || file.write_all(&bytes).await.is_err() {
+            let _ = tokio::fs::remove_file(destination).await;
+            return false;
+        }
+    }
+    file.flush().await.is_ok()
 }
 
 fn arm(
@@ -183,6 +252,7 @@ pub fn finish_app_update(stage: &Path, parent: u32, version: &str) -> Result<(),
         launch(&app)?;
         return Err(error);
     }
+    let _ = fs::remove_dir_all(&stage);
     Ok(())
 }
 
@@ -226,17 +296,7 @@ fn verify_bundle(bundle: &Path, version: &str) -> Result<(), VelaError> {
             .arg(bundle),
         "The Vela app signature is invalid",
     )?;
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x86_64"
-    };
-    run(
-        SystemCommand::new("/usr/bin/lipo")
-            .args(["-verify_arch", arch])
-            .arg(bundle.join("Contents/MacOS/vela")),
-        "The release does not match the installed architecture",
-    )?;
+    verify_arch(&bundle.join("Contents/MacOS/vela"))?;
     let plist = bundle.join("Contents/Info.plist");
     let result = SystemCommand::new("/usr/bin/plutil")
         .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
@@ -250,6 +310,20 @@ fn verify_bundle(bundle: &Path, version: &str) -> Result<(), VelaError> {
         ));
     }
     Ok(())
+}
+
+fn verify_arch(binary: &Path) -> Result<(), VelaError> {
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    run(
+        SystemCommand::new("/usr/bin/lipo")
+            .arg(binary)
+            .args(["-verify_arch", arch]),
+        "The release does not match the installed architecture",
+    )
 }
 
 fn verify_checksum(archive: &Path, manifest: &Path, image: &str) -> Result<(), VelaError> {
@@ -327,6 +401,13 @@ mod tests {
         assert!(verify_checksum(&archive, &manifest, "other.dmg").is_err());
         fs::write(&archive, b"modified-package")?;
         assert!(verify_checksum(&archive, &manifest, image).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn verifies_native_binary_architecture_with_lipo() -> Result<(), Box<dyn std::error::Error>> {
+        let current = std::env::current_exe()?;
+        verify_arch(&current)?;
         Ok(())
     }
 }

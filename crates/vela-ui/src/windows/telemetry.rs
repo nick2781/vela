@@ -52,7 +52,7 @@ fn metric(value: &str, label: Text, icon: IconName, color: Hsla, locale: Locale,
             row()
                 .gap_1p5()
                 .min_w_0()
-                .text_size(px(12.5))
+                .text_size(px(13.5))
                 .text_color(cx.theme().muted_foreground)
                 .child(Icon::new(icon).xsmall().text_color(color).flex_none())
                 .child(div().min_w_0().truncate().child(t(locale, label))),
@@ -65,13 +65,13 @@ fn metric(value: &str, label: Text, icon: IconName, color: Hsla, locale: Locale,
                 .overflow_hidden()
                 .child(
                     data_text(number.to_owned(), cx)
-                        .text_size(px(22.))
+                        .text_size(px(24.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .truncate(),
                 )
                 .child(
                     data_text(unit.to_owned(), cx)
-                        .text_size(px(12.))
+                        .text_size(px(13.))
                         .text_color(cx.theme().muted_foreground)
                         .flex_none(),
                 ),
@@ -219,18 +219,18 @@ impl Render for TelemetryPanel {
             .gap_3()
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(13.))
                     .text_color(secondary)
                     .child(t(locale, Text::TotalTraffic)),
             )
             .child(
                 data_text(format!("↓ {}", bytes(data.download_total)), cx)
-                    .text_size(px(13.))
+                    .text_size(px(14.))
                     .text_color(download),
             )
             .child(
                 data_text(format!("↑ {}", bytes(data.upload_total)), cx)
-                    .text_size(px(13.))
+                    .text_size(px(14.))
                     .text_color(upload),
             );
 
@@ -244,7 +244,7 @@ impl Render for TelemetryPanel {
                     .gap_2()
                     .child(
                         div()
-                            .text_size(px(15.))
+                            .text_size(px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t(locale, Text::Throughput)),
                     )

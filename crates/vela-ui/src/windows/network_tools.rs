@@ -349,14 +349,14 @@ impl Render for Logs {
         }
         panel = panel.child(
             row()
-                .h(px(33.))
+                .h(px(36.))
                 .flex_none()
                 .px_3()
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .bg(cx.theme().list_head)
                 .font_weight(FontWeight::MEDIUM)
-                .text_size(px(12.5))
+                .text_size(px(13.5))
                 .text_color(cx.theme().muted_foreground)
                 .child(div().w(px(72.)).child(t(locale, Text::LogSequence)))
                 .child(div().w(px(84.)).child(t(locale, Text::LogLevel)))
@@ -383,9 +383,9 @@ impl Render for Logs {
                         };
                         row()
                             .w_full()
-                            .h(px(31.))
+                            .h(px(36.))
                             .px_3()
-                            .text_size(px(13.))
+                            .text_size(px(14.))
                             .bg(if index.is_multiple_of(2) {
                                 cx.theme().colors.list
                             } else {

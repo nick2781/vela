@@ -33,7 +33,6 @@ pub(super) fn shows_proxy_activity(tray: &TrayIcon, active: bool) -> bool {
 }
 
 pub(super) struct Appearance {
-    base: Retained<NSImage>,
     displayed: Option<RenderedStatus>,
 }
 
@@ -46,11 +45,9 @@ struct RenderedStatus {
 
 impl Appearance {
     pub(super) fn new(tray: &TrayIcon) -> Option<Self> {
+        button(tray)?;
         set_proxy_active(tray, false);
-        Some(Self {
-            base: button(tray)?.image()?,
-            displayed: None,
-        })
+        Some(Self { displayed: None })
     }
 
     pub(super) fn update(
@@ -63,7 +60,7 @@ impl Appearance {
             return;
         }
         if let Some(button) = button(tray) {
-            let (image, width) = status_image(self.base.clone(), mode, rates);
+            let (image, width) = status_image(mode, rates);
             let width_changed = self
                 .displayed
                 .as_ref()
@@ -102,19 +99,38 @@ impl Appearance {
     }
 }
 
-fn status_image(
-    base: Retained<NSImage>,
-    mode: OutboundMode,
-    rates: Option<(&str, &str)>,
-) -> (Retained<NSImage>, f64) {
-    let base_size = base.size();
-    let height = base_size.height + 4.;
-    let logo_size = NSSize::new(base_size.width * 1.25, base_size.height * 1.25);
-    let tile = NSRect::new(NSPoint::new(logo_size.width - 4.5, 1.), NSSize::new(9., 9.));
-    let badge_end = tile.origin.x + tile.size.width;
-    let rate_x = badge_end + 7.5;
+fn fill_polygon(origin: NSPoint, size: NSSize, points: &[(f64, f64)]) {
+    let path = NSBezierPath::bezierPath();
+    if let Some(&(first_x, first_y)) = points.first() {
+        path.moveToPoint(NSPoint::new(
+            origin.x + first_x * size.width,
+            origin.y + first_y * size.height,
+        ));
+        for &(x, y) in &points[1..] {
+            path.lineToPoint(NSPoint::new(
+                origin.x + x * size.width,
+                origin.y + y * size.height,
+            ));
+        }
+        path.closePath();
+        path.fill();
+    }
+}
+
+fn status_image(mode: OutboundMode, rates: Option<(&str, &str)>) -> (Retained<NSImage>, f64) {
+    // Fill the standard 22pt macOS menu bar height so the Vela mark matches neighboring icons.
+    let height = 22.0;
+    let logo_origin = NSPoint::new(0.5, 2.25);
+    let logo_size = NSSize::new(24.5, 17.5);
+    // Overlay the mode badge directly on the bottom-right corner of the sail.
+    let tile = NSRect::new(
+        NSPoint::new(logo_origin.x + logo_size.width - 9.0, 0.75),
+        NSSize::new(9.5, 9.5),
+    );
+    let badge_end = (logo_origin.x + logo_size.width).max(tile.origin.x + tile.size.width);
+    let rate_x = badge_end + 6.0;
     let lines = rates.map(|(upload, download)| {
-        let font = NSFont::monospacedDigitSystemFontOfSize_weight(9., 0.15);
+        let font = NSFont::monospacedDigitSystemFontOfSize_weight(9.5, 0.15);
         // Reserve a fixed slot matching the widest rate string so menu bar width never jitters.
         let fixed_slot = with_font("888.8 MiB/s", &font).size().width.ceil();
         let rendered = [with_font(upload, &font), with_font(download, &font)];
@@ -125,33 +141,42 @@ fn status_image(
         (rendered, slot)
     });
     let rate_end = lines.as_ref().map_or(badge_end, |(_, slot)| rate_x + *slot);
-    let width = rate_end + 1.;
+    let width = rate_end + 1.0;
     let glyph = with_font(
         match mode {
             OutboundMode::Direct => "D",
             OutboundMode::Rule => "R",
             OutboundMode::Global => "G",
         },
-        &NSFont::systemFontOfSize_weight(7., 0.23),
+        &NSFont::systemFontOfSize_weight(7.5, 0.25),
     );
     let handler = RcBlock::new(move |_: NSRect| {
         let Some(context) = NSGraphicsContext::currentContext() else {
             return Bool::NO;
         };
-        base.drawInRect_fromRect_operation_fraction(
-            NSRect::new(NSPoint::new(0., 2.4), logo_size),
-            NSRect::ZERO,
-            NSCompositingOperation::SourceOver,
-            1.,
+        NSColor::blackColor().setFill();
+        // Twin Vela sails rendered as crisp vector polygons for all Retina scale factors.
+        fill_polygon(
+            logo_origin,
+            logo_size,
+            &[(0.00, 1.00), (0.57, 0.62), (0.39, 0.00), (0.28, 0.00)],
+        );
+        fill_polygon(
+            logo_origin,
+            logo_size,
+            &[(1.00, 1.00), (0.71, 0.00), (0.45, 0.00), (0.62, 0.60)],
         );
         context.saveGraphicsState();
         NSColor::blackColor().setFill();
         context.setCompositingOperation(NSCompositingOperation::DestinationOut);
-        let margin = NSRect::new(NSPoint::new(tile.origin.x - 1., 0.), NSSize::new(11., 11.));
-        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(margin, 3., 3.).fill();
+        let halo = NSRect::new(
+            NSPoint::new(tile.origin.x - 1.25, (tile.origin.y - 1.25).max(0.0)),
+            NSSize::new(tile.size.width + 2.5, tile.size.height + 2.5),
+        );
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(halo, 3.2, 3.2).fill();
         context.setCompositingOperation(NSCompositingOperation::SourceOver);
-        NSColor::colorWithWhite_alpha(0., 0.82).setFill();
-        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(tile, 2., 2.).fill();
+        NSColor::colorWithWhite_alpha(0., 0.88).setFill();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(tile, 2.2, 2.2).fill();
         context.setCompositingOperation(NSCompositingOperation::DestinationOut);
         let text = glyph.size();
         glyph.drawAtPoint(NSPoint::new(
@@ -160,7 +185,7 @@ fn status_image(
         ));
         context.restoreGraphicsState();
         if let Some((lines, _)) = &lines {
-            for (line, y) in lines.iter().zip([height * 0.76, height * 0.24]) {
+            for (line, y) in lines.iter().zip([height * 0.75, height * 0.25]) {
                 let size = line.size();
                 line.drawAtPoint(NSPoint::new(rate_end - size.width, y - size.height * 0.5));
             }

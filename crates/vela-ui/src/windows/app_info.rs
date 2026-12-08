@@ -2,13 +2,13 @@ use super::{Locale, Text, column, data_text, muted, row, t};
 use crate::stores::AppStores;
 use gpui_kit::{
     component::{
-        ActiveTheme, Disableable, Sizable, WindowExt,
+        ActiveTheme, Disableable, WindowExt,
         button::{Button, ButtonVariants},
     },
     *,
 };
 use std::sync::{Arc, LazyLock};
-use vela_runtime::{AppUpdate, RuntimeHandle};
+use vela_runtime::{AppUpdate, ReleaseInfo, RuntimeHandle};
 
 actions!(vela, [RestartForAppUpdate]);
 
@@ -89,7 +89,7 @@ pub fn open_update_check(window: &mut Window, cx: &mut App) {
     let pending = content.downgrade();
     window.open_dialog(cx, move |dialog, _, _| {
         dialog
-            .w(px(440.))
+            .w(px(540.))
             .title(t(locale, Text::CheckForUpdates))
             .child(content.clone())
     });
@@ -115,10 +115,11 @@ struct ReleaseStatus {
 impl Render for ReleaseStatus {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.stores.locale(cx);
-        let (status, version) = match &self.result {
+        let theme = cx.theme();
+        let (status, release) = match &self.result {
             None => (Text::CheckingForUpdates, None),
             Some(AppUpdate::UpToDate) => (Text::UpToDate, None),
-            Some(AppUpdate::Available(version)) => (Text::UpdateAvailable, Some(version.clone())),
+            Some(AppUpdate::Available(info)) => (Text::UpdateAvailable, Some(info.clone())),
             Some(AppUpdate::Unavailable) => (Text::UpdateCheckUnavailable, None),
             Some(AppUpdate::OfflineDemo) => (Text::UpdateOfflineDemo, None),
         };
@@ -128,10 +129,9 @@ impl Render for ReleaseStatus {
             status
         };
         let supported = cfg!(target_os = "macos");
-        let visible_version = version.clone();
-        let install_button = version.map(|version| {
+        let version_for_install = release.as_ref().map(|info| info.version.clone());
+        let install_button = version_for_install.map(|version| {
             Button::new("install-app-update")
-                .small()
                 .primary()
                 .label(t(locale, Text::InstallUpdate))
                 .disabled(self.installing || !supported)
@@ -156,29 +156,198 @@ impl Render for ReleaseStatus {
                     cx.notify();
                 }))
         });
+
+        let header = row()
+            .w_full()
+            .gap_3()
+            .items_center()
+            .child(img(app_icon()).size(px(46.)).rounded(px(11.)).shadow_sm())
+            .child(
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        row()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(release.as_ref().map_or_else(
+                                        || t(locale, status).to_owned(),
+                                        |info| format!("Vela {}", info.version),
+                                    )),
+                            )
+                            .children(release.as_ref().map(|info| {
+                                data_text(
+                                    format!("{} → {}", env!("CARGO_PKG_VERSION"), info.version),
+                                    cx,
+                                )
+                                .text_size(px(12.5))
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(6.))
+                                .bg(theme.accent)
+                                .text_color(theme.accent_foreground)
+                            })),
+                    )
+                    .child(
+                        row()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                data_text(
+                                    if release.is_some() {
+                                        t(locale, status).to_owned()
+                                    } else {
+                                        version_label(locale)
+                                    },
+                                    cx,
+                                )
+                                .text_size(px(13.5))
+                                .text_color(theme.muted_foreground),
+                            )
+                            .children(release.as_ref().and_then(|info| {
+                                info.published_at.as_ref().map(|date| {
+                                    data_text(format!("· {date}"), cx)
+                                        .text_size(px(13.))
+                                        .text_color(theme.muted_foreground)
+                                })
+                            })),
+                    ),
+            );
+
+        let notes_panel = release
+            .as_ref()
+            .filter(|info| !info.notes.trim().is_empty())
+            .map(|info| render_release_notes(locale, info, cx));
+
         let error = self.error.as_ref().map(|error| {
             div()
-                .text_sm()
-                .text_color(cx.theme().danger)
+                .w_full()
+                .px_3()
+                .py_2()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.danger.opacity(0.45))
+                .bg(theme.danger.opacity(0.1))
+                .text_size(px(13.5))
+                .text_color(theme.danger)
                 .child(error.clone())
         });
-        let platform_note = if visible_version.is_some() && !supported {
+
+        let platform_note = if release.is_some() && !supported {
             Some(muted(t(locale, Text::UpdateInstallUnavailable), cx))
         } else {
             None
         };
+
         column()
-            .child(
-                data_text(version_label(locale), cx)
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground),
-            )
-            .child(t(locale, status))
-            .children(
-                visible_version.map(|v| data_text(v, cx).text_sm().font_weight(FontWeight::MEDIUM)),
-            )
+            .w_full()
+            .gap_3p5()
+            .pt_1()
+            .child(header)
+            .children(notes_panel)
             .children(error)
             .children(platform_note)
-            .children(install_button.map(|btn| row().child(btn)))
+            .children(install_button.map(|btn| row().w_full().justify_end().pt_1().child(btn)))
     }
+}
+
+fn render_release_notes(locale: Locale, release: &ReleaseInfo, cx: &App) -> Div {
+    let theme = cx.theme();
+    let mut blocks = column().w_full().gap_2();
+    for line in release.notes.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(heading) = trimmed.strip_prefix('#') {
+            let title = strip_inline_markdown(heading.trim_start_matches('#').trim());
+            if !title.is_empty() {
+                blocks = blocks.child(
+                    div()
+                        .pt_1()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(title),
+                );
+            }
+            continue;
+        }
+        if let Some(item) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("• "))
+        {
+            let text = strip_inline_markdown(item.trim());
+            if !text.is_empty() {
+                blocks = blocks.child(
+                    row()
+                        .w_full()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .text_color(theme.primary)
+                                .child("•"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(14.))
+                                .line_height(px(21.))
+                                .text_color(theme.foreground.opacity(0.92))
+                                .child(text),
+                        ),
+                );
+            }
+            continue;
+        }
+        let paragraph = strip_inline_markdown(trimmed);
+        if !paragraph.is_empty() {
+            blocks = blocks.child(
+                div()
+                    .w_full()
+                    .text_size(px(14.))
+                    .line_height(px(21.))
+                    .text_color(theme.muted_foreground)
+                    .child(paragraph),
+            );
+        }
+    }
+
+    column()
+        .w_full()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .child(t(locale, Text::ReleaseNotes)),
+        )
+        .child(
+            div()
+                .id("update-release-notes")
+                .w_full()
+                .max_h(px(340.))
+                .overflow_y_scroll()
+                .px_3p5()
+                .py_3()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.group_box)
+                .child(blocks),
+        )
+}
+
+fn strip_inline_markdown(text: &str) -> String {
+    text.replace("**", "").replace('`', "")
 }

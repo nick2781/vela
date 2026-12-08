@@ -7,9 +7,9 @@ mod releases;
 mod rule_tools;
 mod tools;
 pub use live::RuntimeOptions;
-pub use releases::AppUpdate;
 #[cfg(target_os = "macos")]
 pub use releases::finish_app_update;
+pub use releases::{AppUpdate, ReleaseInfo};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,

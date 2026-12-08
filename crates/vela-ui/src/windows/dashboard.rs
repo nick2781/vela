@@ -316,7 +316,8 @@ impl DashboardWindow {
             .bg(cx.theme().group_box)
             .child(
                 rank_row(cx)
-                    .text_size(px(12.5))
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::MEDIUM)
                     .bg(cx.theme().list_head)
                     .text_color(cx.theme().muted_foreground)
                     .child(div().flex_1().child(label))
@@ -363,7 +364,7 @@ impl DashboardWindow {
                                 cx.theme().list_even
                             };
                             rank_row(cx)
-                                .text_size(px(13.))
+                                .text_size(px(14.5))
                                 .bg(bg)
                                 .hover(|r| r.bg(cx.theme().list_hover))
                                 .child(
@@ -406,7 +407,7 @@ fn rank_row(cx: &App) -> Div {
     row()
         .w_full()
         .px_3()
-        .h(px(34.))
+        .h(px(40.))
         .border_b_1()
         .border_color(cx.theme().border)
 }
@@ -436,14 +437,14 @@ impl Render for DashboardStatus {
         let telemetry = &self.stores.telemetry.read(cx).0;
         let theme = cx.theme();
         row()
-            .h(px(32.))
+            .h(px(36.))
             .flex_none()
-            .px_3()
-            .gap_2p5()
+            .px_3p5()
+            .gap_3()
             .border_t_1()
             .border_color(theme.status_bar_border)
             .bg(theme.status_bar)
-            .text_size(px(12.5))
+            .text_size(px(13.5))
             .text_color(theme.muted_foreground)
             .child(status_dot(state.connected, cx))
             .child(div().min_w_0().truncate().child(t(
@@ -479,10 +480,10 @@ impl Render for DashboardWindow {
         let locale = self.stores.locale(cx);
         let pinned = self.pinned;
         let mut tabs = row()
-            .h(px(40.))
+            .h(px(46.))
             .flex_none()
-            .gap_1p5()
-            .px_3()
+            .gap_2()
+            .px_3p5()
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().title_bar);
@@ -490,8 +491,8 @@ impl Render for DashboardWindow {
             let selected = self.tab == tab;
             tabs = tabs.child(
                 Button::new(("dashboard-tab", index))
-                    .small()
                     .icon(icon)
+                    .text_size(px(14.))
                     .custom(control(cx, selected, cx.theme().accent_foreground))
                     .label(t(locale, label))
                     .selected(selected)
@@ -571,6 +572,7 @@ impl Render for DashboardWindow {
                             )
                             .child(
                                 div()
+                                    .text_size(px(15.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(t(locale, Text::Dashboard)),
                             )

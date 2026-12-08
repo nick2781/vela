@@ -50,8 +50,12 @@ labels! {
     CheckForUpdates => ("Check for Updates…", "检查更新…"),
     CheckingForUpdates => ("Checking for Updates…", "正在检查更新…"),
     UpdateAvailable => ("A newer version is available.", "有新版本可用。"),
+    ReleaseNotes => ("What's New", "更新内容"),
     UpToDate => ("You're up to date.", "当前已是最新发布版本。"),
-    UpdateCheckUnavailable => ("Sign in with GitHub CLI and retry. Vela needs access to the private release.", "请确认 GitHub CLI 已登录且有权访问私有发布，再重试。"),
+    UpdateCheckUnavailable => (
+        "Could not reach GitHub Releases. Check your network connection and retry.",
+        "无法连接 GitHub Releases，请检查网络连接后重试。"
+    ),
     UpdateOfflineDemo => ("The offline demo does not check for updates.", "离线演示不会检查更新。"),
     InstallUpdate => ("Update and Restart", "更新并重启"),
     InstallingUpdate => ("Downloading and verifying the GitHub release…", "正在下载并验证 GitHub Release…"),

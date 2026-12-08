@@ -559,12 +559,12 @@ impl Columns {
             label(Text::Upload),
             label(Text::Download),
         )
-        .h(px(32.))
+        .h(px(36.))
         .flex_none()
         .border_b_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().list_head)
-        .text_size(px(12.5))
+        .text_size(px(13.5))
         .text_color(cx.theme().muted_foreground)
         .font_weight(FontWeight::MEDIUM)
     }
@@ -600,9 +600,9 @@ impl Columns {
         )
         .id(SharedString::from(connection.id.clone()))
         .relative()
-        .h(px(34.))
+        .h(px(38.))
         .flex_none()
-        .text_size(px(13.))
+        .text_size(px(14.5))
         .bg(background)
         .when(selected, |row| {
             row.child(
@@ -646,11 +646,11 @@ fn detail(label: Text, value: String, locale: Locale, cx: &App) -> Div {
         .overflow_hidden()
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(px(13.))
                 .text_color(cx.theme().muted_foreground)
                 .child(t(locale, label)),
         )
-        .child(text.text_size(px(13.5)).min_w_0().overflow_hidden())
+        .child(text.text_size(px(14.5)).min_w_0().overflow_hidden())
 }
 
 fn inspector(
@@ -663,7 +663,7 @@ fn inspector(
 ) -> AnyElement {
     let mut heading = row()
         .gap_2()
-        .h(px(34.))
+        .h(px(36.))
         .flex_none()
         .px_3()
         .bg(cx.theme().list_head)
@@ -671,7 +671,7 @@ fn inspector(
         .border_color(cx.theme().border)
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(px(14.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(t(locale, Text::Inspector)),
         )
@@ -757,7 +757,7 @@ fn inspector(
                     .gap_2()
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
                             .rounded(px(5.))
                             .px_2()
@@ -773,7 +773,7 @@ fn inspector(
                                 },
                             )),
                     )
-                    .child(muted(connection.network.to_uppercase(), cx).text_size(px(12.))),
+                    .child(muted(connection.network.to_uppercase(), cx).text_size(px(13.))),
             )
             .child(
                 row()
