@@ -129,6 +129,26 @@ fn request_quit(cx: &mut App) {
     .detach();
 }
 
+#[cfg(target_os = "macos")]
+fn install_application_menu(cx: &mut App) {
+    fn set_quit_menu(locale: Locale, cx: &App) {
+        use vela_ui::i18n::{Text, t};
+        cx.set_menus([Menu::new("Vela").items([MenuItem::action(t(locale, Text::Quit), Quit)])]);
+    }
+
+    let settings = cx.global::<AppStores>().settings.clone();
+    let mut locale = settings.read(cx).locale;
+    set_quit_menu(locale, cx);
+    cx.observe(&settings, move |settings, cx| {
+        let current = settings.read(cx).locale;
+        if current != locale {
+            locale = current;
+            set_quit_menu(locale, cx);
+        }
+    })
+    .detach();
+}
+
 fn open_main(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<MainWindow>)>> {
     cx.global_mut::<MainHandle>().opening = true;
     #[cfg(target_os = "macos")]
@@ -262,6 +282,8 @@ fn main() -> Result<()> {
             KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-d" } else { "ctrl-shift-d" }, Dashboard, None),
             KeyBinding::new(if cfg!(target_os = "macos") { "cmd-w" } else { "ctrl-w" }, CloseWindow, None),
         ]);
+        #[cfg(target_os = "macos")]
+        install_application_menu(cx);
         cx.on_window_closed(|cx, _| {
             let windows = cx.windows();
             let main = cx.global_mut::<MainHandle>();
