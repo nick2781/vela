@@ -274,7 +274,7 @@ labels! {
     Usage => ("Subscription usage", "订阅用量"),
     Expires => ("Expiry (Unix time)", "到期时间（Unix）"),
     Quit => ("Quit Vela", "退出 Vela"),
-    OpenMain => ("Open Vela", "打开 Vela"),
+    OpenMain => ("Open Main Window", "打开主窗口"),
     CommandPalette => ("Command palette", "命令面板"),
     SearchCommands => ("Search pages, actions, and nodes", "搜索页面、操作和节点"),
     NoMatchingCommands => ("No matching commands", "没有匹配的命令"),
