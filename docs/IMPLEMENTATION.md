@@ -297,8 +297,21 @@ The import fixture checks repeat imports, the unchanged source and active
 profile, subscription metadata, and composition of both script and merge
 layers. Folder layout follows the upstream [Clash Verge Rev data paths](https://github.com/clash-verge-rev/clash-verge-rev/blob/dev/src-tauri/src/utils/dirs.rs).
 
-Remaining macOS work includes the rule tester and providers, a dedicated Hosts
-editor, public-IP and service
+### Rules and providers
+
+Rules supports text and rule-type filtering on the virtualized controller
+list. The Rule Tester evaluates the ordered active rules for a domain or IP
+address. It supports domain, suffix, keyword, CIDR, MATCH and compatible inline
+provider entries. An earlier rule that needs DNS, an external ruleset or
+connection context is identified separately from a possible later match.
+The preview sends no traffic to the test address.
+
+Rules and Policy expose the controller's rule and proxy providers with counts,
+update times and any reported subscription usage. Each entry can ask Mihomo
+to refresh its source. Real-core tests cover an inline rule provider and a
+file-backed node provider whose entry count changes after refresh.
+
+Remaining macOS work includes a dedicated Hosts editor, public-IP and service
 availability checks, and LAN sharing and QR.
 The privileged
 Service, TUN, Wi-Fi automation, system proxy guard, full tray and login startup

@@ -171,6 +171,35 @@ pub(super) async fn run(
                         let _ = reply.send(result);
                         continue;
                     }
+                    RuntimeCommand::Providers { kind, update, reply } => {
+                        let client = live.client.clone();
+                        tokio::spawn(async move {
+                            let result = async {
+                                if let Some(name) = update {
+                                    client.refresh_provider(kind, &name).await?;
+                                }
+                                client.providers(kind).await
+                            }.await;
+                            let _ = reply.send(result);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::PreviewRule { target, reply } => {
+                        let client = live.client.clone();
+                        tokio::spawn(async move {
+                            let result = async {
+                                let rules = client.rules().await?;
+                                let providers = if rules.rules.iter().any(|rule| rule.kind == "RuleSet" && !rule.disabled) {
+                                    client.providers(ProviderKind::Rules).await.unwrap_or_default()
+                                } else {
+                                    Vec::new()
+                                };
+                                crate::rule_tools::preview(&target, &rules.rules, &providers)
+                            }.await;
+                            let _ = reply.send(result);
+                        });
+                        continue;
+                    }
                     RuntimeCommand::QueryDns { name, kind, reply } => {
                         let client = live.client.clone();
                         tokio::spawn(async move {

@@ -30,6 +30,7 @@ serde_json = "1"
 serde-saphyr = "1.3"
 boa_engine = { version = "0.22", default-features = false }
 jiff = "0.2"
+ipnet = "2"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 url = "2"
 futures-util = { version = "0.3", features = ["sink"] }

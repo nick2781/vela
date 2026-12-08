@@ -2,7 +2,8 @@
 //! Uses temporary Gale data, loopback ports and explicit per-request proxies.
 use gale_config::{DIRECT_PROFILE, DownloadedProfile, ProfileRepository};
 use gale_domain::{
-    AppCommand, DnsRecordType, OutboundMode, ProfileDocument, ProfileEdit, ResolverCache,
+    AppCommand, DnsRecordType, OutboundMode, ProfileDocument, ProfileEdit, ProviderKind,
+    ResolverCache,
 };
 use gale_runtime::{RuntimeEngine, RuntimeHandle, RuntimeOptions};
 use std::{path::PathBuf, time::Duration};
@@ -182,6 +183,84 @@ async fn queries_dns_and_flushes_caches_over_the_managed_controller()
     handle.flush_resolver_cache(ResolverCache::FakeIp).await?;
     handle.shutdown().await;
     upstream_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires GALE_TEST_MIHOMO pointing to a real Mihomo executable"]
+async fn previews_and_refreshes_rule_and_proxy_providers() -> Result<(), Box<dyn std::error::Error>>
+{
+    let executable =
+        PathBuf::from(std::env::var_os("GALE_TEST_MIHOMO").ok_or("set GALE_TEST_MIHOMO")?);
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("gale");
+    let repo = ProfileRepository::open(root.clone())?;
+    let nodes = "proxies:\n  - {name: Local A, type: http, server: 127.0.0.1, port: 1}\n";
+    std::fs::write(root.join("nodes.yaml"), nodes)?;
+    let id = repo.import(
+        "Provider fixture".into(),
+        "builtin".into(),
+        DownloadedProfile {
+            yaml: r#"
+rule-providers:
+  Trusted Domains:
+    type: inline
+    behavior: domain
+    payload: ["+.native.test"]
+proxy-providers:
+  Local Nodes:
+    type: file
+    path: ./nodes.yaml
+proxy-groups:
+  - name: Local Proxy
+    type: select
+    use: [Local Nodes]
+rules:
+  - RULE-SET,Trusted Domains,REJECT
+  - MATCH,DIRECT
+"#
+            .into(),
+            subscription: None,
+        },
+    )?;
+    repo.select(&id)?;
+    let engine = RuntimeEngine::start_options(RuntimeOptions {
+        core_path: Some(executable),
+        data_home: Some(root.clone()),
+        ..Default::default()
+    })?;
+    let handle = &engine.handle;
+    ready(handle, |settings| settings.connected).await?;
+    let rules = handle
+        .providers(ProviderKind::Rules, Some("Trusted Domains".into()))
+        .await?;
+    assert!(
+        rules
+            .iter()
+            .any(|provider| provider.name == "Trusted Domains" && provider.count == 1)
+    );
+    let preview = handle.preview_rule("sub.native.test".into()).await?;
+    assert!(preview.unresolved.is_none());
+    assert!(preview.matched.is_some_and(|rule| rule.policy == "REJECT"));
+    let proxies = handle.providers(ProviderKind::Proxies, None).await?;
+    assert!(
+        proxies
+            .iter()
+            .any(|provider| provider.name == "Local Nodes" && provider.count == 1)
+    );
+    std::fs::write(
+        root.join("nodes.yaml"),
+        format!("{nodes}  - {{name: Local B, type: http, server: 127.0.0.1, port: 2}}\n"),
+    )?;
+    let refreshed = handle
+        .providers(ProviderKind::Proxies, Some("Local Nodes".into()))
+        .await?;
+    assert!(
+        refreshed
+            .iter()
+            .any(|provider| provider.name == "Local Nodes" && provider.count == 2)
+    );
+    handle.shutdown().await;
     Ok(())
 }
 

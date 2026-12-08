@@ -1,0 +1,557 @@
+use super::{Locale, Text, bytes, card, column, control, mono, muted, row, t};
+use crate::stores::AppStores;
+use gale_domain::{GaleError, Provider, ProviderKind, Rule, RulePreview};
+use gpui_kit::{
+    assets::IconName,
+    component::{
+        ActiveTheme, Disableable, Selectable, Sizable,
+        button::{Button, ButtonVariants},
+        input::{Input, InputEvent, InputState},
+        menu::{DropdownMenu, PopupMenuItem},
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use std::{collections::BTreeSet, sync::Arc};
+
+pub(super) struct RulesView {
+    stores: AppStores,
+    inputs: Option<(Entity<InputState>, Entity<InputState>)>,
+    input_locale: Option<Locale>,
+    rule_type: Option<String>,
+    provider_view: Option<Entity<ProvidersView>>,
+    see_providers: bool,
+    testing: bool,
+    preview: Option<Result<RulePreview, GaleError>>,
+}
+
+impl RulesView {
+    pub(super) fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
+        cx.observe(&stores.rules, |_, _, cx| cx.notify()).detach();
+        cx.observe(&stores.settings, |_, _, cx| cx.notify())
+            .detach();
+        Self {
+            stores,
+            inputs: None,
+            input_locale: None,
+            rule_type: None,
+            provider_view: None,
+            see_providers: false,
+            testing: false,
+            preview: None,
+        }
+    }
+
+    fn test(&mut self, cx: &mut Context<Self>) {
+        let Some((_, input)) = &self.inputs else {
+            return;
+        };
+        let target = input.read(cx).value().trim().to_owned();
+        if self.testing || target.is_empty() || !self.stores.settings.read(cx).snapshot.connected {
+            return;
+        }
+        self.testing = true;
+        self.preview = None;
+        cx.notify();
+        let runtime = self.stores.runtime.clone();
+        cx.spawn(async move |view, cx| {
+            let result = runtime.preview_rule(target.clone()).await;
+            let _ = view.update(cx, |view, cx| {
+                view.testing = false;
+                if view
+                    .inputs
+                    .as_ref()
+                    .is_some_and(|(_, input)| input.read(cx).value().trim() == target)
+                {
+                    view.preview = Some(result);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn inputs(
+        &mut self,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Entity<InputState>) {
+        let inputs = self.inputs.get_or_insert_with(|| {
+            let search = cx.new(|cx| InputState::new(window, cx));
+            let target = cx.new(|cx| InputState::new(window, cx));
+            cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            })
+            .detach();
+            cx.subscribe(&target, |view, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    view.preview = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => view.test(cx),
+                _ => {}
+            })
+            .detach();
+            (search, target)
+        });
+        if self.input_locale != Some(locale) {
+            inputs.0.update(cx, |state, cx| {
+                state.set_placeholder(t(locale, Text::SearchRules), window, cx)
+            });
+            inputs.1.update(cx, |state, cx| {
+                state.set_placeholder(t(locale, Text::RuleTarget), window, cx)
+            });
+            self.input_locale = Some(locale);
+        }
+        inputs.clone()
+    }
+
+    fn test_panel(
+        &self,
+        target: Entity<InputState>,
+        locale: Locale,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let disabled = self.testing
+            || target.read(cx).value().trim().is_empty()
+            || !self.stores.settings.read(cx).snapshot.connected;
+        let mut panel = card(cx)
+            .p_3()
+            .gap_2()
+            .flex_none()
+            .id("rule-tester")
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_sm()
+                    .child(t(locale, Text::RuleTester)),
+            )
+            .child(
+                row()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&target).id("rule-target").small()),
+                    )
+                    .child(
+                        Button::new("test-rule")
+                            .small()
+                            .icon(IconName::Play)
+                            .disabled(disabled)
+                            .label(t(
+                                locale,
+                                if self.testing {
+                                    Text::Working
+                                } else {
+                                    Text::RuleTestAction
+                                },
+                            ))
+                            .on_click(cx.listener(|view, _, _, cx| view.test(cx))),
+                    ),
+            );
+        match &self.preview {
+            Some(Ok(preview)) => {
+                if let Some(rule) = &preview.unresolved {
+                    panel = panel.child(result_line(Text::RuleUnresolved, rule, locale, cx));
+                }
+                if let Some(rule) = &preview.matched {
+                    let label = if preview.unresolved.is_some() {
+                        Text::RulePossibleCandidate
+                    } else {
+                        Text::RuleFirstCandidate
+                    };
+                    panel = panel.child(
+                        result_line(label, rule, locale, cx)
+                            .id("rule-preview-match")
+                            .test_support(),
+                    );
+                } else if preview.unresolved.is_none() {
+                    panel = panel.child(muted(t(locale, Text::RuleNoMatch), cx));
+                }
+            }
+            Some(Err(error)) => panel = panel.child(muted(error.to_string(), cx)),
+            None => {}
+        }
+        div().child(panel).flex_none()
+    }
+}
+
+fn result_line(label: Text, rule: &Rule, locale: Locale, cx: &App) -> Div {
+    column().gap_1().child(muted(t(locale, label), cx)).child(
+        row()
+            .text_sm()
+            .child(
+                div()
+                    .text_color(cx.theme().accent_foreground)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(rule.policy.clone()),
+            )
+            .child(mono(rule.kind.clone(), cx))
+            .child(mono(rule.payload.clone(), cx).truncate()),
+    )
+}
+
+impl Render for RulesView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let locale = self.stores.locale(cx);
+        let mut tabs = row().gap_1().flex_none();
+        for (i, label) in [Text::RuleTable, Text::RuleProviders]
+            .into_iter()
+            .enumerate()
+        {
+            let selected = self.see_providers == (i == 1);
+            tabs = tabs.child(
+                Button::new(("rules-tab", i))
+                    .small()
+                    .label(t(locale, label))
+                    .selected(selected)
+                    .custom(control(cx, selected, cx.theme().accent_foreground))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.see_providers = i == 1;
+                        if view.see_providers && view.provider_view.is_none() {
+                            view.provider_view = Some(cx.new(|cx| {
+                                ProvidersView::new(ProviderKind::Rules, view.stores.clone(), cx)
+                            }));
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        let base = column().gap_2().size_full().min_h_0().child(tabs);
+        if self.see_providers {
+            return base.children(self.provider_view.clone());
+        }
+        let (search, target) = self.inputs(locale, window, cx);
+        let snapshot = self.stores.rules.read(cx).0.clone();
+        let types: BTreeSet<_> = snapshot
+            .rules
+            .iter()
+            .map(|rule| rule.kind.clone())
+            .collect();
+        let active_type = self
+            .rule_type
+            .as_deref()
+            .filter(|kind| types.contains(*kind));
+        let query = search.read(cx).value().trim().to_lowercase();
+        let visible: Vec<_> = snapshot
+            .rules
+            .iter()
+            .enumerate()
+            .filter_map(|(index, rule)| {
+                if active_type.is_none_or(|kind| kind == rule.kind)
+                    && (query.is_empty()
+                        || [&rule.kind, &rule.payload, &rule.policy]
+                            .into_iter()
+                            .any(|text| text.to_lowercase().contains(&query)))
+                {
+                    Some(index)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let count = visible.len();
+        let owner = cx.entity().downgrade();
+        let filter = Button::new("rule-type-filter")
+            .small()
+            .icon(IconName::ListFilter)
+            .label(
+                active_type
+                    .unwrap_or(t(locale, Text::AllRuleTypes))
+                    .to_owned(),
+            )
+            .dropdown_menu(move |menu, _, _| {
+                let owner_clear = owner.clone();
+                let mut menu = menu.item(
+                    PopupMenuItem::new(t(locale, Text::AllRuleTypes)).on_click(move |_, _, cx| {
+                        let _ = owner_clear.update(cx, |view, cx| {
+                            view.rule_type = None;
+                            cx.notify();
+                        });
+                    }),
+                );
+                for kind in &types {
+                    let owner = owner.clone();
+                    let kind = kind.clone();
+                    menu = menu.item(PopupMenuItem::new(kind.clone()).on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |view, cx| {
+                            view.rule_type = Some(kind.clone());
+                            cx.notify();
+                        });
+                    }));
+                }
+                menu
+            });
+        let table = column()
+            .gap_0()
+            .flex_1()
+            .min_h_0()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .rounded(px(8.))
+            .overflow_hidden();
+        let table = if visible.is_empty() {
+            table.child(div().p_3().child(muted(t(locale, Text::RuleNoResults), cx)))
+        } else {
+            table
+                .child(
+                    rule_row(
+                        t(locale, Text::RuleType).into(),
+                        t(locale, Text::RuleDestination).into(),
+                        t(locale, Text::Policy).into(),
+                    )
+                    .bg(cx.theme().list_head)
+                    .text_color(cx.theme().muted_foreground),
+                )
+                .child(
+                    uniform_list("rules", visible.len(), move |range, _, cx| {
+                        range
+                            .filter_map(|index| {
+                                snapshot.rules.get(visible[index]).map(|rule| {
+                                    rule_row(
+                                        rule.kind.clone(),
+                                        rule.payload.clone(),
+                                        rule.policy.clone(),
+                                    )
+                                    .when(rule.disabled, |row| {
+                                        row.text_color(cx.theme().muted_foreground)
+                                    })
+                                    .when(index % 2 == 1, |row| {
+                                        row.bg(cx.theme().muted.opacity(0.52))
+                                    })
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .size_full(),
+                )
+        };
+        base.child(self.test_panel(target, locale, cx))
+            .child(
+                row()
+                    .flex_none()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&search).id("rule-search").small()),
+                    )
+                    .child(filter)
+                    .child(
+                        mono(count.to_string(), cx)
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground),
+                    ),
+            )
+            .child(table)
+    }
+}
+
+fn rule_row(kind: String, target: String, policy: String) -> Div {
+    row()
+        .h(px(28.))
+        .w_full()
+        .px_3()
+        .text_size(px(12.))
+        .flex_none()
+        .child(div().w(px(132.)).truncate().child(kind))
+        .child(div().flex_1().min_w_0().truncate().child(target))
+        .child(div().w(px(132.)).truncate().child(policy))
+}
+
+pub(super) struct ProvidersView {
+    stores: AppStores,
+    kind: ProviderKind,
+    pending: bool,
+    data: Arc<Vec<Provider>>,
+    error: Option<GaleError>,
+}
+
+impl ProvidersView {
+    pub(super) fn new(kind: ProviderKind, stores: AppStores, cx: &mut Context<Self>) -> Self {
+        let mut view = Self {
+            stores,
+            kind,
+            pending: false,
+            data: Arc::default(),
+            error: None,
+        };
+        view.load(None, cx);
+        view
+    }
+
+    fn load(&mut self, update: Option<String>, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        self.pending = true;
+        self.error = None;
+        cx.notify();
+        let runtime = self.stores.runtime.clone();
+        let kind = self.kind;
+        cx.spawn(async move |view, cx| {
+            let result = runtime.providers(kind, update).await;
+            let _ = view.update(cx, |view, cx| {
+                view.pending = false;
+                match result {
+                    Ok(data) => view.data = Arc::new(data),
+                    Err(error) => view.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for ProvidersView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let locale = self.stores.locale(cx);
+        let data = self.data.clone();
+        let pending = self.pending;
+        let owner = cx.entity().downgrade();
+        let refresh = Button::new("reload-providers")
+            .small()
+            .ghost()
+            .icon(IconName::RefreshCw)
+            .label(t(
+                locale,
+                if pending {
+                    Text::Working
+                } else {
+                    Text::Refresh
+                },
+            ))
+            .disabled(pending)
+            .on_click(cx.listener(|view, _, _, cx| view.load(None, cx)));
+        let mut view = column()
+            .gap_2()
+            .size_full()
+            .min_h_0()
+            .child(row().justify_end().flex_none().child(refresh));
+        if let Some(error) = &self.error {
+            view = view.child(muted(error.to_string(), cx));
+        } else if data.is_empty() && !pending {
+            view = view.child(muted(t(locale, Text::NoProviders), cx));
+        }
+        let panel = column()
+            .gap_0()
+            .min_h_0()
+            .flex_1()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .overflow_hidden()
+            .child(
+                provider_row()
+                    .bg(cx.theme().list_head)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(div().flex_1().child(t(locale, Text::ProviderName)))
+                    .child(div().w(px(154.)).child(t(locale, Text::ProviderSource)))
+                    .child(
+                        div()
+                            .w(px(52.))
+                            .text_right()
+                            .child(t(locale, Text::ProviderCount)),
+                    )
+                    .child(
+                        div()
+                            .w(px(126.))
+                            .text_right()
+                            .child(t(locale, Text::ProviderUpdated)),
+                    )
+                    .child(div().w(px(70.))),
+            );
+        view.child(
+            panel.child(
+                uniform_list("provider-list", data.len(), move |range, _, cx| {
+                    range
+                        .filter_map(|index| {
+                            data.get(index).map(|provider| {
+                                let name = provider.name.clone();
+                                let owner = owner.clone();
+                                let source =
+                                    [&provider.source_kind, &provider.behavior, &provider.format]
+                                        .into_iter()
+                                        .filter(|detail| !detail.is_empty())
+                                        .map(String::as_str)
+                                        .collect::<Vec<_>>()
+                                        .join(" · ");
+                                let mut identity = column().gap_0().min_w_0().flex_1().child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .truncate()
+                                        .child(name.clone()),
+                                );
+                                if let Some(usage) = &provider.usage {
+                                    identity = identity.child(
+                                        mono(
+                                            format!(
+                                                "{} / {}",
+                                                bytes(usage.upload.saturating_add(usage.download)),
+                                                usage.total.map_or("—".into(), bytes)
+                                            ),
+                                            cx,
+                                        )
+                                        .text_size(px(10.))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .truncate(),
+                                    );
+                                }
+                                provider_row()
+                                    .when(index % 2 == 1, |row| {
+                                        row.bg(cx.theme().muted.opacity(0.52))
+                                    })
+                                    .child(identity)
+                                    .child(div().w(px(154.)).truncate().child(source))
+                                    .child(
+                                        mono(provider.count.to_string(), cx)
+                                            .w(px(52.))
+                                            .text_right(),
+                                    )
+                                    .child(
+                                        mono(
+                                            provider.updated.clone().unwrap_or_else(|| "—".into()),
+                                            cx,
+                                        )
+                                        .w(px(126.))
+                                        .text_right(),
+                                    )
+                                    .child(
+                                        Button::new(("update-provider", index))
+                                            .xsmall()
+                                            .ghost()
+                                            .w(px(70.))
+                                            .icon(IconName::RefreshCw)
+                                            .tooltip(t(locale, Text::Refresh))
+                                            .accessibility_label(t(locale, Text::Refresh))
+                                            .disabled(pending)
+                                            .on_click(move |_, _, cx| {
+                                                let _ = owner.update(cx, |view, cx| {
+                                                    view.load(Some(name.clone()), cx)
+                                                });
+                                            }),
+                                    )
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .size_full(),
+            ),
+        )
+    }
+}
+
+fn provider_row() -> Div {
+    row()
+        .h(px(40.))
+        .w_full()
+        .px_3()
+        .text_size(px(12.))
+        .flex_none()
+}

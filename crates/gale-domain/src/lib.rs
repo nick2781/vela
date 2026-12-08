@@ -146,11 +146,36 @@ pub struct Rule {
     pub kind: String,
     pub payload: String,
     pub policy: String,
+    pub disabled: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RuleSnapshot {
     pub rules: Vec<Rule>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RulePreview {
+    pub matched: Option<Rule>,
+    pub unresolved: Option<Rule>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderKind {
+    Rules,
+    Proxies,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Provider {
+    pub name: String,
+    pub source_kind: String,
+    pub behavior: String,
+    pub format: String,
+    pub count: u64,
+    pub updated: Option<String>,
+    pub usage: Option<SubscriptionUsage>,
+    pub inline_rules: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

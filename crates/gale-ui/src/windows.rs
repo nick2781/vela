@@ -5,6 +5,7 @@ mod network_tools;
 mod palette;
 mod profile_editor;
 mod requests;
+mod rule_management;
 mod telemetry;
 pub use appearance::install_appearance;
 pub use dashboard::{open_dashboard, save_dashboard_placement};
@@ -32,6 +33,7 @@ use gpui_kit::{
 use network_tools::NetworkTools;
 use profile_editor::ProfileEditorView;
 use requests::{OverviewActivity, RequestsView};
+use rule_management::{ProvidersView, RulesView};
 use telemetry::{TelemetryPanel, rate};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -512,10 +514,14 @@ struct PageView {
     telemetry: Option<Entity<TelemetryPanel>>,
     recent: Option<Entity<OverviewActivity>>,
     requests: Option<Entity<RequestsView>>,
+    rules: Option<Entity<RulesView>>,
+    policy_providers: Option<Entity<ProvidersView>>,
+    show_policy_providers: bool,
     profile_editor: Option<Entity<ProfileEditorView>>,
     network_tools: Option<Entity<NetworkTools>>,
     migration: Option<Entity<migration::MigrationView>>,
     profile_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
+    profile_input_locale: Option<Locale>,
     profile_rename: Option<(String, Entity<InputState>)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -527,7 +533,6 @@ impl PageView {
             Page::Overview => {
                 subscriptions.push(cx.observe(&stores.profiles, |_, _, cx| cx.notify()))
             }
-            Page::Rules => subscriptions.push(cx.observe(&stores.rules, |_, _, cx| cx.notify())),
             Page::Profiles => {
                 subscriptions.push(cx.observe(&stores.profiles, |_, _, cx| cx.notify()))
             }
@@ -541,6 +546,9 @@ impl PageView {
                 .then(|| cx.new(|cx| OverviewActivity::new(stores.clone(), cx))),
             requests: (page == Page::Requests)
                 .then(|| cx.new(|cx| RequestsView::new(stores.clone(), cx))),
+            rules: (page == Page::Rules).then(|| cx.new(|cx| RulesView::new(stores.clone(), cx))),
+            policy_providers: None,
+            show_policy_providers: false,
             profile_editor: (page == Page::Profiles)
                 .then(|| cx.new(|cx| ProfileEditorView::new(stores.clone(), cx))),
             network_tools: (page == Page::Logs)
@@ -549,6 +557,7 @@ impl PageView {
                 .then(|| cx.new(|cx| migration::MigrationView::new(stores.clone(), cx))),
             stores,
             profile_inputs: None,
+            profile_input_locale: None,
             profile_rename: None,
             _subscriptions: subscriptions,
         }
@@ -731,7 +740,8 @@ impl Render for PageView {
         if !matches!(
             self.page,
             Page::Requests | Page::Rules | Page::Logs | Page::Profiles
-        ) {
+        ) && !self.show_policy_providers
+        {
             content = content.overflow_y_scroll();
         }
         match self.page {
@@ -742,6 +752,39 @@ impl Render for PageView {
                     .children(self.recent.clone())
             }
             Page::Policy => {
+                let mut tabs = row().gap_1().flex_none();
+                for (i, label) in [Text::ProxyGroups, Text::ProxyProviders]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let selected = self.show_policy_providers == (i == 1);
+                    tabs = tabs.child(
+                        Button::new(("policy-tab", i))
+                            .small()
+                            .label(t(locale, label))
+                            .selected(selected)
+                            .custom(control(cx, selected, cx.theme().accent_foreground))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.show_policy_providers = i == 1;
+                                if view.show_policy_providers && view.policy_providers.is_none() {
+                                    view.policy_providers = Some(cx.new(|cx| {
+                                        ProvidersView::new(
+                                            ProviderKind::Proxies,
+                                            view.stores.clone(),
+                                            cx,
+                                        )
+                                    }));
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                content = content.child(tabs);
+                if self.show_policy_providers {
+                    return content
+                        .children(self.policy_providers.clone())
+                        .into_any_element();
+                }
                 let stores = self.stores.clone();
                 content = content.child(
                     row()
@@ -825,27 +868,7 @@ impl Render for PageView {
                 }
             }
             Page::Requests => content = content.children(self.requests.clone()),
-            Page::Rules => {
-                let data = self.stores.rules.read(cx).0.clone();
-                content = content.child(muted(t(locale, Text::RulesHint), cx)).child(
-                    uniform_list("rules", data.rules.len(), move |range, _, cx| {
-                        range
-                            .filter_map(|i| data.rules.get(i))
-                            .map(|r| {
-                                row()
-                                    .h(px(36.))
-                                    .text_sm()
-                                    .border_b_1()
-                                    .border_color(cx.theme().border)
-                                    .child(mono(r.kind.clone(), cx).w(px(180.)))
-                                    .child(mono(r.payload.clone(), cx).flex_1())
-                                    .child(r.policy.clone())
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .size_full(),
-                );
-            }
+            Page::Rules => content = content.children(self.rules.clone()),
             Page::Profiles => {
                 let Some(editor) = self.profile_editor.clone() else {
                     return content.into_any_element();
@@ -872,12 +895,19 @@ impl Render for PageView {
                         (name, source)
                     })
                     .clone();
-                name.update(cx, |input, cx| {
-                    input.set_placeholder(t(locale, Text::ProfileNamePlaceholder), window, cx);
-                });
-                source.update(cx, |input, cx| {
-                    input.set_placeholder(t(locale, Text::ProfileSourcePlaceholder), window, cx);
-                });
+                if self.profile_input_locale != Some(locale) {
+                    name.update(cx, |input, cx| {
+                        input.set_placeholder(t(locale, Text::ProfileNamePlaceholder), window, cx);
+                    });
+                    source.update(cx, |input, cx| {
+                        input.set_placeholder(
+                            t(locale, Text::ProfileSourcePlaceholder),
+                            window,
+                            cx,
+                        );
+                    });
+                    self.profile_input_locale = Some(locale);
+                }
                 let have_source = !source.read(cx).value().trim().is_empty();
                 let stores = self.stores.clone();
                 let local = self.stores.clone();

@@ -1,6 +1,7 @@
 //! Owns Tokio, bounded commands, coalesced snapshots and all background work.
 mod editor;
 mod live;
+mod rule_tools;
 mod tools;
 use gale_domain::*;
 use gale_mihomo::MockSource;
@@ -26,6 +27,15 @@ enum RuntimeCommand {
     ImportVerge {
         directory: Option<PathBuf>,
         reply: oneshot::Sender<Result<ProfileMigration, GaleError>>,
+    },
+    Providers {
+        kind: ProviderKind,
+        update: Option<String>,
+        reply: oneshot::Sender<Result<Vec<Provider>, GaleError>>,
+    },
+    PreviewRule {
+        target: String,
+        reply: oneshot::Sender<Result<RulePreview, GaleError>>,
     },
     QueryDns {
         name: String,
@@ -86,6 +96,28 @@ impl RuntimeHandle {
         let (reply, result) = oneshot::channel();
         self.commands
             .try_send(RuntimeCommand::ImportVerge { directory, reply })
+            .map_err(|_| GaleError::CommandUnavailable)?;
+        result.await.map_err(|_| GaleError::CommandUnavailable)?
+    }
+    pub async fn providers(
+        &self,
+        kind: ProviderKind,
+        update: Option<String>,
+    ) -> Result<Vec<Provider>, GaleError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::Providers {
+                kind,
+                update,
+                reply,
+            })
+            .map_err(|_| GaleError::CommandUnavailable)?;
+        result.await.map_err(|_| GaleError::CommandUnavailable)?
+    }
+    pub async fn preview_rule(&self, target: String) -> Result<RulePreview, GaleError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::PreviewRule { target, reply })
             .map_err(|_| GaleError::CommandUnavailable)?;
         result.await.map_err(|_| GaleError::CommandUnavailable)?
     }
@@ -450,11 +482,13 @@ async fn run_mock(
                     kind: "DOMAIN-SUFFIX".into(),
                     payload: "github.com".into(),
                     policy: "Proxy".into(),
+                    disabled: false,
                 },
                 Rule {
                     kind: "MATCH".into(),
                     payload: String::new(),
-                    policy: "Proxy".into(),
+                    policy: "DIRECT".into(),
+                    disabled: false,
                 },
             ],
         }));
@@ -531,6 +565,16 @@ async fn run_mock(
                         let _ = reply.send(Err(GaleError::Unavailable(
                             "Clash Verge Rev import requires a Gale data folder".into(),
                         )));
+                        continue;
+                    }
+                    RuntimeCommand::Providers { kind, reply, .. } => {
+                        let _ = reply.send(Ok(rule_tools::mock_providers(kind)));
+                        continue;
+                    }
+                    RuntimeCommand::PreviewRule { target, reply } => {
+                        let rules = tx.rules.borrow().clone();
+                        let providers = rule_tools::mock_providers(ProviderKind::Rules);
+                        let _ = reply.send(rule_tools::preview(&target, &rules.rules, &providers));
                         continue;
                     }
                     RuntimeCommand::QueryDns { name, kind, reply } => {

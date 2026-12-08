@@ -319,9 +319,75 @@ impl MihomoClient {
                 kind: r["type"].as_str().unwrap_or_default().into(),
                 payload: r["payload"].as_str().unwrap_or_default().into(),
                 policy: r["proxy"].as_str().unwrap_or_default().into(),
+                disabled: r["extra"]["disabled"].as_bool().unwrap_or_default(),
             })
             .collect();
         Ok(RuleSnapshot { rules })
+    }
+
+    pub async fn providers(&self, kind: ProviderKind) -> Result<Vec<Provider>, GaleError> {
+        let value = self.request(Method::GET, provider_path(kind), None).await?;
+        let mut items: Vec<_> = value["providers"]
+            .as_object()
+            .ok_or(GaleError::Response)?
+            .iter()
+            .filter_map(|(name, value)| {
+                let source_kind = value["vehicleType"].as_str().unwrap_or_default();
+                if kind == ProviderKind::Proxies && source_kind.eq_ignore_ascii_case("compatible") {
+                    return None;
+                }
+                let usage = &value["subscriptionInfo"];
+                let field = |key: &str, legacy: &str| {
+                    usage[key].as_u64().or_else(|| usage[legacy].as_u64())
+                };
+                let updated = value["updatedAt"]
+                    .as_str()
+                    .and_then(|stamp| stamp.parse::<jiff::Timestamp>().ok())
+                    .filter(|stamp| stamp.as_second() > 0)
+                    .map(|stamp| {
+                        stamp
+                            .to_zoned(jiff::tz::TimeZone::system())
+                            .strftime("%Y-%m-%d %H:%M")
+                            .to_string()
+                    });
+                Some(Provider {
+                    name: name.clone(),
+                    source_kind: source_kind.into(),
+                    behavior: value["behavior"].as_str().unwrap_or_default().into(),
+                    format: value["format"].as_str().unwrap_or_default().into(),
+                    count: match kind {
+                        ProviderKind::Rules => value["ruleCount"].as_u64().unwrap_or_default(),
+                        ProviderKind::Proxies => value["proxies"]
+                            .as_array()
+                            .map_or(0, |nodes| nodes.len() as u64),
+                    },
+                    updated,
+                    usage: usage.as_object().map(|_| SubscriptionUsage {
+                        upload: field("Upload", "upload").unwrap_or_default(),
+                        download: field("Download", "download").unwrap_or_default(),
+                        total: field("Total", "total").filter(|&total| total > 0),
+                        expires_at: field("Expire", "expire").filter(|&expire| expire > 0),
+                    }),
+                    inline_rules: (kind == ProviderKind::Rules
+                        && source_kind.eq_ignore_ascii_case("inline"))
+                    .then(|| {
+                        value["payload"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|item| item.as_str().map(str::to_owned))
+                            .collect()
+                    }),
+                })
+            })
+            .collect();
+        items.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(items)
+    }
+
+    pub async fn refresh_provider(&self, kind: ProviderKind, name: &str) -> Result<(), GaleError> {
+        let path = format!("{}/{}", provider_path(kind), segment(name));
+        self.request(Method::PUT, &path, None).await.map(|_| ())
     }
 
     pub async fn stream(
@@ -408,6 +474,13 @@ impl StreamKind {
             Self::Connections => "/connections?interval=1000",
             Self::Logs => "/logs?level=info",
         }
+    }
+}
+
+fn provider_path(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::Rules => "/providers/rules",
+        ProviderKind::Proxies => "/providers/proxies",
     }
 }
 
