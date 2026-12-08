@@ -5,6 +5,7 @@
     {
       "name": "Vela Light",
       "mode": "light",
+      "font.family": ".SystemUIFont",
       "font.size": 14.0,
       "radius": 6,
       "radius.lg": 10,
@@ -147,6 +148,7 @@
     {
       "name": "Vela Dark",
       "mode": "dark",
+      "font.family": ".SystemUIFont",
       "font.size": 14.0,
       "radius": 6,
       "radius.lg": 10,
