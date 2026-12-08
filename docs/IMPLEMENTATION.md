@@ -326,7 +326,14 @@ Claude API. Account and playback eligibility are outside this endpoint check.
 A loopback proxy fixture verifies explicit proxy routing, address parsing
 and redirect handling. Geolocation uses the [IPWhois public endpoint](https://ipwhois.io/documentation).
 
-Remaining macOS work includes LAN sharing and QR.
+Overview can also start a separate authenticated HTTP proxy on the Mac's
+private IPv4 address. Gale creates a random password for the session and
+shows the credentials and a QR code for the proxy URL. The managed mixed port
+remains available for local use. Sharing is off after a normal application
+restart. Native acceptance with the pinned Mihomo rejects unauthenticated
+requests, forwards an authenticated request to a loopback fixture, and
+verifies that stopping sharing closes the LAN listener.
+
 The privileged
 Service, TUN, Wi-Fi automation, system proxy guard, full tray and login startup
 are future milestones, along with sustained performance testing and notarized

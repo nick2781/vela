@@ -1,6 +1,6 @@
 use super::{Locale, Text, card, column, mono, muted, row, t};
 use crate::stores::AppStores;
-use gale_domain::{EgressReport, GaleError, ServiceStatus};
+use gale_domain::{AppCommand, EgressReport, GaleError, LanProxy, ServiceStatus};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -50,6 +50,9 @@ impl EgressView {
 impl Render for EgressView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.stores.locale(cx);
+        let state = self.stores.settings.read(cx).snapshot.clone();
+        let sharing = state.lan_proxy.is_some();
+        let stores = self.stores.clone();
         let mut panel = card(cx).p_3().gap_2().flex_none().child(
             row()
                 .justify_between()
@@ -60,21 +63,49 @@ impl Render for EgressView {
                         .child(t(locale, Text::Egress)),
                 )
                 .child(
-                    Button::new("check-egress")
-                        .small()
-                        .icon(IconName::Globe)
-                        .label(t(
-                            locale,
-                            if self.pending {
-                                Text::Working
-                            } else {
-                                Text::CheckEgress
-                            },
-                        ))
-                        .disabled(self.pending || !self.stores.settings.read(cx).snapshot.connected)
-                        .on_click(cx.listener(|view, _, _, cx| view.check(cx))),
+                    row()
+                        .child(
+                            Button::new("lan-share")
+                                .small()
+                                .ghost()
+                                .icon(IconName::QrCode)
+                                .label(t(
+                                    locale,
+                                    if sharing {
+                                        Text::LanStop
+                                    } else {
+                                        Text::LanStart
+                                    },
+                                ))
+                                .disabled(state.busy || !state.connected)
+                                .on_click(move |_, _, cx| {
+                                    stores.send(AppCommand::SetLanSharing(!sharing), cx)
+                                }),
+                        )
+                        .child(
+                            Button::new("check-egress")
+                                .small()
+                                .icon(IconName::Globe)
+                                .label(t(
+                                    locale,
+                                    if self.pending {
+                                        Text::Working
+                                    } else {
+                                        Text::CheckEgress
+                                    },
+                                ))
+                                .disabled(self.pending || !state.connected)
+                                .on_click(cx.listener(|view, _, _, cx| view.check(cx))),
+                        ),
                 ),
         );
+        if let Some(proxy) = &state.lan_proxy {
+            panel = panel.child(
+                lan_details(proxy, locale, cx)
+                    .id("lan-details")
+                    .test_support(),
+            );
+        }
         match &self.result {
             Some(Ok(report)) => {
                 panel = panel.child(
@@ -88,6 +119,69 @@ impl Render for EgressView {
         }
         panel
     }
+}
+
+fn lan_details(proxy: &LanProxy, locale: Locale, cx: &App) -> Div {
+    let data = proxy.qr.clone();
+    let side = px(((data.len() + 8) * 3) as f32);
+    let code = canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            window.paint_quad(fill(bounds, rgb(0xffffff)));
+            for (y, cells) in data.iter().enumerate() {
+                for (x, dark) in cells.iter().enumerate() {
+                    if *dark {
+                        let origin = bounds.origin
+                            + point(px(((x + 4) * 3) as f32), px(((y + 4) * 3) as f32));
+                        window.paint_quad(fill(
+                            Bounds::new(origin, size(px(3.), px(3.))),
+                            rgb(0x141820),
+                        ));
+                    }
+                }
+            }
+        },
+    )
+    .size(side);
+    let url = proxy.url();
+    row()
+        .items_start()
+        .p_2()
+        .gap_3()
+        .rounded(px(6.))
+        .bg(cx.theme().muted)
+        .child(div().flex_none().child(code))
+        .child(
+            column()
+                .gap_1()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t(locale, Text::Lan)),
+                )
+                .child(mono(proxy.address.to_string(), cx))
+                .child(
+                    row()
+                        .child(muted(t(locale, Text::LanCredentials), cx))
+                        .child(
+                            mono(format!("{} / {}", LanProxy::USERNAME, proxy.password), cx)
+                                .truncate(),
+                        ),
+                )
+                .child(muted(t(locale, Text::LanHint), cx).text_size(px(11.)))
+                .child(
+                    Button::new("copy-lan-url")
+                        .xsmall()
+                        .ghost()
+                        .icon(IconName::Copy)
+                        .label(t(locale, Text::LanCopy))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))
+                        }),
+                ),
+        )
 }
 
 fn report_result(report: &EgressReport, locale: Locale, cx: &App) -> Div {

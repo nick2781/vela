@@ -21,6 +21,8 @@ futures-util.workspace = true
 tracing.workspace = true
 ipnet.workspace = true
 reqwest.workspace = true
+qrcode.workspace = true
+uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 tempfile.workspace = true

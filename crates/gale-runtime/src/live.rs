@@ -657,11 +657,17 @@ impl Live {
     async fn apply_payload(&mut self, payload: &str) -> Result<Option<String>, GaleError> {
         let repo = self.repo.clone();
         let staged = payload.to_owned();
-        let (candidate, old, port) = disk(move || {
+        let lan_proxy = self.settings.lan_proxy.clone();
+        let (candidate, old, port, staged) = disk(move || {
+            let staged = match lan_proxy {
+                Some(proxy) => gale_config::add_lan_listener(&staged, &proxy)?,
+                None => staged,
+            };
             Ok((
                 repo.write_candidate(&staged)?,
                 repo.runtime_payload()?,
                 gale_config::mixed_port(&staged)?,
+                staged,
             ))
         })
         .await?;
@@ -674,15 +680,69 @@ impl Live {
             self.settings.system_proxy = false;
         }
         let r = self.repo.clone();
-        let staged = payload.to_owned();
-        disk(move || r.commit_runtime(&staged)).await?;
+        let contents = staged.clone();
+        disk(move || r.commit_runtime(&contents)).await?;
         if self.settings.connected
-            && let Err(error) = self.client.reload(payload).await
+            && let Err(error) = self.client.reload(&staged).await
         {
             self.restore_payload(old.as_deref(), false).await?;
             return Err(error);
         }
         Ok(old)
+    }
+
+    async fn set_lan_sharing(&mut self, enabled: bool) -> Result<(), GaleError> {
+        if self.settings.lan_proxy.is_some() == enabled {
+            return Ok(());
+        }
+        if self.core.is_none() || !self.settings.connected {
+            return Err(GaleError::Unavailable(
+                "Connect a Gale-managed core to share its proxy".into(),
+            ));
+        }
+        let repo = self.repo.clone();
+        let payload = disk(move || {
+            let payload = repo.runtime_payload()?.ok_or_else(|| {
+                GaleError::Configuration("managed runtime configuration is missing".into())
+            })?;
+            if enabled {
+                Ok(payload)
+            } else {
+                gale_config::remove_lan_listener(&payload)
+            }
+        })
+        .await?;
+        let current = if enabled {
+            Some(crate::lan::create().await?)
+        } else {
+            None
+        };
+        let previous = std::mem::replace(&mut self.settings.lan_proxy, current);
+        let old_payload = match self.apply_payload(&payload).await {
+            Ok(old) => old,
+            Err(error) => {
+                self.settings.lan_proxy = previous;
+                return Err(error);
+            }
+        };
+        if let Some(proxy) = &self.settings.lan_proxy
+            && !matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(2),
+                    tokio::net::TcpStream::connect(proxy.address)
+                )
+                .await,
+                Ok(Ok(_))
+            )
+        {
+            self.settings.lan_proxy = previous;
+            self.restore_payload(old_payload.as_deref(), true).await?;
+            return Err(GaleError::Unavailable(
+                "Mihomo could not open the LAN listener".into(),
+            ));
+        }
+        self.client.set_mode(self.settings.mode).await?;
+        Ok(())
     }
 
     async fn refresh_profile(&mut self, id: String) -> Result<(), GaleError> {
@@ -794,6 +854,7 @@ impl Live {
             }
             AppCommand::ActivateProfile { id } => self.activate(id).await?,
             AppCommand::OpenDataDirectory => tools::open_data_directory(self.repo.root()).await?,
+            AppCommand::SetLanSharing(enabled) => self.set_lan_sharing(enabled).await?,
             AppCommand::RefreshProfile { id } => self.refresh_profile(id).await?,
             AppCommand::RenameProfile { id, name } => {
                 let repo = self.repo.clone();
@@ -818,6 +879,7 @@ impl Live {
                     ));
                 }
                 self.settings.connected = false;
+                self.settings.lan_proxy = None;
             }
             AppCommand::Refresh => self.refresh().await?,
             AppCommand::RememberDashboard(placement) => self.remember_dashboard(placement).await?,

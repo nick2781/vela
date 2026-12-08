@@ -92,6 +92,42 @@ pub fn mixed_port(source: &str) -> Result<Option<u16>, GaleError> {
         .and_then(|port| u16::try_from(port).ok()))
 }
 
+pub fn add_lan_listener(source: &str, proxy: &gale_domain::LanProxy) -> Result<String, GaleError> {
+    use serde_json::json;
+    let mut value = yaml(source)?;
+    let listeners = &mut value["listeners"];
+    if listeners.is_null() {
+        *listeners = json!([]);
+    }
+    let listeners = listeners
+        .as_array_mut()
+        .ok_or_else(|| invalid("listeners must be a list"))?;
+    if listeners
+        .iter()
+        .any(|listener| listener["name"] == "gale-lan")
+    {
+        return Err(invalid(
+            "the profile already contains a listener named gale-lan",
+        ));
+    }
+    listeners.push(json!({
+        "name": "gale-lan",
+        "type": "http",
+        "listen": proxy.address.ip().to_string(),
+        "port": proxy.address.port(),
+        "users": [{"username": gale_domain::LanProxy::USERNAME, "password": proxy.password}]
+    }));
+    encode_yaml(&value)
+}
+
+pub fn remove_lan_listener(source: &str) -> Result<String, GaleError> {
+    let mut value = yaml(source)?;
+    if let Some(listeners) = value["listeners"].as_array_mut() {
+        listeners.retain(|listener| listener["name"] != "gale-lan");
+    }
+    encode_yaml(&value)
+}
+
 pub fn merge(base: &mut Value, overlay: Value) {
     match (base, overlay) {
         (Value::Object(base), Value::Object(overlay)) => {

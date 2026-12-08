@@ -152,3 +152,32 @@ pub struct EgressReport {
     pub address: Result<ExitAddress, crate::GaleError>,
     pub checks: Vec<ServiceCheck>,
 }
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct LanProxy {
+    pub address: std::net::SocketAddrV4,
+    pub password: String,
+    pub qr: Vec<Vec<bool>>,
+}
+
+impl LanProxy {
+    pub const USERNAME: &str = "gale";
+
+    pub fn url(&self) -> String {
+        format!(
+            "http://{}:{}@{}",
+            Self::USERNAME,
+            self.password,
+            self.address
+        )
+    }
+}
+
+impl std::fmt::Debug for LanProxy {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LanProxy")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
+    }
+}

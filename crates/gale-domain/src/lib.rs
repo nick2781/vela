@@ -233,6 +233,7 @@ pub struct SettingsSnapshot {
     pub tun: bool,
     pub core_version: String,
     pub mixed_port: u16,
+    pub lan_proxy: Option<LanProxy>,
     pub busy: bool,
     pub dashboard: Option<DashboardPlacement>,
     /// An error code or diagnostic; presentation is localized by the UI.
@@ -249,6 +250,7 @@ impl Default for SettingsSnapshot {
             tun: false,
             core_version: String::new(),
             mixed_port: 7890,
+            lan_proxy: None,
             busy: false,
             dashboard: None,
             error: None,
@@ -289,6 +291,7 @@ pub enum AppCommand {
     StartCore,
     StopCore,
     OpenDataDirectory,
+    SetLanSharing(bool),
     Disconnect { id: String },
     DisconnectAll,
     ClearHistory,

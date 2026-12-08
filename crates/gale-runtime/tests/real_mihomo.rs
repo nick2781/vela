@@ -542,6 +542,82 @@ async fn sidecar_import_validate_reload_switch_and_forward()
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "requires explicit GALE_VERIFY_HOST_LAN opt-in and a private IPv4 interface"]
+async fn authenticates_lan_sharing_and_closes_the_listener()
+-> Result<(), Box<dyn std::error::Error>> {
+    if std::env::var_os("GALE_VERIFY_HOST_LAN").is_none() {
+        return Ok(());
+    }
+    let executable =
+        PathBuf::from(std::env::var_os("GALE_TEST_MIHOMO").ok_or("set GALE_TEST_MIHOMO")?);
+    let directory = tempfile::tempdir()?;
+    let engine = RuntimeEngine::start_options(RuntimeOptions {
+        core_path: Some(executable),
+        data_home: Some(directory.path().join("gale")),
+        ..Default::default()
+    })?;
+    let handle = &engine.handle;
+    ready(handle, |settings| settings.connected && !settings.busy).await?;
+    handle.send(AppCommand::SetLanSharing(true))?;
+    ready(handle, |settings| {
+        !settings.busy && (settings.lan_proxy.is_some() || settings.error.is_some())
+    })
+    .await?;
+    let share = handle
+        .settings
+        .borrow()
+        .lan_proxy
+        .clone()
+        .ok_or_else(|| handle.settings.borrow().error.clone().unwrap_or_default())?;
+    assert!(share.address.ip().is_private());
+    assert!(!share.qr.is_empty());
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let target = format!("http://{}/", origin.local_addr()?);
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = origin.accept().await?;
+        let mut request = [0_u8; 1024];
+        if stream.read(&mut request).await? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nlan-ok")
+            .await
+    });
+    let proxy = reqwest::Proxy::http(format!("http://{}", share.address))?;
+    let client = |proxy| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .proxy(proxy)
+            .timeout(Duration::from_secs(3))
+            .build()
+    };
+    assert_eq!(
+        client(proxy.clone())?
+            .get(&target)
+            .send()
+            .await?
+            .status()
+            .as_u16(),
+        407
+    );
+    let auth = proxy.basic_auth(gale_domain::LanProxy::USERNAME, &share.password);
+    assert_eq!(
+        client(auth)?.get(&target).send().await?.text().await?,
+        "lan-ok"
+    );
+    server.await??;
+    handle.send(AppCommand::SetLanSharing(false))?;
+    ready(handle, |settings| {
+        !settings.busy && settings.lan_proxy.is_none()
+    })
+    .await?;
+    assert!(tokio::net::TcpStream::connect(share.address).await.is_err());
+    assert!(handle.settings.borrow().connected);
+    handle.shutdown().await;
+    Ok(())
+}
+
 /// Explicit native acceptance. The default suite never changes OS proxy settings.
 #[cfg(target_os = "macos")]
 async fn verify_macos_system_proxy(

@@ -1,6 +1,7 @@
 //! Owns Tokio, bounded commands, coalesced snapshots and all background work.
 mod editor;
 mod egress;
+mod lan;
 mod live;
 mod rule_tools;
 mod tools;
@@ -615,6 +616,9 @@ async fn run_mock(
                     AppCommand::SetMode(mode) => settings.mode = mode,
                     AppCommand::SetSystemProxy(enabled) => settings.system_proxy = enabled,
                     AppCommand::SetTun(enabled) => settings.tun = enabled,
+                    AppCommand::SetLanSharing(enabled) => {
+                        settings.lan_proxy = enabled.then(lan::demo).transpose().unwrap_or_default();
+                    }
                     AppCommand::SelectProxy { group, node } => {
                         if let Some(g) = proxies.groups.iter_mut().find(|g| g.name == group)
                             && g.nodes.iter().any(|n| n.name == node) { g.selected = node; }
