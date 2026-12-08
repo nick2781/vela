@@ -1,5 +1,6 @@
 mod appearance;
 mod dashboard;
+mod egress;
 mod hosts;
 mod migration;
 mod network_tools;
@@ -518,6 +519,7 @@ struct PageView {
     page: Page,
     stores: AppStores,
     telemetry: Option<Entity<TelemetryPanel>>,
+    egress: Option<Entity<egress::EgressView>>,
     recent: Option<Entity<OverviewActivity>>,
     requests: Option<Entity<RequestsView>>,
     rules: Option<Entity<RulesView>>,
@@ -548,6 +550,8 @@ impl PageView {
             page,
             telemetry: (page == Page::Overview)
                 .then(|| cx.new(|cx| TelemetryPanel::new(stores.clone(), false, cx))),
+            egress: (page == Page::Overview)
+                .then(|| cx.new(|cx| egress::EgressView::new(stores.clone(), cx))),
             recent: (page == Page::Overview)
                 .then(|| cx.new(|cx| OverviewActivity::new(stores.clone(), cx))),
             requests: (page == Page::Requests)
@@ -755,6 +759,7 @@ impl Render for PageView {
                 content = content
                     .children(self.telemetry.clone())
                     .child(self.overview_details(&state, locale, cx))
+                    .children(self.egress.clone())
                     .children(self.recent.clone())
             }
             Page::Policy => {

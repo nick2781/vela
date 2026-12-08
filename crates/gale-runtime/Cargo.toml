@@ -20,10 +20,10 @@ serde_json.workspace = true
 futures-util.workspace = true
 tracing.workspace = true
 ipnet.workspace = true
+reqwest.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 tempfile.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-reqwest.workspace = true

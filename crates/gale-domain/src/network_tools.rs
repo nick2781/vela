@@ -123,3 +123,32 @@ impl LogFilter {
             && entry.search_index.contains(&self.keyword)
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExitAddress {
+    pub ip: std::net::IpAddr,
+    pub location: String,
+    pub network: String,
+    pub asn: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceStatus {
+    Reachable,
+    LoginRequired,
+    Restricted,
+    Unconfirmed,
+    Unreachable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceCheck {
+    pub service: &'static str,
+    pub status: ServiceStatus,
+    pub http_status: Option<u16>,
+    pub elapsed_ms: u64,
+}
+
+pub struct EgressReport {
+    pub address: Result<ExitAddress, crate::GaleError>,
+    pub checks: Vec<ServiceCheck>,
+}

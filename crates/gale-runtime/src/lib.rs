@@ -1,5 +1,6 @@
 //! Owns Tokio, bounded commands, coalesced snapshots and all background work.
 mod editor;
+mod egress;
 mod live;
 mod rule_tools;
 mod tools;
@@ -37,6 +38,7 @@ enum RuntimeCommand {
         target: String,
         reply: oneshot::Sender<Result<RulePreview, GaleError>>,
     },
+    CheckEgress(oneshot::Sender<Result<EgressReport, GaleError>>),
     QueryDns {
         name: String,
         kind: DnsRecordType,
@@ -118,6 +120,13 @@ impl RuntimeHandle {
         let (reply, result) = oneshot::channel();
         self.commands
             .try_send(RuntimeCommand::PreviewRule { target, reply })
+            .map_err(|_| GaleError::CommandUnavailable)?;
+        result.await.map_err(|_| GaleError::CommandUnavailable)?
+    }
+    pub async fn check_egress(&self) -> Result<EgressReport, GaleError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::CheckEgress(reply))
             .map_err(|_| GaleError::CommandUnavailable)?;
         result.await.map_err(|_| GaleError::CommandUnavailable)?
     }
@@ -576,6 +585,10 @@ async fn run_mock(
                         let rules = tx.rules.borrow().clone();
                         let providers = rule_tools::mock_providers(ProviderKind::Rules);
                         let _ = reply.send(rule_tools::preview(&target, &rules.rules, &providers));
+                        continue;
+                    }
+                    RuntimeCommand::CheckEgress(reply) => {
+                        let _ = reply.send(Ok(egress::demo()));
                         continue;
                     }
                     RuntimeCommand::QueryDns { name, kind, reply } => {

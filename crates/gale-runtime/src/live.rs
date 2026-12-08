@@ -200,6 +200,19 @@ pub(super) async fn run(
                         });
                         continue;
                     }
+                    RuntimeCommand::CheckEgress(reply) => {
+                        if live.core.is_some() && live.settings.connected && live.settings.mixed_port != 0 {
+                            let port = live.settings.mixed_port;
+                            tokio::spawn(async move {
+                                let _ = reply.send(crate::egress::check(port).await);
+                            });
+                        } else {
+                            let _ = reply.send(Err(GaleError::Unavailable(
+                                "Connect a Gale-managed core to check its outbound network".into(),
+                            )));
+                        }
+                        continue;
+                    }
                     RuntimeCommand::QueryDns { name, kind, reply } => {
                         let client = live.client.clone();
                         tokio::spawn(async move {

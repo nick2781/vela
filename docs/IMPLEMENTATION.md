@@ -319,8 +319,14 @@ Mihomo test confirms an invalid edit is rejected and an accepted mapping
 routes a domain to a loopback HTTP service. The data folder can be opened
 from Logs & Tools or Settings.
 
-Remaining macOS work includes public-IP and service availability checks and
-LAN sharing and QR.
+Overview can test the exit IP, geolocation, ASN and public service endpoints.
+Requests run on demand through the managed mixed proxy. The service checks
+report status codes and latency for YouTube, Netflix, ChatGPT, OpenAI API and
+Claude API. Account and playback eligibility are outside this endpoint check.
+A loopback proxy fixture verifies explicit proxy routing, address parsing
+and redirect handling. Geolocation uses the [IPWhois public endpoint](https://ipwhois.io/documentation).
+
+Remaining macOS work includes LAN sharing and QR.
 The privileged
 Service, TUN, Wi-Fi automation, system proxy guard, full tray and login startup
 are future milestones, along with sustained performance testing and notarized
