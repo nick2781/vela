@@ -1,5 +1,9 @@
+mod appearance;
 mod dashboard;
 mod palette;
+mod requests;
+mod telemetry;
+pub use appearance::install_appearance;
 pub use dashboard::{open_dashboard, save_dashboard_placement};
 pub use palette::install_shortcuts;
 
@@ -7,18 +11,22 @@ use crate::{
     i18n::{Locale, Text, t},
     stores::AppStores,
 };
+use appearance::{control, status_dot, workspace};
 use gale_domain::*;
 use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable, TitleBar,
         button::{Button, ButtonVariants},
-        chart::LineChart,
         input::{Input, InputState},
+        menu::{DropdownMenu, PopupMenuItem},
         theme::{Theme, ThemeMode},
     },
+    prelude::FluentBuilder as _,
     *,
 };
+use requests::{OverviewActivity, RequestsView};
+use telemetry::{TelemetryPanel, rate};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -93,7 +101,7 @@ fn row() -> Div {
 fn card(cx: &App) -> Div {
     column()
         .p_4()
-        .rounded_lg()
+        .rounded(px(10.))
         .border_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().background)
@@ -110,37 +118,15 @@ fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 fn bytes(value: u64) -> String {
-    if value >= 1_048_576 {
-        format!("{:.2} MiB", value as f64 / 1_048_576.)
-    } else {
+    if value >= 1 << 30 {
+        format!("{:.2} GiB", value as f64 / (1_u64 << 30) as f64)
+    } else if value >= 1 << 20 {
+        format!("{:.2} MiB", value as f64 / (1_u64 << 20) as f64)
+    } else if value >= 1024 {
         format!("{:.1} KiB", value as f64 / 1024.)
-    }
-}
-fn connection_address(connection: &Connection) -> String {
-    let host = &connection.host;
-    if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{}", connection.port)
     } else {
-        format!("{host}:{}", connection.port)
+        format!("{value} B")
     }
-}
-
-fn inspector_field(label: Text, value: String, locale: Locale, cx: &App) -> Div {
-    row()
-        .flex_shrink_0()
-        .text_sm()
-        .child(muted(t(locale, label), cx).w(px(58.)).truncate())
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(if value.is_empty() {
-                    "—".into()
-                } else {
-                    value
-                }),
-        )
 }
 fn theme_toggle(window: &mut Window, cx: &mut App) {
     let mode = if cx.theme().mode.is_dark() {
@@ -164,18 +150,29 @@ pub struct MainWindow {
     page: Page,
     content: Entity<PageView>,
     header: Entity<Header>,
+    active_requests: usize,
     _subscriptions: Vec<Subscription>,
 }
 impl MainWindow {
     pub fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.observe(&stores.settings, |_, _, cx| cx.notify());
+        let subscriptions = vec![
+            cx.observe(&stores.settings, |_, _, cx| cx.notify()),
+            cx.observe(&stores.telemetry, |view, telemetry, cx| {
+                let count = telemetry.read(cx).0.active_connections;
+                if view.active_requests != count {
+                    view.active_requests = count;
+                    cx.notify();
+                }
+            }),
+        ];
         Self {
             collapsed: false,
             page: Page::Overview,
             content: cx.new(|cx| PageView::new(Page::Overview, stores.clone(), cx)),
             header: cx.new(|cx| Header::new(stores.clone(), cx)),
+            active_requests: stores.telemetry.read(cx).0.active_connections,
             stores,
-            _subscriptions: vec![subscription],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -202,29 +199,39 @@ impl Render for MainWindow {
             .w(px(if self.collapsed { 56. } else { 210. }))
             .h_full()
             .flex_shrink_0()
-            .p_2()
+            .gap_1()
+            .px_2p5()
+            .py_3()
             .border_r_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.theme().sidebar_border)
             .bg(cx.theme().sidebar);
-        sidebar = sidebar.child(
-            Button::new("collapse")
-                .ghost()
-                .icon(IconName::PanelLeft)
-                .tooltip(t(locale, Text::Collapse))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.collapsed = !this.collapsed;
-                    cx.notify();
-                })),
-        );
         for (index, page) in Page::ALL.into_iter().enumerate() {
+            let selected = self.page == page;
             let mut button = Button::new(("nav", index))
-                .ghost()
+                .custom(control(cx, selected, cx.theme().sidebar_accent_foreground))
+                .h(px(34.))
+                .w_full()
                 .icon(page.icon())
-                .selected(self.page == page)
-                .tooltip(t(locale, page.label()))
-                .w_full();
+                .selected(selected)
+                .tooltip(t(locale, page.label()));
             if !self.collapsed {
-                button = button.label(t(locale, page.label())).justify_start();
+                button = button
+                    .label(t(locale, page.label()))
+                    .child(div().flex_1())
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    });
+                if page == Page::Requests && self.active_requests > 0 {
+                    button = button.child(
+                        mono(self.active_requests.to_string(), cx)
+                            .px_1p5()
+                            .rounded(px(4.))
+                            .text_size(px(10.))
+                            .bg(cx.theme().background),
+                    );
+                }
             }
             if page == Page::Settings {
                 sidebar = sidebar.child(div().flex_1());
@@ -235,23 +242,55 @@ impl Render for MainWindow {
         let mut dashboard = Button::new("dashboard")
             .ghost()
             .icon(IconName::Gauge)
+            .w_full()
             .tooltip(t(locale, Text::Dashboard))
             .on_click(|_, _, cx| open_dashboard(cx));
         if !self.collapsed {
-            dashboard = dashboard.label(t(locale, Text::Dashboard));
+            dashboard = dashboard
+                .label(t(locale, Text::Dashboard))
+                .child(div().flex_1());
         }
-        sidebar = sidebar.child(dashboard).child(muted(
+        let status = t(
+            locale,
             if state.connected {
-                t(locale, Text::Connected)
+                Text::Connected
             } else {
-                t(locale, Text::Disconnected)
+                Text::Disconnected
             },
-            cx,
-        ));
+        );
+        sidebar = sidebar.child(dashboard).child(
+            row()
+                .border_t_1()
+                .border_color(cx.theme().sidebar_border)
+                .mt_1()
+                .pt_2()
+                .when(!self.collapsed, |view| {
+                    view.pl_1().child(status_dot(state.connected, cx)).child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(status),
+                    )
+                })
+                .child(
+                    Button::new("collapse")
+                        .small()
+                        .ghost()
+                        .icon(IconName::PanelLeft)
+                        .tooltip(t(locale, Text::Collapse))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.collapsed = !this.collapsed;
+                            cx.notify();
+                        })),
+                ),
+        );
         column()
             .size_full()
             .gap_0()
-            .bg(cx.theme().background)
+            .bg(workspace(cx))
             .text_color(cx.theme().foreground)
             .child(self.header.clone())
             .child(
@@ -289,18 +328,51 @@ impl Render for Header {
         let locale = self.stores.locale(cx);
         let settings = self.stores.settings.read(cx).snapshot.clone();
         let telemetry = &self.stores.telemetry.read(cx).0;
-        let profiles = &self.stores.profiles.read(cx).0;
+        let profiles = self.stores.profiles.read(cx).0.clone();
         let profile = profiles
             .profiles
             .iter()
             .find(|p| Some(&p.id) == profiles.selected.as_ref())
             .map(|p| p.name.clone())
             .unwrap_or_else(|| t(locale, Text::NoProfile).into());
-        let mut modes = row().gap_1();
-        for (index, (mode, label)) in [
-            (OutboundMode::Direct, Text::Direct),
-            (OutboundMode::Rule, Text::RuleMode),
-            (OutboundMode::Global, Text::Global),
+        let profile_stores = self.stores.clone();
+        let profile_menu = Button::new("profile-switcher")
+            .small()
+            .ghost()
+            .max_w(px(134.))
+            .icon(IconName::FileText)
+            .label(profile)
+            .child(Icon::new(IconName::ChevronDown).small())
+            .disabled(settings.busy || profiles.profiles.is_empty())
+            .dropdown_menu(move |menu, _, _| {
+                profiles.profiles.iter().fold(menu, |menu, profile| {
+                    let stores = profile_stores.clone();
+                    let id = profile.id.clone();
+                    let selected = profiles.selected.as_ref() == Some(&profile.id);
+                    menu.item(
+                        PopupMenuItem::new(profile.name.clone())
+                            .checked(selected)
+                            .disabled(selected)
+                            .on_click(move |_, _, cx| {
+                                stores.send(AppCommand::ActivateProfile { id: id.clone() }, cx)
+                            }),
+                    )
+                })
+            });
+        let mut modes = row().gap_0().p(px(2.)).rounded(px(7.)).bg(cx.theme().muted);
+        let violet = if cx.theme().mode.is_dark() {
+            rgb(0xc2a5ff)
+        } else {
+            rgb(0x7040b4)
+        };
+        for (index, (mode, label, color)) in [
+            (OutboundMode::Direct, Text::Direct, cx.theme().success),
+            (
+                OutboundMode::Rule,
+                Text::RuleMode,
+                cx.theme().accent_foreground,
+            ),
+            (OutboundMode::Global, Text::Global, violet.into()),
         ]
         .into_iter()
         .enumerate()
@@ -308,7 +380,7 @@ impl Render for Header {
             let stores = self.stores.clone();
             modes = modes.child(
                 Button::new(("mode", index))
-                    .ghost()
+                    .custom(control(cx, settings.mode == mode, color))
                     .small()
                     .label(t(locale, label))
                     .selected(settings.mode == mode)
@@ -320,21 +392,36 @@ impl Render for Header {
         let proxy_stores = self.stores.clone();
         let tun_stores = self.stores.clone();
         TitleBar::new()
-            .h(px(40.))
+            .h(px(46.))
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
                 row()
                     .w_full()
-                    .gap_2()
+                    .gap_1()
                     .pr_2()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Gale"))
-                    .child(muted(profile, cx))
+                    .child(
+                        row()
+                            .gap_1p5()
+                            .pr_2()
+                            .child(
+                                Icon::new(IconName::Wind)
+                                    .small()
+                                    .text_color(cx.theme().primary),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("Gale"),
+                            ),
+                    )
+                    .child(profile_menu)
                     .child(div().flex_1())
                     .child(modes)
                     .child(
                         Button::new("sysproxy")
-                            .ghost()
+                            .custom(control(cx, system_proxy, cx.theme().success))
                             .small()
                             .label(t(locale, Text::SystemProxy))
                             .selected(settings.system_proxy)
@@ -344,7 +431,7 @@ impl Render for Header {
                     )
                     .child(
                         Button::new("tun")
-                            .ghost()
+                            .custom(control(cx, tun, cx.theme().accent_foreground))
                             .small()
                             .label(t(locale, Text::Tun))
                             .selected(settings.tun)
@@ -356,12 +443,16 @@ impl Render for Header {
                         Button::new("rates")
                             .ghost()
                             .small()
-                            .label(format!(
-                                "↑ {}/s  ↓ {}/s",
-                                bytes(telemetry.traffic.upload),
-                                bytes(telemetry.traffic.download)
-                            ))
-                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(
+                                mono(format!("↓ {}", rate(telemetry.traffic.download)), cx)
+                                    .text_size(px(10.))
+                                    .text_color(cx.theme().chart_1),
+                            )
+                            .child(
+                                mono(format!("↑ {}", rate(telemetry.traffic.upload)), cx)
+                                    .text_size(px(10.))
+                                    .text_color(cx.theme().chart_2),
+                            )
                             .tooltip(t(locale, Text::Dashboard))
                             .on_click(|_, _, cx| open_dashboard(cx)),
                     )
@@ -393,143 +484,14 @@ impl Render for Header {
     }
 }
 
-struct TelemetryPanel {
-    stores: AppStores,
-    compact: bool,
-    _subscriptions: Vec<Subscription>,
-}
-impl TelemetryPanel {
-    fn new(stores: AppStores, compact: bool, cx: &mut Context<Self>) -> Self {
-        let subscriptions = vec![
-            cx.observe(&stores.telemetry, |_, _, cx| cx.notify()),
-            cx.observe(&stores.settings, |_, _, cx| cx.notify()),
-        ];
-        Self {
-            stores,
-            compact,
-            _subscriptions: subscriptions,
-        }
-    }
-}
-impl Render for TelemetryPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let locale = self.stores.locale(cx);
-        let data = &self.stores.telemetry.read(cx).0;
-        let download_color = cx.theme().info;
-        let upload_color = cx.theme().success;
-        let mut metrics = row().w_full().gap_3();
-        for (label, value, icon) in [
-            (
-                Text::Upload,
-                format!("{}/s", bytes(data.traffic.upload)),
-                IconName::ArrowUp,
-            ),
-            (
-                Text::Download,
-                format!("{}/s", bytes(data.traffic.download)),
-                IconName::ArrowDown,
-            ),
-            (
-                Text::Connections,
-                data.active_connections.to_string(),
-                IconName::Activity,
-            ),
-            (Text::Memory, bytes(data.memory), IconName::Cpu),
-        ] {
-            metrics = metrics.child(
-                card(cx)
-                    .p(if self.compact { px(10.) } else { px(16.) })
-                    .flex_1()
-                    .gap_2()
-                    .child(
-                        row()
-                            .child(Icon::new(icon).small())
-                            .child(muted(t(locale, label), cx)),
-                    )
-                    .child(mono(value, cx).text_xl()),
-            );
-        }
-        let points: Vec<_> = data
-            .history
-            .iter()
-            .enumerate()
-            .map(|(index, sample)| {
-                (
-                    index.to_string(),
-                    sample.upload as f64 / 1024.,
-                    sample.download as f64 / 1024.,
-                )
-            })
-            .collect();
-        let maximum = points
-            .iter()
-            .map(|(_, up, down)| up.max(*down))
-            .fold(1.0, f64::max);
-        let download = LineChart::new(points.clone())
-            .id("download-chart")
-            .x(|p| p.0.clone())
-            .y(|p| p.2)
-            .stroke(download_color)
-            .x_axis(false)
-            .y_axis(false)
-            .y_domain(0.0, maximum)
-            .interactive(false)
-            .appear(false)
-            .accessibility_label(t(locale, Text::Download));
-        let upload = LineChart::new(points)
-            .id("upload-chart")
-            .x(|p| p.0.clone())
-            .y(|p| p.1)
-            .stroke(upload_color)
-            .x_axis(false)
-            .y_axis(false)
-            .y_domain(0.0, maximum)
-            .grid(false)
-            .interactive(false)
-            .appear(false)
-            .accessibility_label(t(locale, Text::Upload));
-        column().w_full().child(metrics).child(
-            card(cx)
-                .child(
-                    row()
-                        .justify_between()
-                        .child(t(locale, Text::Throughput))
-                        .child(
-                            row()
-                                .gap_3()
-                                .child(
-                                    mono(format!("↑ {}", bytes(data.upload_total)), cx)
-                                        .text_color(upload_color)
-                                        .text_sm(),
-                                )
-                                .child(
-                                    mono(format!("↓ {}", bytes(data.download_total)), cx)
-                                        .text_color(download_color)
-                                        .text_sm(),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .h(px(if self.compact { 124. } else { 218. }))
-                        .w_full()
-                        .child(div().absolute().inset_0().child(download))
-                        .child(div().absolute().inset_0().child(upload)),
-                ),
-        )
-    }
-}
-
 struct PageView {
     page: Page,
     stores: AppStores,
     telemetry: Option<Entity<TelemetryPanel>>,
-    selected_request: Option<String>,
-    show_history: bool,
+    recent: Option<Entity<OverviewActivity>>,
+    requests: Option<Entity<RequestsView>>,
     profile_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
     profile_rename: Option<(String, Entity<InputState>)>,
-    dashboard_requests: bool,
     _subscriptions: Vec<Subscription>,
 }
 impl PageView {
@@ -537,8 +499,8 @@ impl PageView {
         let mut subscriptions = vec![cx.observe(&stores.settings, |_, _, cx| cx.notify())];
         match page {
             Page::Policy => subscriptions.push(cx.observe(&stores.proxies, |_, _, cx| cx.notify())),
-            Page::Requests => {
-                subscriptions.push(cx.observe(&stores.connections, |_, _, cx| cx.notify()))
+            Page::Overview => {
+                subscriptions.push(cx.observe(&stores.profiles, |_, _, cx| cx.notify()))
             }
             Page::Rules => subscriptions.push(cx.observe(&stores.rules, |_, _, cx| cx.notify())),
             Page::Profiles => {
@@ -551,250 +513,183 @@ impl PageView {
             page,
             telemetry: (page == Page::Overview)
                 .then(|| cx.new(|cx| TelemetryPanel::new(stores.clone(), false, cx))),
+            recent: (page == Page::Overview)
+                .then(|| cx.new(|cx| OverviewActivity::new(stores.clone(), cx))),
+            requests: (page == Page::Requests)
+                .then(|| cx.new(|cx| RequestsView::new(stores.clone(), cx))),
             stores,
-            selected_request: None,
-            show_history: false,
             profile_inputs: None,
             profile_rename: None,
-            dashboard_requests: false,
             _subscriptions: subscriptions,
         }
     }
 
-    fn requests(&self, locale: Locale, cx: &mut Context<Self>) -> AnyElement {
-        let snapshot = self.stores.connections.read(cx).0.clone();
-        let entries = if self.show_history {
-            &snapshot.history
-        } else {
-            &snapshot.active
-        };
-        let count = entries.len();
-        let selection = self.selected_request.clone();
-        let view = cx.entity().downgrade();
-        let history = self.show_history;
-        let selected = entries
+    fn overview_details(&self, state: &SettingsSnapshot, locale: Locale, cx: &App) -> Div {
+        let profiles = &self.stores.profiles.read(cx).0;
+        let profile = profiles
+            .profiles
             .iter()
-            .find(|c| Some(&c.id) == selection.as_ref())
-            .cloned();
-        let stores = self.stores.clone();
-        let mut inspector = card(cx)
-            .id("request-inspector")
-            .w(px(240.))
-            .h_full()
-            .flex_shrink_0()
-            .overflow_y_scroll()
+            .find(|profile| Some(&profile.id) == profiles.selected.as_ref());
+        let mode = match state.mode {
+            OutboundMode::Direct => Text::Direct,
+            OutboundMode::Rule => Text::RuleMode,
+            OutboundMode::Global => Text::Global,
+        };
+        let open_profiles = Button::new("overview-profiles")
+            .small()
+            .ghost()
+            .icon(IconName::ArrowUpRight)
+            .tooltip(t(locale, Text::Profiles))
+            .on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(palette::NavigatePage(Page::Profiles)), cx)
+            });
+        let caption = |label| {
+            div()
+                .text_size(px(11.))
+                .text_color(cx.theme().muted_foreground)
+                .child(t(locale, label))
+        };
+        let version = if state.core_version.is_empty() {
+            "—"
+        } else {
+            &state.core_version
+        };
+        let mut profile_card = card(cx)
+            .flex_1()
+            .min_w_0()
             .p_3()
             .gap_2()
             .child(
+                row()
+                    .child(
+                        Icon::new(IconName::FileText)
+                            .small()
+                            .text_color(cx.theme().chart_1),
+                    )
+                    .child(caption(Text::Selected))
+                    .child(div().flex_1())
+                    .child(open_profiles),
+            )
+            .child(
                 div()
-                    .flex_shrink_0()
+                    .truncate()
+                    .text_size(px(17.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(t(locale, Text::Inspector)),
+                    .child(
+                        profile
+                            .map_or(t(locale, Text::NoProfile), |profile| &profile.name)
+                            .to_owned(),
+                    ),
             );
-        if let Some(c) = selected {
-            let address = connection_address(&c);
-            let rule = if c.rule_payload.is_empty() {
-                c.rule
-            } else {
-                format!("{} · {}", c.rule, c.rule_payload)
-            };
-            inspector = inspector
-                .child(
-                    mono(address.clone(), cx)
-                        .text_sm()
-                        .truncate()
-                        .flex_shrink_0(),
-                )
-                .child(inspector_field(Text::Process, c.process, locale, cx))
-                .child(inspector_field(Text::Rules, rule, locale, cx))
-                .child(inspector_field(
-                    Text::Chain,
-                    c.chains.join(" → "),
-                    locale,
-                    cx,
-                ))
-                .child(
+        if let Some(usage) = profile.and_then(|profile| profile.subscription.as_ref()) {
+            let used = usage.upload.saturating_add(usage.download);
+            profile_card = profile_card.child(
+                row().child(caption(Text::Usage)).child(
                     mono(
-                        format!("↑ {}  ↓ {}", bytes(c.upload), bytes(c.download)),
+                        format!(
+                            "{} / {}",
+                            bytes(used),
+                            usage.total.map_or("—".into(), bytes)
+                        ),
                         cx,
                     )
-                    .text_sm()
-                    .flex_shrink_0(),
-                )
-                .child(
-                    row()
-                        .flex_shrink_0()
+                    .text_size(px(11.)),
+                ),
+            );
+            if let Some(total) = usage.total.filter(|&total| total > 0) {
+                profile_card = profile_card.child(
+                    div()
+                        .h(px(4.))
+                        .w_full()
+                        .rounded_full()
+                        .bg(cx.theme().muted)
                         .child(
-                            Button::new("copy-address")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Copy)
-                                .tooltip(t(locale, Text::CopyAddress))
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        address.clone(),
-                                    ))
-                                }),
-                        )
-                        .child(
-                            Button::new("disconnect")
-                                .small()
-                                .disabled(history)
-                                .label(t(locale, Text::Disconnect))
-                                .on_click(move |_, _, cx| {
-                                    stores.send(AppCommand::Disconnect { id: c.id.clone() }, cx)
-                                }),
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .w(relative((used as f32 / total as f32).min(1.)))
+                                .bg(cx.theme().primary),
                         ),
                 );
-        } else {
-            inspector = inspector.child(muted(t(locale, Text::SelectRequest), cx));
+            }
         }
-        let command_stores = self.stores.clone();
-        column()
-            .size_full()
+        row()
+            .items_stretch()
+            .gap_3()
+            .flex_shrink_0()
+            .child(profile_card)
             .child(
-                row()
+                card(cx)
+                    .flex_1()
+                    .min_w_0()
+                    .p_3()
+                    .gap_2()
                     .child(
-                        Button::new("active")
-                            .small()
-                            .ghost()
-                            .label(t(locale, Text::Active))
-                            .selected(!history)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_history = false;
-                                cx.notify();
-                            })),
+                        row()
+                            .gap_1p5()
+                            .child(status_dot(state.connected, cx))
+                            .child(caption(Text::CoreStatus)),
                     )
                     .child(
-                        Button::new("history")
-                            .small()
-                            .ghost()
-                            .label(t(locale, Text::History))
-                            .selected(history)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_history = true;
-                                cx.notify();
-                            })),
+                        div()
+                            .truncate()
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(version.to_owned()),
                     )
-                    .child(div().flex_1())
                     .child(
-                        Button::new("disconnect-all")
-                            .small()
-                            .label(t(locale, Text::DisconnectAll))
-                            .on_click(move |_, _, cx| {
-                                command_stores.send(AppCommand::DisconnectAll, cx)
-                            }),
+                        row()
+                            .gap_3()
+                            .child(caption(Text::OutboundMode))
+                            .child(div().text_size(px(11.)).child(t(locale, mode)))
+                            .child(caption(Text::MixedPort))
+                            .child(
+                                mono(
+                                    if state.mixed_port > 0 && state.connected {
+                                        state.mixed_port.to_string()
+                                    } else {
+                                        "—".into()
+                                    },
+                                    cx,
+                                )
+                                .text_size(px(11.)),
+                            ),
                     ),
             )
-            .child(
-                row()
-                    .items_start()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(
-                        column()
-                            .flex_1()
-                            .h_full()
-                            .min_w_0()
-                            .child(
-                                row()
-                                    .text_sm()
-                                    .px_2()
-                                    .child(div().flex_1().min_w_0().child(t(locale, Text::Host)))
-                                    .child(div().w(px(100.)).child(t(locale, Text::Process)))
-                                    .child(
-                                        div()
-                                            .w(px(90.))
-                                            .text_right()
-                                            .child(t(locale, Text::Download)),
-                                    ),
-                            )
-                            .child(
-                                uniform_list("requests", count, move |range, _, cx| {
-                                    let entries = if history {
-                                        &snapshot.history
-                                    } else {
-                                        &snapshot.active
-                                    };
-                                    range
-                                        .filter_map(|index| entries.get(index))
-                                        .map(|c| {
-                                            let id = c.id.clone();
-                                            let entity = view.clone();
-                                            row()
-                                                .id(SharedString::from(c.id.clone()))
-                                                .h(px(38.))
-                                                .w_full()
-                                                .px_2()
-                                                .text_sm()
-                                                .bg(if selection.as_ref() == Some(&c.id) {
-                                                    cx.theme().accent
-                                                } else {
-                                                    cx.theme().background
-                                                })
-                                                .border_b_1()
-                                                .border_color(cx.theme().border)
-                                                .cursor_pointer()
-                                                .child(
-                                                    mono(connection_address(c), cx)
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate(),
-                                                )
-                                                .child(
-                                                    muted(c.process.clone(), cx)
-                                                        .w(px(100.))
-                                                        .truncate(),
-                                                )
-                                                .child(
-                                                    mono(bytes(c.download), cx)
-                                                        .w(px(90.))
-                                                        .text_right(),
-                                                )
-                                                .on_click(move |_, _, cx| {
-                                                    let _ = entity.update(cx, |this, cx| {
-                                                        this.selected_request = Some(id.clone());
-                                                        cx.notify();
-                                                    });
-                                                })
-                                                .test_support()
-                                        })
-                                        .collect::<Vec<_>>()
-                                })
-                                .flex_1()
-                                .min_h_0()
-                                .w_full(),
-                            ),
-                    )
-                    .child(inspector),
-            )
-            .into_any_element()
     }
 }
 impl Render for PageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.stores.locale(cx);
-        if self.dashboard_requests {
-            return self.requests(locale, cx);
-        }
         let state = self.stores.settings.read(cx).snapshot.clone();
+        let heading = row()
+            .flex_none()
+            .gap_2()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t(locale, self.page.label())),
+            )
+            .when(state.mock, |heading| {
+                heading.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t(locale, Text::DemoNotice)),
+                )
+            });
         let mut content = column()
             .id("page-content")
             .flex_1()
             .min_w_0()
             .h_full()
-            .p_5()
+            .px_5()
+            .py_4()
             .overflow_hidden()
-            .child(
-                div()
-                    .text_2xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(t(locale, self.page.label())),
-            );
-        if state.mock {
-            content = content.child(muted(t(locale, Text::DemoNotice), cx));
-        } else if !state.connected {
+            .child(heading);
+        if !state.mock && !state.connected {
             content = content.child(muted(t(locale, Text::Waiting), cx));
         }
         if let Some(error) = &state.error {
@@ -808,22 +703,10 @@ impl Render for PageView {
         }
         match self.page {
             Page::Overview => {
-                content = content.children(self.telemetry.clone());
-                let mut panels = row().items_start().gap_3();
-                for (label, hint, icon) in [
-                    (Text::Egress, Text::EgressHint, IconName::Globe),
-                    (Text::Lan, Text::LanHint, IconName::Network),
-                    (Text::Wifi, Text::WifiHint, IconName::Wifi),
-                ] {
-                    panels = panels.child(
-                        card(cx)
-                            .flex_1()
-                            .child(row().child(Icon::new(icon).small()).child(t(locale, label)))
-                            .child(muted(t(locale, hint), cx))
-                            .child(muted(t(locale, Text::Planned), cx)),
-                    );
-                }
-                content = content.child(panels);
+                content = content
+                    .children(self.telemetry.clone())
+                    .child(self.overview_details(&state, locale, cx))
+                    .children(self.recent.clone())
             }
             Page::Policy => {
                 let stores = self.stores.clone();
@@ -908,7 +791,7 @@ impl Render for PageView {
                     );
                 }
             }
-            Page::Requests => content = content.child(self.requests(locale, cx)),
+            Page::Requests => content = content.children(self.requests.clone()),
             Page::Rules => {
                 let data = self.stores.rules.read(cx).0.clone();
                 content = content.child(muted(t(locale, Text::RulesHint), cx)).child(

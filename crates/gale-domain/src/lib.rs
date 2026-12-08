@@ -1,4 +1,6 @@
 //! Pure contracts shared by the async engine and the desktop. No OS or UI types.
+mod connection_search;
+pub use connection_search::{ConnectionQuery, ConnectionSearch};
 use serde::{Deserialize, Serialize};
 
 pub const TELEMETRY_CAPACITY: usize = 300;
@@ -83,7 +85,18 @@ pub struct Connection {
     pub upload: u64,
     pub download: u64,
     /// Prepared on Tokio workers, never rebuilt for each UI row.
-    pub search_index: String,
+    pub search_index: ConnectionSearch,
+}
+
+impl Connection {
+    pub fn address(&self) -> String {
+        let (host, port) = (&self.host, self.port);
+        if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

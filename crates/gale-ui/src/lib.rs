@@ -6,5 +6,6 @@ pub mod stores;
 mod windows;
 
 pub use windows::{
-    MainWindow, install_shortcuts, open_dashboard, save_dashboard_placement, window_options,
+    MainWindow, install_appearance, install_shortcuts, open_dashboard, save_dashboard_placement,
+    window_options,
 };

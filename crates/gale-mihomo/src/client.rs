@@ -455,12 +455,7 @@ pub fn decode_connections(value: &Value) -> Result<Vec<Connection>, GaleError> {
                         .and_then(|v| u16::try_from(v).ok())
                 })
                 .unwrap_or_default();
-            let search_index = format!(
-                "{host} {process} {rule} {rule_payload} {}",
-                chains.join(" ")
-            )
-            .to_lowercase();
-            Ok(Connection {
+            let mut connection = Connection {
                 id,
                 host,
                 process,
@@ -468,11 +463,13 @@ pub fn decode_connections(value: &Value) -> Result<Vec<Connection>, GaleError> {
                 rule_payload,
                 chains,
                 port,
-                search_index,
                 network: m["network"].as_str().unwrap_or_default().into(),
                 upload: entry["upload"].as_u64().unwrap_or_default(),
                 download: entry["download"].as_u64().unwrap_or_default(),
-            })
+                search_index: Default::default(),
+            };
+            connection.search_index = (&connection).into();
+            Ok(connection)
         })
         .collect()
 }

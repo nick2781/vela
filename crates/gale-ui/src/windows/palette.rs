@@ -18,7 +18,7 @@ actions!(gale, [OpenPalette]);
 
 #[derive(Action, Clone, PartialEq)]
 #[action(namespace = gale, no_json)]
-struct NavigatePage(Page);
+pub(super) struct NavigatePage(pub(super) Page);
 
 pub fn install_shortcuts(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx: &mut App) {
     let (show, pages) = if cfg!(target_os = "macos") {

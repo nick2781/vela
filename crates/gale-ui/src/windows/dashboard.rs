@@ -1,4 +1,7 @@
-use super::{Page, PageView, TelemetryPanel, bytes, column, mono, muted, row, window_options};
+use super::{
+    RequestsView, TelemetryPanel, bytes, column, control, mono, muted, row, status_dot,
+    window_options, workspace,
+};
 use crate::{
     i18n::{Locale, Text, t},
     stores::AppStores,
@@ -7,10 +10,9 @@ use gale_domain::{AppCommand, ConnectionSnapshot, DashboardPlacement, TrafficRan
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Selectable, Sizable, TitleBar,
+        ActiveTheme, Icon, Selectable, Sizable, TitleBar,
         button::{Button, ButtonVariants},
     },
-    prelude::FluentBuilder as _,
     *,
 };
 
@@ -176,7 +178,7 @@ fn create_dashboard(pinned: bool, replace: Option<AnyWindowHandle>, cx: &mut App
 struct DashboardWindow {
     stores: AppStores,
     telemetry: Entity<TelemetryPanel>,
-    requests: Entity<PageView>,
+    requests: Entity<RequestsView>,
     tab: DashboardTab,
     pinned: bool,
     _subscriptions: Vec<Subscription>,
@@ -209,11 +211,7 @@ impl DashboardWindow {
         ];
         Self {
             telemetry: cx.new(|cx| TelemetryPanel::new(stores.clone(), true, cx)),
-            requests: cx.new(|cx| {
-                let mut view = PageView::new(Page::Requests, stores.clone(), cx);
-                view.dashboard_requests = true;
-                view
-            }),
+            requests: cx.new(|cx| RequestsView::new(stores.clone(), cx)),
             stores,
             tab,
             pinned,
@@ -236,9 +234,15 @@ impl DashboardWindow {
             .size_full()
             .id("dashboard-ranking-panel")
             .gap_0()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(px(9.))
+            .overflow_hidden()
+            .bg(cx.theme().background)
             .child(
                 rank_row(cx)
-                    .text_sm()
+                    .text_size(px(11.))
+                    .bg(cx.theme().list_head)
                     .text_color(cx.theme().muted_foreground)
                     .child(div().flex_1().child(label))
                     .child(
@@ -278,7 +282,7 @@ impl DashboardWindow {
                                 &entry.name
                             };
                             rank_row(cx)
-                                .text_sm()
+                                .text_size(px(11.))
                                 .child(
                                     div()
                                         .flex_1()
@@ -314,8 +318,8 @@ impl DashboardWindow {
 fn rank_row(cx: &App) -> Div {
     row()
         .w_full()
-        .px_2()
-        .h(px(36.))
+        .px_3()
+        .h(px(31.))
         .border_b_1()
         .border_color(cx.theme().border)
 }
@@ -323,14 +327,20 @@ fn rank_row(cx: &App) -> Div {
 impl Render for DashboardWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.stores.locale(cx);
-        let demo = self.stores.settings.read(cx).snapshot.mock;
+        let state = &self.stores.settings.read(cx).snapshot;
         let pinned = self.pinned;
-        let mut tabs = row().p_1().bg(cx.theme().sidebar).rounded_md();
+        let mut tabs = row()
+            .gap_0()
+            .p(px(2.))
+            .bg(cx.theme().muted)
+            .rounded(px(7.))
+            .border_1()
+            .border_color(cx.theme().border);
         for (index, (tab, label)) in DashboardTab::ALL.into_iter().enumerate() {
             tabs = tabs.child(
                 Button::new(("dashboard-tab", index))
                     .small()
-                    .ghost()
+                    .custom(control(cx, self.tab == tab, cx.theme().accent_foreground))
                     .label(t(locale, label))
                     .selected(self.tab == tab)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -348,55 +358,80 @@ impl Render for DashboardWindow {
         column()
             .size_full()
             .gap_0()
-            .bg(cx.theme().background)
+            .bg(workspace(cx))
             .text_color(cx.theme().foreground)
             .child(
-                TitleBar::new().h(px(40.)).child(
-                    row()
-                        .w_full()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(t(locale, Text::Dashboard)),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            Button::new("dashboard-pin")
-                                .small()
-                                .ghost()
-                                .selected(pinned)
-                                .icon(if pinned {
-                                    IconName::PinOff
-                                } else {
-                                    IconName::Pin
-                                })
-                                .tooltip(t(
-                                    locale,
-                                    if pinned {
-                                        Text::UnpinDashboard
+                TitleBar::new()
+                    .h(px(46.))
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        row()
+                            .w_full()
+                            .gap_2()
+                            .pr_2()
+                            .child(
+                                Icon::new(IconName::Gauge)
+                                    .small()
+                                    .text_color(cx.theme().chart_1),
+                            )
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(t(locale, Text::Dashboard)),
+                            )
+                            .child(div().flex_1())
+                            .child(status_dot(state.connected, cx))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(t(
+                                        locale,
+                                        if state.mock {
+                                            Text::DemoNotice
+                                        } else if state.connected {
+                                            Text::Connected
+                                        } else {
+                                            Text::Disconnected
+                                        },
+                                    )),
+                            )
+                            .child(
+                                Button::new("dashboard-pin")
+                                    .small()
+                                    .ghost()
+                                    .selected(pinned)
+                                    .icon(if pinned {
+                                        IconName::PinOff
                                     } else {
-                                        Text::PinDashboard
-                                    },
-                                ))
-                                .on_click(move |_, window, cx| {
-                                    cx.global_mut::<DashboardState>().bounds =
-                                        Some(window.window_bounds());
-                                    create_dashboard(!pinned, Some(window.window_handle()), cx);
-                                }),
-                        ),
-                ),
+                                        IconName::Pin
+                                    })
+                                    .tooltip(t(
+                                        locale,
+                                        if pinned {
+                                            Text::UnpinDashboard
+                                        } else {
+                                            Text::PinDashboard
+                                        },
+                                    ))
+                                    .on_click(move |_, window, cx| {
+                                        cx.global_mut::<DashboardState>().bounds =
+                                            Some(window.window_bounds());
+                                        create_dashboard(!pinned, Some(window.window_handle()), cx);
+                                    }),
+                            ),
+                    ),
             )
             .child(
                 column()
                     .flex_1()
                     .min_h_0()
-                    .p_4()
-                    .when(demo, |view| {
-                        view.child(muted(t(locale, Text::DemoNotice), cx))
-                    })
+                    .p_3()
+                    .gap_2()
                     .child(div().flex_shrink_0().child(self.telemetry.clone()))
                     .child(row().child(tabs))
-                    .child(div().flex_1().min_h_0().child(activity)),
+                    .child(column().gap_0().flex_1().min_h_0().child(activity)),
             )
     }
 }

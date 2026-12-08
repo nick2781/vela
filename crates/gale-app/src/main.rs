@@ -9,7 +9,8 @@ use anyhow::{Context as _, Result};
 use clap::Parser;
 use gale_runtime::{RuntimeEngine, RuntimeOptions};
 use gale_ui::{
-    MainWindow, i18n::Locale, install_shortcuts, open_dashboard, stores::AppStores, window_options,
+    MainWindow, i18n::Locale, install_appearance, install_shortcuts, open_dashboard,
+    stores::AppStores, window_options,
 };
 use gpui_kit::*;
 use std::{
@@ -87,6 +88,7 @@ fn main() -> Result<()> {
     let result = smoke_ok.clone();
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
+        install_appearance(cx);
         cx.set_global(QuitState::default());
         let stores = AppStores::install(engine.handle.clone(), locale, cx);
         let emergency_shutdown = engine.handle.clone();

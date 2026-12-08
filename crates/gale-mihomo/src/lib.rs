@@ -32,7 +32,7 @@ impl MockSource {
                     .filter(|name| !name.is_empty())
                     .map(str::to_owned)
                     .collect();
-                Connection {
+                let mut connection = Connection {
                     id: format!("mock-{i}"),
                     host: host.into(),
                     port: 443,
@@ -43,9 +43,10 @@ impl MockSource {
                     chains,
                     upload: self.tick * 1024 * (i as u64 + 1),
                     download: self.tick * 16_384 * (i as u64 + 1),
-                    search_index: format!("{host} {process} domainsuffix {policy} {outbound}")
-                        .to_lowercase(),
-                }
+                    search_index: Default::default(),
+                };
+                connection.search_index = (&connection).into();
+                connection
             })
             .collect();
         (traffic, connections)

@@ -225,17 +225,27 @@ the local proxy listener while the system proxy switch remained off.
 Developer ID identity, notarization and native testing on an Intel Mac are
 separate distribution acceptance steps.
 
-### macOS Dashboard and shortcuts
+### macOS monitoring workspace
 
-The main window and Dashboard show upload and download on a shared scale.
-The Dashboard has a compact chart, a live request list with the same Inspector
-as the Requests page, and rankings by process, domain and policy. The rankings
-count active requests and sum their bytes on Tokio. Both windows still use
-the existing controller streams. The Inspector shows the matched rule payload
-and offers address copying. Pinning replaces the window using GPUI's native
-floating-window kind. Position, size and pin state are saved to Gale's data
-directory on close or normal quit. If the saved position no longer exists on
-a connected display, the window opens in its default position.
+The light and dark workspaces share theme colors, navigation and density
+between the main window and Dashboard. The title bar can switch profiles.
+Overview shows the selected profile, controller status and active requests.
+Both windows chart upload and download on the same labeled scale, with
+one-minute and five-minute views.
+
+Dashboard and Requests use the same virtualized request list and resizable
+Inspector. Searches can mix text with `host:`, `process:`, `rule:` and
+`policy:` terms, with quotes for values containing spaces. The controller
+decoder prepares the lowercase index. Pause freezes that view's snapshot
+while the other views and the runtime continue to update. History can be
+cleared independently. The Inspector shows the matched rule payload and
+offers address copying.
+
+Dashboard also ranks active traffic by process, domain and policy, with
+aggregation on Tokio. Both windows use the same controller streams. Pinning
+uses a native floating window. Position, size and pin state are saved on close
+or normal quit. If the saved position is off-screen, Dashboard opens in its
+default position.
 
 The main window's search button and Cmd/Ctrl+K open the built-in command
 palette. The hotkey also works from Dashboard. Search handles both interface
@@ -244,8 +254,8 @@ or policy node, refresh subscriptions, and run the proxy and TUN controls.
 Cmd/Ctrl+1 through 7 switch the main window page.
 
 Remaining macOS work includes the profile editor and JS overrides, read-only
-Clash Verge Rev import, request and log filters, rule and DNS tools, public-IP
-and service availability checks, and LAN sharing and QR. The privileged
+Clash Verge Rev import, request timing and rule drafts, log filters, rule and
+DNS tools, public-IP and service availability checks, and LAN sharing and QR. The privileged
 Service, TUN, Wi-Fi automation, system proxy guard, full tray and login startup
 are future milestones, along with sustained performance testing and notarized
 distribution on Apple Silicon and Intel.

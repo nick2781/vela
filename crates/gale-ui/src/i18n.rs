@@ -53,7 +53,7 @@ labels! {
     Download => ("Download", "下载"),
     Memory => ("Core memory", "内核内存"),
     Connections => ("Active requests", "活跃请求"),
-    Throughput => ("Traffic · last 5 minutes", "实时流量 · 最近 5 分钟"),
+    Throughput => ("Throughput", "实时吞吐"),
     Network => ("Network activity", "网络活动"),
     DemoNotice => ("Offline demo · simulated traffic and controls", "离线演示 · 流量与控制均为模拟"),
     Connected => ("Connected", "已连接"),
@@ -130,6 +130,18 @@ labels! {
     SearchCommands => ("Search pages, actions, and nodes", "搜索页面、操作和节点"),
     NoMatchingCommands => ("No matching commands", "没有匹配的命令"),
     OutboundMode => ("Outbound mode", "出站模式"),
+    Now => ("Now", "现在"),
+    OneMinute => ("1 min", "1 分钟"),
+    FiveMinutes => ("5 min", "5 分钟"),
+    FilterRequests => ("Search · host: process: rule: policy:", "筛选 · host: process: rule: policy:"),
+    ClearHistory => ("Clear history", "清空历史"),
+    NoRequests => ("No requests", "暂无请求"),
+    NoRequestMatches => ("No requests match the filter", "没有匹配的请求"),
+    Pause => ("Pause updates", "暂停刷新"),
+    Resume => ("Resume updates", "恢复刷新"),
+    ClosedRequest => ("Closed", "已关闭"),
+    CoreStatus => ("Controller", "控制器"),
+    MixedPort => ("Mixed port", "混合代理端口"),
 }
 
 #[cfg(test)]
