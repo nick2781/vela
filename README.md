@@ -17,6 +17,11 @@ native tray, and platform system-proxy controllers.
 
 ### macOS quick start
 
+Download `macos-arm64.dmg` for Apple Silicon or `macos-x64.dmg` for Intel from
+[GitHub Releases](https://github.com/nick2781/vela/releases). Each installer
+has a companion `.sha256` file. Sign in with access to the repository to
+download files from the private release page.
+
 Open the matching Vela DMG and drag Vela into Applications. The bundle includes
 Mihomo and starts it automatically. Wait for the connected status. To verify the
 local setup, use the built-in Direct profile and turn on System Proxy.
@@ -42,6 +47,25 @@ Settings can hide the rates.
 Build a local development DMG with `bash scripts/package-macos.sh arm64` or
 `bash scripts/package-macos.sh x86_64`. The default package is ad hoc signed.
 Developer ID signing and notarization are separate release steps.
+
+### Publish a release
+
+Commit the intended workspace version in `Cargo.toml` and its updated
+`Cargo.lock`. Push the commit and a matching `v`-prefixed tag. For example,
+workspace version `0.1.0` uses tag `v0.1.0`.
+
+```sh
+git push origin main
+git tag -a v0.1.0 -m 'Vela 0.1.0'
+git push origin v0.1.0
+```
+
+The macOS workflow tests both architectures, verifies each DMG, and publishes
+the installers and checksums to GitHub Releases after both builds pass. Tags
+such as `v0.2.0-rc.1` publish as prereleases. An interrupted publication can be
+retried from the original Actions run.
+
+### Development
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
