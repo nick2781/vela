@@ -1,7 +1,9 @@
 //! Mihomo transports and deterministic offline source.
 mod client;
+mod dns;
 pub mod mock_server;
 pub use client::*;
+pub use dns::query_name;
 use gale_domain::{Connection, ProxyGroup, ProxyNode, ProxySnapshot, TrafficSample};
 
 #[derive(Default)]

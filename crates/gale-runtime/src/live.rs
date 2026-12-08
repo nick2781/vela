@@ -1,4 +1,4 @@
-use super::{Aggregator, Publishers, RuntimeCommand, StopSignal, editor};
+use super::{Aggregator, Publishers, RuntimeCommand, StopSignal, editor, tools};
 use futures_util::{StreamExt, stream};
 use gale_config::{
     DIRECT_PROFILE, DownloadedProfile, ProfileRepository, data_directory, download_profile,
@@ -153,6 +153,23 @@ pub(super) async fn run(
                         live.settings.busy = false;
                         live.publish_settings();
                         let _ = reply.send(result);
+                        continue;
+                    }
+                    RuntimeCommand::QueryDns { name, kind, reply } => {
+                        let client = live.client.clone();
+                        tokio::spawn(async move {
+                            let _ = reply.send(client.query_dns(&name, kind).await);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::FlushResolver { cache, reply } => {
+                        let _ = reply.send(live.client.flush_resolver_cache(cache).await);
+                        continue;
+                    }
+                    RuntimeCommand::ExportLogs { path, snapshot, filter, reply } => {
+                        tokio::spawn(async move {
+                            let _ = reply.send(tools::export_logs(path, snapshot, filter).await);
+                        });
                         continue;
                     }
                 };
@@ -818,11 +835,14 @@ fn redact(message: &str, secret: &str) -> String {
     clean
         .split_whitespace()
         .map(|part| {
-            if part.contains("://") {
-                part.split_once('?')
-                    .map_or(part.to_string(), |(origin, _)| {
-                        format!("{origin}?[redacted]")
-                    })
+            if let Some((scheme, address)) = part.split_once("://") {
+                let authority = address.split(['/', '?', '#']).next().unwrap_or_default();
+                let host = authority.rsplit('@').next().unwrap_or_default();
+                if address == host {
+                    part.to_owned()
+                } else {
+                    format!("{scheme}://{host}/[redacted]")
+                }
             } else {
                 part.to_string()
             }
@@ -855,8 +875,9 @@ async fn aggregate(mut events: mpsc::Receiver<Event>, tx: Publishers, secret: St
                     Event::Frame(StreamKind::Connections, value) => { if let Ok(connections) = decode_connections(&value) { active = connections; } }
                     Event::Frame(StreamKind::Logs, value) => {
                         if let Some(message) = value["payload"].as_str().or_else(|| value["message"].as_str()) {
-                            state.log(redact(message, &secret));
-                            if let Some(entry) = state.logs.back_mut() { entry.level = value["type"].as_str().or_else(|| value["level"].as_str()).unwrap_or("info").into(); }
+                            let level = value["type"].as_str().or_else(|| value["level"].as_str())
+                                .map_or(LogLevel::Info, LogLevel::from_controller);
+                            state.log(level, redact(message, &secret));
                             logs_dirty = true;
                         }
                     }
@@ -895,6 +916,20 @@ mod tests {
             "[redacted sensitive log entry]"
         );
         assert!(!redact("loading https://example.com/sub?key=private", "").contains("private"));
+        assert_eq!(
+            redact(
+                "https://user:password-value@example.com/subscription-id",
+                ""
+            ),
+            "[redacted sensitive log entry]"
+        );
+        assert_eq!(
+            redact(
+                "https://user:private@example.com/opaque-subscription-token",
+                ""
+            ),
+            "https://example.com/[redacted]"
+        );
         assert!(!redact("unexpected private value", "private").contains("private"));
     }
 

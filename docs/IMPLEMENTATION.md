@@ -270,9 +270,20 @@ candidate leaves the previous configuration in use. The save path compares
 the source revision with the one the editor opened to protect concurrent
 subscription updates.
 
+### macOS logs and DNS tools
+
+The Logs tab displays the controller's reported severity and supports keyword
+and level filtering, pause, clear, and export of the filtered snapshot.
+Entries are redacted and indexed before reaching the view. The DNS tab sends
+queries through Mihomo, supports reverse lookup from an IP address, displays
+answer records with TTLs, and clears DNS and FakeIP caches independently.
+Queries need an enabled Mihomo DNS resolver. A loopback DNS fixture verified
+lookup and both cache operations with the bundled Mihomo version.
+
 Remaining macOS work includes read-only Clash Verge Rev import, request
-timing and rule drafts, log filters, rule and DNS tools, public-IP and service
-availability checks, and LAN sharing and QR. The privileged
+timing and rule drafts, the rule tester and providers, a dedicated Hosts
+editor, public-IP and service availability checks, and LAN sharing and QR.
+The privileged
 Service, TUN, Wi-Fi automation, system proxy guard, full tray and login startup
 are future milestones, along with sustained performance testing and notarized
 distribution on Apple Silicon and Intel.

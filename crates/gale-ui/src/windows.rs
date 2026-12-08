@@ -1,5 +1,6 @@
 mod appearance;
 mod dashboard;
+mod network_tools;
 mod palette;
 mod profile_editor;
 mod requests;
@@ -27,6 +28,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
+use network_tools::NetworkTools;
 use profile_editor::ProfileEditorView;
 use requests::{OverviewActivity, RequestsView};
 use telemetry::{TelemetryPanel, rate};
@@ -153,6 +155,7 @@ pub struct MainWindow {
     page: Page,
     content: Entity<PageView>,
     profiles: Entity<PageView>,
+    network_tools: Entity<PageView>,
     header: Entity<Header>,
     active_requests: usize,
     _subscriptions: Vec<Subscription>,
@@ -174,6 +177,7 @@ impl MainWindow {
             page: Page::Overview,
             content: cx.new(|cx| PageView::new(Page::Overview, stores.clone(), cx)),
             profiles: cx.new(|cx| PageView::new(Page::Profiles, stores.clone(), cx)),
+            network_tools: cx.new(|cx| PageView::new(Page::Logs, stores.clone(), cx)),
             header: cx.new(|cx| Header::new(stores.clone(), cx)),
             active_requests: stores.telemetry.read(cx).0.active_connections,
             stores,
@@ -183,10 +187,10 @@ impl MainWindow {
 
     pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
-        self.content = if page == Page::Profiles {
-            self.profiles.clone()
-        } else {
-            cx.new(|cx| PageView::new(page, self.stores.clone(), cx))
+        self.content = match page {
+            Page::Profiles => self.profiles.clone(),
+            Page::Logs => self.network_tools.clone(),
+            _ => cx.new(|cx| PageView::new(page, self.stores.clone(), cx)),
         };
         cx.notify();
     }
@@ -508,6 +512,7 @@ struct PageView {
     recent: Option<Entity<OverviewActivity>>,
     requests: Option<Entity<RequestsView>>,
     profile_editor: Option<Entity<ProfileEditorView>>,
+    network_tools: Option<Entity<NetworkTools>>,
     profile_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
     profile_rename: Option<(String, Entity<InputState>)>,
     _subscriptions: Vec<Subscription>,
@@ -524,7 +529,6 @@ impl PageView {
             Page::Profiles => {
                 subscriptions.push(cx.observe(&stores.profiles, |_, _, cx| cx.notify()))
             }
-            Page::Logs => subscriptions.push(cx.observe(&stores.logs, |_, _, cx| cx.notify())),
             _ => {}
         }
         Self {
@@ -537,6 +541,8 @@ impl PageView {
                 .then(|| cx.new(|cx| RequestsView::new(stores.clone(), cx))),
             profile_editor: (page == Page::Profiles)
                 .then(|| cx.new(|cx| ProfileEditorView::new(stores.clone(), cx))),
+            network_tools: (page == Page::Logs)
+                .then(|| cx.new(|cx| NetworkTools::new(stores.clone(), cx))),
             stores,
             profile_inputs: None,
             profile_rename: None,
@@ -1075,40 +1081,13 @@ impl Render for PageView {
                 );
             }
             Page::Logs => {
-                let data = self.stores.logs.read(cx).0.clone();
-                let stores = self.stores.clone();
-                content = content
-                    .child(
-                        row()
-                            .child(muted(t(locale, Text::LogsHint), cx))
-                            .child(div().flex_1())
-                            .child(
-                                Button::new("clear")
-                                    .small()
-                                    .label(t(locale, Text::Clear))
-                                    .on_click(move |_, _, cx| {
-                                        stores.send(AppCommand::ClearLogs, cx)
-                                    }),
-                            ),
-                    )
-                    .child(
-                        uniform_list("logs", data.entries.len(), move |range, _, cx| {
-                            range
-                                .filter_map(|i| data.entries.get(i))
-                                .map(|e| {
-                                    row()
-                                        .h(px(28.))
-                                        .text_sm()
-                                        .child(
-                                            mono(format!("{:06}  {}", e.sequence, e.level), cx)
-                                                .w(px(140.)),
-                                        )
-                                        .child(mono(e.message.clone(), cx))
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .size_full(),
-                    );
+                content = content.child(
+                    column()
+                        .gap_0()
+                        .flex_1()
+                        .min_h_0()
+                        .children(self.network_tools.clone()),
+                )
             }
             Page::Settings => {
                 let start_stores = self.stores.clone();

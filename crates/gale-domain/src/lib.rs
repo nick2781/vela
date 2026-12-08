@@ -1,7 +1,9 @@
 //! Pure contracts shared by the async engine and the desktop. No OS or UI types.
 mod connection_search;
+mod network_tools;
 mod profile_editor;
 pub use connection_search::{ConnectionQuery, ConnectionSearch};
+pub use network_tools::*;
 pub use profile_editor::*;
 use serde::{Deserialize, Serialize};
 
@@ -163,8 +165,10 @@ pub struct ProfileSnapshot {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LogEntry {
     pub sequence: u64,
-    pub level: String,
+    pub level: LogLevel,
     pub message: String,
+    /// Lowercase index prepared by the runtime after redaction.
+    pub search_index: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -1,7 +1,9 @@
 //! Opt-in acceptance against an official, separately supplied Mihomo binary.
 //! Uses temporary Gale data, loopback ports and explicit per-request proxies.
 use gale_config::{DIRECT_PROFILE, DownloadedProfile, ProfileRepository};
-use gale_domain::{AppCommand, OutboundMode, ProfileDocument, ProfileEdit};
+use gale_domain::{
+    AppCommand, DnsRecordType, OutboundMode, ProfileDocument, ProfileEdit, ResolverCache,
+};
 use gale_runtime::{RuntimeEngine, RuntimeHandle, RuntimeOptions};
 use std::{path::PathBuf, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -112,6 +114,74 @@ async fn editor_validates_reloads_and_retains_previous_configuration()
     assert!(conflict.is_err());
     assert_eq!(repo.runtime_payload()?, saved);
     handle.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires GALE_TEST_MIHOMO pointing to a real Mihomo executable"]
+async fn queries_dns_and_flushes_caches_over_the_managed_controller()
+-> Result<(), Box<dyn std::error::Error>> {
+    let executable =
+        PathBuf::from(std::env::var_os("GALE_TEST_MIHOMO").ok_or("set GALE_TEST_MIHOMO")?);
+    let upstream = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    let address = upstream.local_addr()?;
+    let upstream_task = tokio::spawn(async move {
+        let mut packet = [0_u8; 512];
+        while let Ok((size, peer)) = upstream.recv_from(&mut packet).await {
+            let Some(question_length) = packet
+                .get(12..size)
+                .and_then(|q| q.iter().position(|&byte| byte == 0).map(|n| n + 5))
+            else {
+                continue;
+            };
+            let Some(question) = packet.get(12..12 + question_length) else {
+                continue;
+            };
+            // Reply with one A record. Copy the transaction ID and question.
+            let mut response = vec![packet[0], packet[1], 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0];
+            response.extend_from_slice(question);
+            response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 42]);
+            let _ = upstream.send_to(&response, peer).await;
+        }
+    });
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("gale");
+    let repo = ProfileRepository::open(root.clone())?;
+    let profile = repo.import(
+        "DNS fixture".into(),
+        "builtin".into(),
+        DownloadedProfile {
+            yaml: DIRECT_PROFILE.replace(
+                "  enable: false",
+                &format!(
+                    "  enable: true\n  enhanced-mode: fake-ip\n  nameserver:\n    - udp://{address}"
+                ),
+            ),
+            subscription: None,
+        },
+    )?;
+    repo.select(&profile)?;
+    let engine = RuntimeEngine::start_options(RuntimeOptions {
+        core_path: Some(executable),
+        data_home: Some(root),
+        ..Default::default()
+    })?;
+    let handle = &engine.handle;
+    ready(handle, |settings| settings.connected).await?;
+    let response = handle
+        .query_dns("gale-fixture.test".into(), DnsRecordType::A)
+        .await?;
+    assert_eq!(response.status, 0);
+    assert!(
+        response
+            .answers
+            .iter()
+            .any(|answer| answer.ttl == 60 && answer.data == "192.0.2.42")
+    );
+    handle.flush_resolver_cache(ResolverCache::Dns).await?;
+    handle.flush_resolver_cache(ResolverCache::FakeIp).await?;
+    handle.shutdown().await;
+    upstream_task.abort();
     Ok(())
 }
 

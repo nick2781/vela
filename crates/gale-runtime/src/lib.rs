@@ -1,11 +1,13 @@
 //! Owns Tokio, bounded commands, coalesced snapshots and all background work.
 mod editor;
 mod live;
+mod tools;
 use gale_domain::*;
 use gale_mihomo::MockSource;
 pub use live::RuntimeOptions;
 use std::{
     collections::{BTreeMap, VecDeque},
+    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -20,6 +22,21 @@ enum RuntimeCommand {
     SaveProfile {
         edit: ProfileEdit,
         reply: oneshot::Sender<Result<ProfileSave, GaleError>>,
+    },
+    QueryDns {
+        name: String,
+        kind: DnsRecordType,
+        reply: oneshot::Sender<Result<DnsResponse, GaleError>>,
+    },
+    FlushResolver {
+        cache: ResolverCache,
+        reply: oneshot::Sender<Result<(), GaleError>>,
+    },
+    ExportLogs {
+        path: PathBuf,
+        snapshot: Arc<LogSnapshot>,
+        filter: LogFilter,
+        reply: oneshot::Sender<Result<(), GaleError>>,
     },
 }
 
@@ -55,6 +72,41 @@ impl RuntimeHandle {
         let (reply, result) = oneshot::channel();
         self.commands
             .try_send(RuntimeCommand::SaveProfile { edit, reply })
+            .map_err(|_| GaleError::CommandUnavailable)?;
+        result.await.map_err(|_| GaleError::CommandUnavailable)?
+    }
+    pub async fn query_dns(
+        &self,
+        name: String,
+        kind: DnsRecordType,
+    ) -> Result<DnsResponse, GaleError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::QueryDns { name, kind, reply })
+            .map_err(|_| GaleError::CommandUnavailable)?;
+        result.await.map_err(|_| GaleError::CommandUnavailable)?
+    }
+    pub async fn flush_resolver_cache(&self, cache: ResolverCache) -> Result<(), GaleError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::FlushResolver { cache, reply })
+            .map_err(|_| GaleError::CommandUnavailable)?;
+        result.await.map_err(|_| GaleError::CommandUnavailable)?
+    }
+    pub async fn export_logs(
+        &self,
+        path: PathBuf,
+        snapshot: Arc<LogSnapshot>,
+        filter: LogFilter,
+    ) -> Result<(), GaleError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ExportLogs {
+                path,
+                snapshot,
+                filter,
+                reply,
+            })
             .map_err(|_| GaleError::CommandUnavailable)?;
         result.await.map_err(|_| GaleError::CommandUnavailable)?
     }
@@ -232,11 +284,12 @@ impl Aggregator {
         self.set_connections(active);
     }
 
-    fn log(&mut self, message: String) {
+    fn log(&mut self, level: LogLevel, message: String) {
         let sequence = self.logs.back().map_or(1, |e| e.sequence + 1);
         self.logs.push_back(LogEntry {
             sequence,
-            level: "info".into(),
+            level,
+            search_index: message.to_lowercase(),
             message,
         });
         while self.logs.len() > LOG_CAPACITY {
@@ -342,7 +395,13 @@ async fn run_mock(
                 if previous_revision != state.connections.revision {
                     tx.connections.send_replace(Arc::new(state.connections.clone()));
                 }
-                state.log(format!("mock sample {}", state.telemetry.revision));
+                let revision = state.telemetry.revision;
+                let level = match revision % 8 {
+                    0 => LogLevel::Warning,
+                    1..=3 => LogLevel::Debug,
+                    _ => LogLevel::Info,
+                };
+                state.log(level, format!("mock sample {revision}"));
                 logs_dirty = true;
             }
             _ = log_tick.tick(), if logs_dirty => {
@@ -379,6 +438,20 @@ async fn run_mock(
                             if let Some(documents) = documents { demo_documents = documents; }
                             result
                         }));
+                        continue;
+                    }
+                    RuntimeCommand::QueryDns { name, kind, reply } => {
+                        let _ = reply.send(tools::mock_query(&name, kind));
+                        continue;
+                    }
+                    RuntimeCommand::FlushResolver { reply, .. } => {
+                        let _ = reply.send(Ok(()));
+                        continue;
+                    }
+                    RuntimeCommand::ExportLogs { path, snapshot, filter, reply } => {
+                        tokio::spawn(async move {
+                            let _ = reply.send(tools::export_logs(path, snapshot, filter).await);
+                        });
                         continue;
                     }
                 };
@@ -465,7 +538,7 @@ mod tests {
         assert_eq!(state.telemetry.history.len(), TELEMETRY_CAPACITY);
         assert_eq!(state.connections.history.len(), 1);
         for _ in 0..5_010 {
-            state.log("sample".into());
+            state.log(LogLevel::Info, "sample".into());
         }
         assert_eq!(state.logs.len(), LOG_CAPACITY);
     }
