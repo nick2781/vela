@@ -359,6 +359,14 @@ own endpoint and leaves settings that were changed elsewhere alone. A native
 test stops the runtime without its regular shutdown and verifies that the
 next start recovers the original system proxy settings.
 
+System Proxy Guard is opt-in and runs while the local proxy is connected and
+enabled. It checks the active macOS network services every five seconds and
+reapplies missing settings. Gale saves new values from other apps before
+reapplying its own and restores them when it relinquishes ownership. The
+guard pauses if the active service uses an authenticated proxy. Native
+acceptance switches off HTTP proxy while Gale is running and verifies that
+the guard reapplies it and that disabling System Proxy restores the settings.
+
 The opt-in `--mock --mock-stress --smoke-test` run sends 10,000 closed
 connections through the production history cap, seeds 5,000 logs and a
 200-node policy group, and repeatedly cycles the native pages, themes and
@@ -367,8 +375,8 @@ On the Apple Silicon development host, 13 five-second samples of an optimized
 build observed 114.6–120.2 MiB RSS and 1.1% mean sampled CPU. This is a short
 native run rather than long-term leak or idle-performance certification.
 
-Privileged Service and TUN, Wi-Fi automation, continuous system proxy guard
-remain open, along with notarized distribution and native testing on Intel.
+Privileged Service and TUN and Wi-Fi automation remain open, along with
+notarized distribution and native testing on Intel.
 
 ### Managed core updates
 

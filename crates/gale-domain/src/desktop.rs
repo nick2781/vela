@@ -26,6 +26,7 @@ pub struct DesktopPreferences {
     pub keep_running: bool,
     pub menu_bar_rates: bool,
     pub hide_dock: bool,
+    pub system_proxy_guard: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +36,7 @@ pub enum DesktopSetting {
     KeepRunning(bool),
     MenuBarRates(bool),
     HideDock(bool),
+    SystemProxyGuard(bool),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,6 +56,7 @@ impl DesktopPreferences {
             DesktopSetting::KeepRunning(value) => self.keep_running = value,
             DesktopSetting::MenuBarRates(value) => self.menu_bar_rates = value,
             DesktopSetting::HideDock(value) => self.hide_dock = value,
+            DesktopSetting::SystemProxyGuard(value) => self.system_proxy_guard = value,
         }
     }
 }

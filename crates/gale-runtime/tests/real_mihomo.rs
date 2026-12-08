@@ -851,9 +851,9 @@ async fn verify_macos_system_proxy(
     if let Some(error) = handle.settings.borrow().error.clone() {
         return Err(error.into());
     }
-    if repository.proxy_journal()?.is_none() {
-        return Err("Gale did not save proxy ownership before enabling system proxy".into());
-    }
+    let journal = repository
+        .proxy_journal()?
+        .ok_or("Gale did not save proxy ownership before enabling system proxy")?;
     let port = handle.settings.borrow().mixed_port;
     let config = read_macos_proxy()?;
     if !config.contains("HTTPProxy : 127.0.0.1") || !config.contains(&format!("HTTPPort : {port}"))
@@ -875,6 +875,37 @@ async fn verify_macos_system_proxy(
         return Err("the system proxy client bypassed the REJECT policy".into());
     }
     select(handle, "DIRECT").await?;
+    let journal: serde_json::Value = serde_json::from_slice(&journal)?;
+    let service = journal
+        .pointer("/previous/0/service")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("the journal did not record the primary network service")?;
+    handle.send(AppCommand::UpdateDesktop(
+        gale_domain::DesktopSetting::SystemProxyGuard(true),
+    ))?;
+    ready(handle, |s| s.desktop.system_proxy_guard).await?;
+    let networksetup = |arguments: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
+        let output = std::process::Command::new("/usr/sbin/networksetup")
+            .args(arguments)
+            .output()?;
+        if !output.status.success() {
+            return Err("cannot change or read the test HTTP proxy".into());
+        }
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    networksetup(&["-setwebproxystate", service, "off"])?;
+    if !networksetup(&["-getwebproxy", service])?.contains("Enabled: No") {
+        return Err("the test could not observe the disabled HTTP proxy".into());
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if networksetup(&["-getwebproxy", service])?.contains("Enabled: Yes") {
+                return Ok::<(), Box<dyn std::error::Error>>(());
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await??;
     handle.send(AppCommand::SetSystemProxy(false))?;
     ready(handle, |s| {
         !s.busy && (!s.system_proxy || s.error.is_some())
@@ -887,7 +918,7 @@ async fn verify_macos_system_proxy(
         return Err("macOS system proxy settings or journal were not restored".into());
     }
     eprintln!(
-        "macOS system proxy passed: applied endpoint, DIRECT/REJECT forwarding through system settings, restored off state"
+        "macOS system proxy passed: DIRECT/REJECT forwarding, guard reapplied HTTP proxy, restored off state"
     );
     Ok(())
 }

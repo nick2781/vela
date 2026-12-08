@@ -28,6 +28,8 @@ in Profiles before activating one. Open Policy to select a node and test its
 latency.
 The System Proxy switch routes apps that follow macOS proxy settings. Use
 Cmd+Q to quit and restore the prior system proxy configuration.
+Enable System Proxy Guard in Settings if you want Gale to reapply its
+settings when the active network changes or the proxy is turned off elsewhere.
 
 Dashboard opens directly on recent requests. Logs & Tools includes DNS,
 cache controls and Hosts overrides. Overview has exit IP and service checks

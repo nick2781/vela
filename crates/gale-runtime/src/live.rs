@@ -268,6 +268,14 @@ pub(super) async fn run(
                     {
                         live.settings.error = Some(error.to_string());
                     }
+                } else if live.settings.system_proxy && live.settings.desktop.system_proxy_guard {
+                    let repo = live.repo.clone();
+                    let proxy = live.proxy.clone();
+                    let result = disk(move || proxy.reconcile(&|data| repo.save_proxy_journal(data))).await;
+                    if let Err(error) = &result && !live.settings.proxy_guard_paused {
+                        tracing::warn!(%error, "system proxy guard paused");
+                    }
+                    live.settings.proxy_guard_paused = result.is_err();
                 }
                 live.publish_settings();
             }
@@ -468,6 +476,7 @@ impl Live {
         let proxy = self.proxy.clone();
         disk(move || restore_proxy(proxy.as_ref(), &repo)).await?;
         self.settings.system_proxy = false;
+        self.settings.proxy_guard_paused = false;
         Ok(())
     }
 
@@ -716,6 +725,9 @@ impl Live {
             let repo = self.repo.clone();
             disk(move || repo.save_desktop_preferences(desktop)).await?;
             self.settings.desktop = desktop;
+            if !desktop.system_proxy_guard {
+                self.settings.proxy_guard_paused = false;
+            }
         }
         Ok(())
     }

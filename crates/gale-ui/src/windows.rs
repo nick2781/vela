@@ -1172,14 +1172,21 @@ impl Render for PageView {
                         cx,
                     ))
                     .when(cfg!(target_os = "macos"), |content| {
-                        content.child(appearance::login_controls(
-                            &self.stores,
-                            state.login_item,
-                            state.mock,
-                            state.busy,
-                            locale,
-                            cx,
-                        ))
+                        content
+                            .child(appearance::proxy_guard_controls(
+                                &self.stores,
+                                &state,
+                                locale,
+                                cx,
+                            ))
+                            .child(appearance::login_controls(
+                                &self.stores,
+                                state.login_item,
+                                state.mock,
+                                state.busy,
+                                locale,
+                                cx,
+                            ))
                     })
                     .child(
                         card(cx)

@@ -229,6 +229,46 @@ pub(super) fn login_controls(
     )
 }
 
+pub(super) fn proxy_guard_controls(
+    stores: &AppStores,
+    state: &gale_domain::SettingsSnapshot,
+    locale: Locale,
+    cx: &App,
+) -> Div {
+    let enabled = state.desktop.system_proxy_guard;
+    card(cx)
+        .p_3()
+        .gap_1()
+        .child(
+            row()
+                .justify_between()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t(locale, Text::SystemProxyGuard)),
+                )
+                .child(setting_button(
+                    "desktop-proxy-guard",
+                    t(locale, if enabled { Text::On } else { Text::Off }),
+                    enabled,
+                    DesktopSetting::SystemProxyGuard(!enabled),
+                    stores,
+                    cx,
+                )),
+        )
+        .child(super::muted(
+            t(
+                locale,
+                if state.proxy_guard_paused {
+                    Text::SystemProxyGuardPaused
+                } else {
+                    Text::SystemProxyGuardHint
+                },
+            ),
+            cx,
+        ))
+}
+
 fn setting_button(
     id: impl Into<ElementId>,
     label: &'static str,

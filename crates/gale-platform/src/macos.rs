@@ -127,11 +127,73 @@ fn parse(service: &str, kind: ProxyKind, source: &str) -> Result<SavedProxy, Gal
     })
 }
 
-fn owns(proxy: &SavedProxy, address: &ProxyAddress) -> bool {
-    proxy.enabled
-        && !proxy.authenticated
+fn same_address(proxy: &SavedProxy, address: &ProxyAddress) -> bool {
+    !proxy.authenticated
         && proxy.host == address.host
         && proxy.port.parse().ok() == Some(address.port)
+}
+
+fn owns(proxy: &SavedProxy, address: &ProxyAddress) -> bool {
+    proxy.enabled && same_address(proxy, address)
+}
+
+fn current_proxies() -> Result<Vec<SavedProxy>, GaleError> {
+    let mut current = Vec::new();
+    for service in active_services()? {
+        for kind in [
+            ProxyKind::Web,
+            ProxyKind::SecureWeb,
+            ProxyKind::SocksFirewall,
+        ] {
+            let proxy = parse(
+                &service,
+                kind,
+                &run(&[&format!("-get{}proxy", kind.name()), &service])?,
+            )?;
+            if proxy.authenticated {
+                return Err(GaleError::Unavailable(
+                    "an authenticated system proxy cannot be replaced safely".into(),
+                ));
+            }
+            current.push(proxy);
+        }
+    }
+    Ok(current)
+}
+
+fn set_proxy(proxy: &SavedProxy, address: &ProxyAddress) -> Result<(), GaleError> {
+    let kind = proxy.kind.name();
+    run(&[
+        &format!("-set{kind}proxy"),
+        &proxy.service,
+        &address.host,
+        &address.port.to_string(),
+    ])?;
+    run(&[&format!("-set{kind}proxystate"), &proxy.service, "on"])?;
+    Ok(())
+}
+
+fn reconcile_plan(
+    saved: &ProxyOwnership,
+    current: Vec<SavedProxy>,
+) -> (Vec<SavedProxy>, Vec<SavedProxy>) {
+    let mut previous = saved.previous.clone();
+    let mut reapply = Vec::new();
+    for proxy in current {
+        if owns(&proxy, &saved.address) {
+            continue;
+        }
+        let old = previous
+            .iter_mut()
+            .find(|old| old.service == proxy.service && old.kind == proxy.kind);
+        match old {
+            Some(old) if !same_address(&proxy, &saved.address) => *old = proxy.clone(),
+            None => previous.push(proxy.clone()),
+            _ => {}
+        }
+        reapply.push(proxy);
+    }
+    (previous, reapply)
 }
 
 fn restore(saved: &ProxyOwnership) -> Result<(), GaleError> {
@@ -183,50 +245,42 @@ impl SystemProxy for PlatformSystemProxy {
         if owned.is_some() {
             return Ok(());
         }
-        let mut previous = Vec::new();
-        for service in active_services()? {
-            for kind in [
-                ProxyKind::Web,
-                ProxyKind::SecureWeb,
-                ProxyKind::SocksFirewall,
-            ] {
-                let proxy = parse(
-                    &service,
-                    kind,
-                    &run(&[&format!("-get{}proxy", kind.name()), &service])?,
-                )?;
-                if proxy.authenticated {
-                    return Err(GaleError::Unavailable(
-                        "an authenticated system proxy cannot be replaced safely".into(),
-                    ));
-                }
-                previous.push(proxy);
-            }
-        }
         let saved = ProxyOwnership {
             address: address.clone(),
-            previous,
+            previous: current_proxies()?,
         };
         save(&serde_json::to_vec(&saved).map_err(|_| GaleError::Response)?)?;
         let saved = owned.insert(saved);
         for proxy in &saved.previous {
-            let kind = proxy.kind.name();
-            let result = (|| {
-                run(&[
-                    &format!("-set{kind}proxy"),
-                    &proxy.service,
-                    &address.host,
-                    &address.port.to_string(),
-                ])?;
-                run(&[&format!("-set{kind}proxystate"), &proxy.service, "on"])?;
-                Ok::<_, GaleError>(())
-            })();
-            if let Err(error) = result {
+            if let Err(error) = set_proxy(proxy, address) {
                 if restore(saved).is_ok() {
                     *owned = None;
                 }
                 return Err(error);
             }
+        }
+        Ok(())
+    }
+
+    fn reconcile(&self, save: &dyn Fn(&[u8]) -> Result<(), GaleError>) -> Result<(), GaleError> {
+        let mut owned = self
+            .saved
+            .lock()
+            .map_err(|_| GaleError::Unavailable("proxy state lock failed".into()))?;
+        let Some(saved) = owned.as_mut() else {
+            return Ok(());
+        };
+        let (previous, reapply) = reconcile_plan(saved, current_proxies()?);
+        if previous != saved.previous {
+            let updated = ProxyOwnership {
+                address: saved.address.clone(),
+                previous,
+            };
+            save(&serde_json::to_vec(&updated).map_err(|_| GaleError::Response)?)?;
+            *saved = updated;
+        }
+        for proxy in &reapply {
+            set_proxy(proxy, &saved.address)?;
         }
         Ok(())
     }
@@ -289,5 +343,47 @@ mod tests {
         current.port = "7891".into();
         assert!(!owns(&current, &owned));
         Ok(())
+    }
+
+    #[test]
+    fn guard_retains_previous_values_and_records_new_overrides() {
+        let previous = SavedProxy {
+            service: "Wi-Fi".into(),
+            kind: ProxyKind::Web,
+            enabled: false,
+            authenticated: false,
+            host: String::new(),
+            port: "0".into(),
+        };
+        let monitored = ProxyOwnership {
+            address: ProxyAddress {
+                host: "127.0.0.1".into(),
+                port: 7890,
+            },
+            previous: vec![previous.clone()],
+        };
+        let disabled = SavedProxy {
+            host: "127.0.0.1".into(),
+            port: "7890".into(),
+            ..previous.clone()
+        };
+        let (restore, reapply) = reconcile_plan(&monitored, vec![disabled.clone()]);
+        assert_eq!(restore, vec![previous.clone()]);
+        assert_eq!(reapply, vec![disabled]);
+
+        let changed = SavedProxy {
+            host: "proxy.example".into(),
+            port: "8000".into(),
+            enabled: true,
+            ..previous.clone()
+        };
+        let ethernet = SavedProxy {
+            service: "Ethernet".into(),
+            ..previous
+        };
+        let (restore, reapply) =
+            reconcile_plan(&monitored, vec![changed.clone(), ethernet.clone()]);
+        assert_eq!(restore, vec![changed.clone(), ethernet.clone()]);
+        assert_eq!(reapply, vec![changed, ethernet]);
     }
 }

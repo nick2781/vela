@@ -47,6 +47,9 @@ pub trait SystemProxy: Send + Sync {
         save: &dyn Fn(&[u8]) -> Result<(), GaleError>,
     ) -> Result<(), GaleError>;
     fn restore(&self) -> Result<(), GaleError>;
+    fn reconcile(&self, _: &dyn Fn(&[u8]) -> Result<(), GaleError>) -> Result<(), GaleError> {
+        Ok(())
+    }
     fn recover(&self, _: &[u8]) -> Result<(), GaleError> {
         Ok(())
     }
