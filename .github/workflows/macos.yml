@@ -1,0 +1,66 @@
+name: macOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: macOS (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup show
+          rustc --version
+      - name: Verify the workspace
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+          python3 scripts/check-boundaries.py
+      - name: Build and verify the disk image
+        env:
+          GALE_TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          cargo clean
+          bash scripts/package-macos.sh "$GALE_TARGET_ARCH" dist
+          cd dist
+          for image in Gale-*.dmg; do
+            hdiutil verify "$image"
+            shasum -a 256 "$image" > "$image.sha256"
+          done
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Gale-macos-${{ matrix.arch }}
+          path: |
+            dist/Gale-*.dmg
+            dist/Gale-*.dmg.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
