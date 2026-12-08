@@ -376,6 +376,7 @@ impl Render for Logs {
                             _ => cx.theme().muted_foreground,
                         };
                         row()
+                            .w_full()
                             .h(px(27.))
                             .px_3()
                             .text_size(px(11.))
