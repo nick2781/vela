@@ -1,11 +1,12 @@
 use super::{Locale, Text, card, column, row, t};
 use crate::stores::AppStores;
 use gale_domain::{
-    AppCommand, DesktopPreferences, DesktopSetting, LanguagePreference, ThemePreference,
+    AppCommand, DesktopPreferences, DesktopSetting, LanguagePreference, LoginItemStatus,
+    ThemePreference,
 };
 use gpui_kit::{
     component::{
-        ActiveTheme, Selectable, Sizable,
+        ActiveTheme, Disableable, Selectable, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         theme::{Theme, ThemeConfig, ThemeMode},
     },
@@ -165,6 +166,67 @@ fn setting_row(label: &str, cx: &App) -> Div {
         .border_t_1()
         .border_color(cx.theme().border)
         .child(label.to_owned())
+}
+
+pub(super) fn login_controls(
+    stores: &AppStores,
+    status: LoginItemStatus,
+    mock: bool,
+    busy: bool,
+    locale: Locale,
+    cx: &App,
+) -> Div {
+    let status = if mock && status == LoginItemStatus::Unavailable {
+        LoginItemStatus::Disabled
+    } else {
+        status
+    };
+    let enabled = matches!(
+        status,
+        LoginItemStatus::Enabled | LoginItemStatus::NeedsApproval
+    );
+    let settings = stores.clone();
+    let toggle = stores.clone();
+    let mut controls = row().gap_2();
+    match status {
+        LoginItemStatus::NeedsApproval => {
+            controls = controls.child(
+                Button::new("open-login-approval")
+                    .small()
+                    .ghost()
+                    .label(t(locale, Text::LoginApproval))
+                    .on_click(move |_, _, cx| {
+                        settings.send(AppCommand::OpenLoginItemsSettings, cx)
+                    }),
+            );
+        }
+        LoginItemStatus::Unavailable => {
+            controls = controls.child(super::muted(t(locale, Text::LoginUnavailable), cx));
+        }
+        _ => {}
+    }
+    card(cx).p_3().child(
+        row()
+            .justify_between()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t(locale, Text::LoginItem)),
+            )
+            .child(
+                controls.child(
+                    Button::new("login-item")
+                        .small()
+                        .ghost()
+                        .label(t(locale, if enabled { Text::On } else { Text::Off }))
+                        .selected(enabled)
+                        .disabled(busy || status == LoginItemStatus::Unavailable)
+                        .on_click(move |_, _, cx| {
+                            toggle.send(AppCommand::SetLoginItem(!enabled), cx)
+                        }),
+                ),
+            ),
+    )
 }
 
 fn setting_button(

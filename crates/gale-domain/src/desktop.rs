@@ -37,6 +37,15 @@ pub enum DesktopSetting {
     HideDock(bool),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LoginItemStatus {
+    #[default]
+    Unavailable,
+    Disabled,
+    Enabled,
+    NeedsApproval,
+}
+
 impl DesktopPreferences {
     pub fn set(&mut self, setting: DesktopSetting) {
         match setting {

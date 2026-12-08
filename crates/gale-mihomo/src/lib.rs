@@ -95,20 +95,50 @@ impl MockSource {
     }
 
     pub fn proxies() -> ProxySnapshot {
+        let nodes = |items: &[(&str, &str, Option<u32>)]| {
+            items
+                .iter()
+                .map(|&(name, protocol, delay_ms)| ProxyNode {
+                    name: name.into(),
+                    protocol: protocol.into(),
+                    delay_ms,
+                })
+                .collect()
+        };
         ProxySnapshot {
-            groups: vec![ProxyGroup {
-                name: "Proxy".into(),
-                kind: "Selector".into(),
-                selected: "HK-01".into(),
-                nodes: [("HK-01", 42), ("JP-01", 86), ("SG-01", 165), ("US-01", 246)]
-                    .into_iter()
-                    .map(|(name, delay)| ProxyNode {
-                        name: name.into(),
-                        protocol: "Shadowsocks".into(),
-                        delay_ms: Some(delay),
-                    })
-                    .collect(),
-            }],
+            groups: vec![
+                ProxyGroup {
+                    name: "Proxy".into(),
+                    kind: "Selector".into(),
+                    selected: "HK-01".into(),
+                    nodes: nodes(&[
+                        ("HK-01", "Shadowsocks", Some(42)),
+                        ("JP-01", "VLESS", Some(86)),
+                        ("SG-01", "Trojan", Some(165)),
+                        ("US-01", "Hysteria2", Some(246)),
+                    ]),
+                },
+                ProxyGroup {
+                    name: "Development".into(),
+                    kind: "Selector".into(),
+                    selected: "Proxy".into(),
+                    nodes: nodes(&[
+                        ("Proxy", "Selector", None),
+                        ("JP-01", "VLESS", Some(86)),
+                        ("DIRECT", "Direct", None),
+                    ]),
+                },
+                ProxyGroup {
+                    name: "Telemetry".into(),
+                    kind: "Fallback".into(),
+                    selected: "SG-01".into(),
+                    nodes: nodes(&[
+                        ("SG-01", "Trojan", Some(165)),
+                        ("DIRECT", "Direct", None),
+                        ("REJECT", "Reject", None),
+                    ]),
+                },
+            ],
         }
     }
 }

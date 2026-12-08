@@ -239,6 +239,7 @@ pub struct SettingsSnapshot {
     pub busy: bool,
     pub dashboard: Option<DashboardPlacement>,
     pub desktop: DesktopPreferences,
+    pub login_item: LoginItemStatus,
     /// An error code or diagnostic; presentation is localized by the UI.
     pub error: Option<String>,
 }
@@ -257,6 +258,7 @@ impl Default for SettingsSnapshot {
             busy: false,
             dashboard: None,
             desktop: DesktopPreferences::default(),
+            login_item: LoginItemStatus::Unavailable,
             error: None,
         }
     }
@@ -302,5 +304,7 @@ pub enum AppCommand {
     ClearLogs,
     RememberDashboard(DashboardPlacement),
     UpdateDesktop(DesktopSetting),
+    SetLoginItem(bool),
+    OpenLoginItemsSettings,
     Refresh,
 }

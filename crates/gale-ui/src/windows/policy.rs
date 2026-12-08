@@ -1,0 +1,374 @@
+use super::{
+    Locale, Text, card, column, control, mono, muted, row, rule_management::ProvidersView, t,
+};
+use crate::stores::AppStores;
+use gale_domain::{AppCommand, ProviderKind, ProxyGroup, ProxyNode};
+use gpui_kit::{
+    assets::IconName,
+    component::{
+        ActiveTheme, Disableable, Icon, Selectable, Sizable,
+        button::{Button, ButtonVariants},
+        input::{Input, InputEvent, InputState},
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use std::collections::HashSet;
+
+pub(super) struct PolicyView {
+    stores: AppStores,
+    providers: Option<Entity<ProvidersView>>,
+    show_providers: bool,
+    search: Option<Entity<InputState>>,
+    locale: Option<Locale>,
+    collapsed: HashSet<String>,
+    sort_by_delay: bool,
+    compact: bool,
+}
+
+impl PolicyView {
+    pub(super) fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
+        cx.observe(&stores.proxies, |_, _, cx| cx.notify()).detach();
+        cx.observe(&stores.settings, |_, _, cx| cx.notify())
+            .detach();
+        Self {
+            stores,
+            providers: None,
+            show_providers: false,
+            search: None,
+            locale: None,
+            collapsed: HashSet::new(),
+            sort_by_delay: false,
+            compact: false,
+        }
+    }
+
+    fn search(
+        &mut self,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let search = self.search.get_or_insert_with(|| {
+            let search = cx.new(|cx| InputState::new(window, cx));
+            cx.subscribe(&search, |view, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.collapsed.clear();
+                    cx.notify();
+                }
+            })
+            .detach();
+            search
+        });
+        if self.locale != Some(locale) {
+            search.update(cx, |input, cx| {
+                input.set_placeholder(t(locale, Text::SearchPolicy), window, cx)
+            });
+            self.locale = Some(locale);
+        }
+        search.clone()
+    }
+
+    fn group(
+        &self,
+        group: &ProxyGroup,
+        names: Vec<&ProxyNode>,
+        all: &[ProxyGroup],
+        locale: Locale,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let collapsed = self.collapsed.contains(&group.name);
+        let key = group.name.clone();
+        let chain = selected_chain(group, all);
+        let header = row()
+            .child(
+                Button::new(SharedString::from(format!("policy-group-{}", group.name)))
+                    .small()
+                    .ghost()
+                    .icon(if collapsed {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronDown
+                    })
+                    .label(group.name.clone())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if !view.collapsed.remove(&key) {
+                            view.collapsed.insert(key.clone());
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(muted(group.kind.clone(), cx).text_size(px(11.)))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(cx.theme().accent_foreground)
+                    .child(chain),
+            );
+        card(cx)
+            .p_2()
+            .gap_2()
+            .child(header)
+            .when(!collapsed, |card| {
+                card.child(
+                    row()
+                        .items_stretch()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(names.into_iter().map(|node| {
+                            node_card(&self.stores, group, node, self.compact, locale, cx)
+                        })),
+                )
+            })
+    }
+}
+
+impl Render for PolicyView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let locale = self.stores.locale(cx);
+        let mut tabs = row().gap_1().flex_none();
+        for (index, label) in [Text::ProxyGroups, Text::ProxyProviders]
+            .into_iter()
+            .enumerate()
+        {
+            let selected = self.show_providers == (index == 1);
+            tabs = tabs.child(
+                Button::new(("policy-tab", index))
+                    .small()
+                    .label(t(locale, label))
+                    .selected(selected)
+                    .custom(control(cx, selected, cx.theme().accent_foreground))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.show_providers = index == 1;
+                        if view.show_providers && view.providers.is_none() {
+                            view.providers = Some(cx.new(|cx| {
+                                ProvidersView::new(ProviderKind::Proxies, view.stores.clone(), cx)
+                            }));
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        let pane = column().size_full().gap_2().min_h_0().child(tabs);
+        if self.show_providers {
+            return pane.children(self.providers.clone());
+        }
+        let search = self.search(locale, window, cx);
+        let snapshot = self.stores.proxies.read(cx).0.clone();
+        let ready = self.stores.settings.read(cx).snapshot.connected
+            && !self.stores.settings.read(cx).snapshot.busy;
+        let all_collapsed = !snapshot.groups.is_empty()
+            && snapshot
+                .groups
+                .iter()
+                .all(|group| self.collapsed.contains(&group.name));
+        let query = search.read(cx).value().trim().to_lowercase();
+        let toggle = Button::new("policy-collapse-all")
+            .small()
+            .ghost()
+            .label(t(
+                locale,
+                if all_collapsed {
+                    Text::ExpandGroups
+                } else {
+                    Text::CollapseGroups
+                },
+            ))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.collapsed.clear();
+                if !all_collapsed {
+                    view.collapsed.extend(
+                        view.stores
+                            .proxies
+                            .read(cx)
+                            .0
+                            .groups
+                            .iter()
+                            .map(|group| group.name.clone()),
+                    );
+                }
+                cx.notify();
+            }));
+        let toolbar = row()
+            .flex_wrap()
+            .gap_1()
+            .flex_none()
+            .child(
+                div().flex_1().min_w(px(180.)).child(
+                    Input::new(&search)
+                        .id("policy-search")
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).xsmall()),
+                ),
+            )
+            .child(toggle)
+            .child(
+                Button::new("policy-sort-latency")
+                    .small()
+                    .ghost()
+                    .label(t(locale, Text::SortByDelay))
+                    .selected(self.sort_by_delay)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.sort_by_delay = !view.sort_by_delay;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("policy-density")
+                    .small()
+                    .ghost()
+                    .label(t(locale, Text::CompactPolicies))
+                    .selected(self.compact)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.compact = !view.compact;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("test-all")
+                    .small()
+                    .icon(IconName::Activity)
+                    .label(t(locale, Text::TestAll))
+                    .disabled(!ready)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.stores.send(AppCommand::TestAllDelays, cx)
+                    })),
+            );
+        let mut groups = column()
+            .id("policy-groups")
+            .gap_2()
+            .min_h_0()
+            .flex_1()
+            .overflow_y_scroll();
+        let mut listed = false;
+        for group in &snapshot.groups {
+            let group_matches = query.is_empty() || group.name.to_lowercase().contains(&query);
+            let mut nodes: Vec<_> = group
+                .nodes
+                .iter()
+                .filter(|node| {
+                    group_matches
+                        || node.name.to_lowercase().contains(&query)
+                        || node.protocol.to_lowercase().contains(&query)
+                })
+                .collect();
+            if !group_matches && nodes.is_empty() {
+                continue;
+            }
+            if self.sort_by_delay {
+                nodes.sort_by_key(|node| node.delay_ms.unwrap_or(u32::MAX));
+            }
+            listed = true;
+            groups = groups.child(self.group(group, nodes, &snapshot.groups, locale, cx));
+        }
+        pane.child(toolbar).child(if listed {
+            groups
+        } else {
+            groups.child(muted(t(locale, Text::NoPolicies), cx))
+        })
+    }
+}
+
+fn selected_chain(group: &ProxyGroup, groups: &[ProxyGroup]) -> String {
+    let mut chain = vec![group.name.as_str()];
+    let mut current = group;
+    while !current.selected.is_empty() && !chain.contains(&current.selected.as_str()) {
+        chain.push(&current.selected);
+        let Some(next) = groups.iter().find(|group| group.name == current.selected) else {
+            break;
+        };
+        current = next;
+    }
+    if chain.len() == 1 {
+        String::new()
+    } else {
+        chain.join(" → ")
+    }
+}
+
+fn node_card(
+    stores: &AppStores,
+    group: &ProxyGroup,
+    node: &ProxyNode,
+    compact: bool,
+    locale: Locale,
+    cx: &App,
+) -> Div {
+    let selected = group.selected == node.name;
+    let state = &stores.settings.read(cx).snapshot;
+    let ready = state.connected && !state.busy;
+    let choose = AppCommand::SelectProxy {
+        group: group.name.clone(),
+        node: node.name.clone(),
+    };
+    let test = AppCommand::TestDelay {
+        name: node.name.clone(),
+    };
+    let select_stores = stores.clone();
+    let test_stores = stores.clone();
+    let key = format!("{}::{}", group.name, node.name);
+    let delay_style = match node.delay_ms {
+        Some(0..150) => cx.theme().success,
+        Some(150..=400) => cx.theme().warning,
+        Some(_) => cx.theme().danger,
+        None => cx.theme().muted_foreground,
+    };
+    let delay = node
+        .delay_ms
+        .map_or("—".into(), |delay| format!("{delay} ms"));
+    row()
+        .gap_0()
+        .w(relative(if compact { 0.235 } else { 0.32 }))
+        .min_w(px(146.))
+        .p_1()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(if selected {
+            cx.theme().primary
+        } else {
+            cx.theme().border
+        })
+        .bg(if selected {
+            cx.theme().accent
+        } else {
+            cx.theme().background
+        })
+        .child(
+            column()
+                .gap_0()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    Button::new(SharedString::from(format!("policy-node-{key}")))
+                        .small()
+                        .ghost()
+                        .disabled(!ready && !selected)
+                        .label(node.name.clone())
+                        .tooltip(node.name.clone())
+                        .child(div().flex_1())
+                        .on_click(move |_, _, cx| select_stores.send(choose.clone(), cx)),
+                )
+                .when(!compact, |body| {
+                    body.child(
+                        muted(node.protocol.clone(), cx)
+                            .text_size(px(10.))
+                            .px_2()
+                            .truncate(),
+                    )
+                }),
+        )
+        .child(mono(delay, cx).text_size(px(11.)).text_color(delay_style))
+        .child(
+            Button::new(SharedString::from(format!("policy-delay-{key}")))
+                .xsmall()
+                .ghost()
+                .icon(IconName::Activity)
+                .tooltip(t(locale, Text::TestDelay))
+                .accessibility_label(t(locale, Text::TestDelay))
+                .disabled(!ready)
+                .on_click(move |_, _, cx| test_stores.send(test.clone(), cx)),
+        )
+}

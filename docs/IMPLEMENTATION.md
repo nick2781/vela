@@ -308,6 +308,9 @@ Rules and Policy expose the controller's rule and proxy providers with counts,
 update times and any reported subscription usage. Each entry can ask Mihomo
 to refresh its source. Real-core tests cover an inline rule provider and a
 file-backed node provider whose entry count changes after refresh.
+The policy group list supports search, expand and collapse, compact density,
+latency sorting, and a resolved selected-group chain. Nodes retain the
+original configuration order when latency sorting is off.
 
 Logs & Tools also includes a Hosts editor. Gale applies these YAML entries
 after profile Merge and JavaScript overrides and displays the effective
@@ -343,6 +346,12 @@ Native smoke tests include reopening a closed main window while Dashboard
 and the core remain active. Real-core tests verify that settings queued just
 before quit are still present after restart.
 
+The packaged macOS app can register and unregister itself with Login Items
+through Apple's Service Management API. Settings shows when approval is
+needed and can open the system controls. A separate temporary bundle verified
+registration and cleanup on this Mac. Automatic opening after a full sign-out
+was not exercised.
+
 Privileged Service and TUN, Wi-Fi automation, system proxy guard, dynamic tray
-policy menus and login startup remain open, along with sustained performance
+policy menus remain open, along with sustained performance
 testing and notarized distribution on Apple Silicon and Intel.

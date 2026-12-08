@@ -251,6 +251,11 @@ pub(super) async fn run(
                 live.publish_settings();
             }
             _ = maintenance.tick() => {
+                if live.settings.login_item != LoginItemStatus::Unavailable
+                    && let Ok(status) = disk(|| Ok(gale_platform::login_item_status())).await
+                {
+                    live.settings.login_item = status;
+                }
                 if let Some(core) = &mut live.core && let Err(error) = core.supervise().await {
                     live.settings.error = Some(error.to_string());
                 }
@@ -312,7 +317,7 @@ async fn initialize(
     let root = options.data_home.map_or_else(data_directory, Ok)?;
     let repo = disk(move || ProfileRepository::open(root)).await?;
     let r = repo.clone();
-    let (snapshot, secret, data_lock, dashboard, desktop) = disk(move || {
+    let (snapshot, secret, data_lock, dashboard, desktop, login_item) = disk(move || {
         let lock = r.acquire_lock()?;
         if r.snapshot()?.profiles.is_empty() {
             let id = r.import(
@@ -331,6 +336,7 @@ async fn initialize(
             lock,
             r.dashboard_placement(),
             r.desktop_preferences(),
+            gale_platform::login_item_status(),
         ))
     })
     .await?;
@@ -424,6 +430,7 @@ async fn initialize(
         settings: SettingsSnapshot {
             dashboard,
             desktop,
+            login_item,
             ..Default::default()
         },
         proxies: ProxySnapshot::default(),
@@ -914,6 +921,13 @@ impl Live {
             AppCommand::Refresh => self.refresh().await?,
             AppCommand::RememberDashboard(placement) => self.remember_dashboard(placement).await?,
             AppCommand::UpdateDesktop(setting) => self.update_desktop(setting).await?,
+            AppCommand::SetLoginItem(enabled) => {
+                self.settings.login_item =
+                    disk(move || gale_platform::set_login_item(enabled)).await?;
+            }
+            AppCommand::OpenLoginItemsSettings => {
+                disk(gale_platform::open_login_items_settings).await?
+            }
         }
         Ok(())
     }

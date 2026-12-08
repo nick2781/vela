@@ -617,6 +617,10 @@ async fn run_mock(
                     AppCommand::SetSystemProxy(enabled) => settings.system_proxy = enabled,
                     AppCommand::SetTun(enabled) => settings.tun = enabled,
                     AppCommand::UpdateDesktop(setting) => settings.desktop.set(setting),
+                    AppCommand::SetLoginItem(enabled) => {
+                        settings.login_item = if enabled { LoginItemStatus::Enabled } else { LoginItemStatus::Disabled };
+                    }
+                    AppCommand::OpenLoginItemsSettings => {}
                     AppCommand::SetLanSharing(enabled) => {
                         settings.lan_proxy = enabled.then(lan::demo).transpose().unwrap_or_default();
                     }

@@ -4,7 +4,28 @@ use gale_domain::GaleError;
 pub mod tray;
 
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod login_item;
+#[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub use login_item::{login_item_status, open_login_items_settings, set_login_item};
+#[cfg(not(target_os = "macos"))]
+pub fn login_item_status() -> gale_domain::LoginItemStatus {
+    gale_domain::LoginItemStatus::Unavailable
+}
+#[cfg(not(target_os = "macos"))]
+pub fn set_login_item(_: bool) -> Result<gale_domain::LoginItemStatus, GaleError> {
+    Err(GaleError::Unavailable(
+        "Login items are unavailable on this platform".into(),
+    ))
+}
+#[cfg(not(target_os = "macos"))]
+pub fn open_login_items_settings() -> Result<(), GaleError> {
+    Err(GaleError::Unavailable(
+        "Login items are unavailable on this platform".into(),
+    ))
+}
 #[cfg(target_os = "macos")]
 pub use macos::PlatformSystemProxy;
 #[cfg(target_os = "windows")]

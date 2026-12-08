@@ -5,6 +5,7 @@ mod hosts;
 mod migration;
 mod network_tools;
 mod palette;
+mod policy;
 mod profile_editor;
 mod requests;
 mod rule_management;
@@ -35,7 +36,7 @@ use gpui_kit::{
 use network_tools::NetworkTools;
 use profile_editor::ProfileEditorView;
 use requests::{OverviewActivity, RequestsView};
-use rule_management::{ProvidersView, RulesView};
+use rule_management::RulesView;
 use telemetry::{TelemetryPanel, rate};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -528,8 +529,7 @@ struct PageView {
     recent: Option<Entity<OverviewActivity>>,
     requests: Option<Entity<RequestsView>>,
     rules: Option<Entity<RulesView>>,
-    policy_providers: Option<Entity<ProvidersView>>,
-    show_policy_providers: bool,
+    policy: Option<Entity<policy::PolicyView>>,
     profile_editor: Option<Entity<ProfileEditorView>>,
     network_tools: Option<Entity<NetworkTools>>,
     migration: Option<Entity<migration::MigrationView>>,
@@ -542,7 +542,6 @@ impl PageView {
     fn new(page: Page, stores: AppStores, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = vec![cx.observe(&stores.settings, |_, _, cx| cx.notify())];
         match page {
-            Page::Policy => subscriptions.push(cx.observe(&stores.proxies, |_, _, cx| cx.notify())),
             Page::Overview => {
                 subscriptions.push(cx.observe(&stores.profiles, |_, _, cx| cx.notify()))
             }
@@ -562,8 +561,8 @@ impl PageView {
             requests: (page == Page::Requests)
                 .then(|| cx.new(|cx| RequestsView::new(stores.clone(), cx))),
             rules: (page == Page::Rules).then(|| cx.new(|cx| RulesView::new(stores.clone(), cx))),
-            policy_providers: None,
-            show_policy_providers: false,
+            policy: (page == Page::Policy)
+                .then(|| cx.new(|cx| policy::PolicyView::new(stores.clone(), cx))),
             profile_editor: (page == Page::Profiles)
                 .then(|| cx.new(|cx| ProfileEditorView::new(stores.clone(), cx))),
             network_tools: (page == Page::Logs)
@@ -754,9 +753,8 @@ impl Render for PageView {
         }
         if !matches!(
             self.page,
-            Page::Requests | Page::Rules | Page::Logs | Page::Profiles
-        ) && !self.show_policy_providers
-        {
+            Page::Requests | Page::Rules | Page::Logs | Page::Profiles | Page::Policy
+        ) {
             content = content.overflow_y_scroll();
         }
         match self.page {
@@ -767,122 +765,7 @@ impl Render for PageView {
                     .children(self.egress.clone())
                     .children(self.recent.clone())
             }
-            Page::Policy => {
-                let mut tabs = row().gap_1().flex_none();
-                for (i, label) in [Text::ProxyGroups, Text::ProxyProviders]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let selected = self.show_policy_providers == (i == 1);
-                    tabs = tabs.child(
-                        Button::new(("policy-tab", i))
-                            .small()
-                            .label(t(locale, label))
-                            .selected(selected)
-                            .custom(control(cx, selected, cx.theme().accent_foreground))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.show_policy_providers = i == 1;
-                                if view.show_policy_providers && view.policy_providers.is_none() {
-                                    view.policy_providers = Some(cx.new(|cx| {
-                                        ProvidersView::new(
-                                            ProviderKind::Proxies,
-                                            view.stores.clone(),
-                                            cx,
-                                        )
-                                    }));
-                                }
-                                cx.notify();
-                            })),
-                    );
-                }
-                content = content.child(tabs);
-                if self.show_policy_providers {
-                    return content
-                        .children(self.policy_providers.clone())
-                        .into_any_element();
-                }
-                let stores = self.stores.clone();
-                content = content.child(
-                    row()
-                        .child(muted(t(locale, Text::PolicyHint), cx))
-                        .child(div().flex_1())
-                        .child(
-                            Button::new("test-all")
-                                .small()
-                                .label(t(locale, Text::TestAll))
-                                .disabled(state.busy)
-                                .on_click(move |_, _, cx| {
-                                    stores.send(AppCommand::TestAllDelays, cx)
-                                }),
-                        ),
-                );
-                for (index, group) in self.stores.proxies.read(cx).0.groups.iter().enumerate() {
-                    let mut nodes = row().flex_wrap();
-                    for (i, node) in group.nodes.iter().enumerate() {
-                        let stores = self.stores.clone();
-                        let g = group.name.clone();
-                        let name = node.name.clone();
-                        let delay_stores = self.stores.clone();
-                        let delay_name = name.clone();
-                        nodes = nodes.child(
-                            column()
-                                .w(px(180.))
-                                .gap_1()
-                                .child(
-                                    Button::new(("node", index * 1000 + i))
-                                        .label(node.name.clone())
-                                        .w_full()
-                                        .selected(group.selected == node.name)
-                                        .on_click(move |_, _, cx| {
-                                            stores.send(
-                                                AppCommand::SelectProxy {
-                                                    group: g.clone(),
-                                                    node: name.clone(),
-                                                },
-                                                cx,
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    row()
-                                        .child(muted(node.protocol.clone(), cx))
-                                        .child(div().flex_1())
-                                        .child(
-                                            mono(
-                                                node.delay_ms
-                                                    .map_or("—".into(), |d| format!("{d} ms")),
-                                                cx,
-                                            )
-                                            .text_sm(),
-                                        ),
-                                )
-                                .child(
-                                    Button::new(("delay", index * 1000 + i))
-                                        .ghost()
-                                        .small()
-                                        .label(t(locale, Text::TestDelay))
-                                        .on_click(move |_, _, cx| {
-                                            delay_stores.send(
-                                                AppCommand::TestDelay {
-                                                    name: delay_name.clone(),
-                                                },
-                                                cx,
-                                            )
-                                        }),
-                                ),
-                        );
-                    }
-                    content = content.child(
-                        card(cx)
-                            .child(
-                                row()
-                                    .child(group.name.clone())
-                                    .child(muted(group.kind.clone(), cx)),
-                            )
-                            .child(nodes),
-                    );
-                }
-            }
+            Page::Policy => content = content.children(self.policy.clone()),
             Page::Requests => content = content.children(self.requests.clone()),
             Page::Rules => content = content.children(self.rules.clone()),
             Page::Profiles => {
@@ -1197,6 +1080,16 @@ impl Render for PageView {
                         locale,
                         cx,
                     ))
+                    .when(cfg!(target_os = "macos"), |content| {
+                        content.child(appearance::login_controls(
+                            &self.stores,
+                            state.login_item,
+                            state.mock,
+                            state.busy,
+                            locale,
+                            cx,
+                        ))
+                    })
                     .child(
                         card(cx)
                             .child(t(locale, Text::Core))
