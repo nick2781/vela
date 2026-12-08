@@ -82,9 +82,10 @@ pub(super) fn facets(
         let selected = facet == kind;
         tabs = tabs.child(
             Button::new(("request-facet", index))
-                .xsmall()
+                .small()
                 .flex_1()
                 .min_w_0()
+                .text_size(px(13.5))
                 .label(t(locale, label))
                 .selected(selected)
                 .custom(segment_control(cx, selected))
@@ -120,7 +121,7 @@ pub(super) fn facets(
     column()
         .id("request-facets")
         .gap_1()
-        .w(px(150.))
+        .w(px(174.))
         .h_full()
         .flex_none()
         .p_2()
@@ -185,10 +186,11 @@ fn facet_button(
     cx: &App,
 ) -> Button {
     Button::new(id)
-        .xsmall()
-        .h(px(30.))
+        .small()
+        .h(px(34.))
         .w_full()
         .overflow_hidden()
+        .text_size(px(13.5))
         .icon(icon)
         .accessibility_label(label.clone())
         .label(label.clone())
@@ -199,7 +201,7 @@ fn facet_button(
         .child(
             data_text(count.to_string(), cx)
                 .flex_none()
-                .text_size(px(12.))
+                .text_size(px(13.))
                 .text_color(cx.theme().muted_foreground),
         )
 }
@@ -216,16 +218,17 @@ pub(super) struct DetailedColumns {
 impl DetailedColumns {
     pub(super) fn new(width: Pixels) -> Self {
         Self {
-            process: width >= px(350.),
-            protocol: width >= px(415.),
-            policy: width >= px(485.),
-            traffic: width >= px(540.),
-            rule: width >= px(690.),
+            process: width >= px(390.),
+            protocol: width >= px(465.),
+            policy: width >= px(545.),
+            traffic: width >= px(620.),
+            rule: width >= px(760.),
         }
     }
 
     pub(super) fn header(self, locale: Locale, cx: &App) -> Div {
         self.grid(|text| div().child(t(locale, text)), cx)
+            .text_size(px(13.))
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().list_head)
@@ -298,32 +301,32 @@ impl DetailedColumns {
 
     fn grid(self, cell: impl Fn(Text) -> Div, cx: &App) -> Div {
         row()
-            .h(px(31.))
+            .h(px(36.))
             .w_full()
             .flex_none()
             .px_2p5()
             .gap_2()
-            .text_size(px(12.5))
+            .text_size(px(14.))
             .bg(cx.theme().colors.list)
-            .child(cell(Text::Started).w(px(60.)).flex_none())
+            .child(cell(Text::Started).w(px(68.)).flex_none())
             .child(cell(Text::Host).flex_1().min_w_0().truncate())
             .when(self.process, |row| {
-                row.child(cell(Text::Process).w(px(79.)).flex_none().truncate())
+                row.child(cell(Text::Process).w(px(96.)).flex_none().truncate())
             })
             .when(self.protocol, |row| {
-                row.child(cell(Text::Protocol).w(px(54.)).flex_none().truncate())
+                row.child(cell(Text::Protocol).w(px(60.)).flex_none().truncate())
             })
             .when(self.policy, |row| {
-                row.child(cell(Text::Policy).w(px(80.)).flex_none().truncate())
+                row.child(cell(Text::Policy).w(px(90.)).flex_none().truncate())
             })
             .when(self.rule, |row| {
-                row.child(cell(Text::Rule).w(px(73.)).flex_none().truncate())
+                row.child(cell(Text::Rule).w(px(82.)).flex_none().truncate())
             })
             .when(self.traffic, |row| {
-                row.child(cell(Text::Upload).w(px(68.)).flex_none().text_right())
+                row.child(cell(Text::Upload).w(px(78.)).flex_none().text_right())
             })
-            .child(cell(Text::Download).w(px(68.)).flex_none().text_right())
-            .child(cell(Text::Elapsed).w(px(56.)).flex_none().text_right())
+            .child(cell(Text::Download).w(px(78.)).flex_none().text_right())
+            .child(cell(Text::Elapsed).w(px(62.)).flex_none().text_right())
     }
 }
 

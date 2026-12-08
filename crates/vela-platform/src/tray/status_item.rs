@@ -118,19 +118,20 @@ fn fill_polygon(origin: NSPoint, size: NSSize, points: &[(f64, f64)]) {
 }
 
 fn status_image(mode: OutboundMode, rates: Option<(&str, &str)>) -> (Retained<NSImage>, f64) {
-    // Fill the standard 22pt macOS menu bar height so the Vela mark matches neighboring icons.
+    // Follow Apple macOS Menu Bar HIG: 22pt bar height with a ~16pt optical glyph
+    // vertically centered on the same y≈3..19pt baseline as standard system/app icons.
     let height = 22.0;
-    let logo_origin = NSPoint::new(0.5, 2.25);
-    let logo_size = NSSize::new(24.5, 17.5);
-    // Overlay the mode badge directly on the bottom-right corner of the sail.
+    let logo_origin = NSPoint::new(0.5, 4.0);
+    let logo_size = NSSize::new(19.0, 14.0);
+    // Overlay a compact mode badge on the bottom-right corner aligned with the 3pt baseline.
     let tile = NSRect::new(
-        NSPoint::new(logo_origin.x + logo_size.width - 9.0, 0.75),
-        NSSize::new(9.5, 9.5),
+        NSPoint::new(logo_origin.x + logo_size.width - 7.5, 2.75),
+        NSSize::new(8.5, 8.5),
     );
     let badge_end = (logo_origin.x + logo_size.width).max(tile.origin.x + tile.size.width);
-    let rate_x = badge_end + 6.0;
+    let rate_x = badge_end + 5.5;
     let lines = rates.map(|(upload, download)| {
-        let font = NSFont::monospacedDigitSystemFontOfSize_weight(9.5, 0.15);
+        let font = NSFont::monospacedDigitSystemFontOfSize_weight(9.0, 0.15);
         // Reserve a fixed slot matching the widest rate string so menu bar width never jitters.
         let fixed_slot = with_font("888.8 MiB/s", &font).size().width.ceil();
         let rendered = [with_font(upload, &font), with_font(download, &font)];
@@ -148,7 +149,7 @@ fn status_image(mode: OutboundMode, rates: Option<(&str, &str)>) -> (Retained<NS
             OutboundMode::Rule => "R",
             OutboundMode::Global => "G",
         },
-        &NSFont::systemFontOfSize_weight(7.5, 0.25),
+        &NSFont::systemFontOfSize_weight(6.75, 0.25),
     );
     let handler = RcBlock::new(move |_: NSRect| {
         let Some(context) = NSGraphicsContext::currentContext() else {
@@ -170,13 +171,13 @@ fn status_image(mode: OutboundMode, rates: Option<(&str, &str)>) -> (Retained<NS
         NSColor::blackColor().setFill();
         context.setCompositingOperation(NSCompositingOperation::DestinationOut);
         let halo = NSRect::new(
-            NSPoint::new(tile.origin.x - 1.25, (tile.origin.y - 1.25).max(0.0)),
-            NSSize::new(tile.size.width + 2.5, tile.size.height + 2.5),
+            NSPoint::new(tile.origin.x - 1.0, (tile.origin.y - 1.0).max(0.0)),
+            NSSize::new(tile.size.width + 2.0, tile.size.height + 2.0),
         );
-        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(halo, 3.2, 3.2).fill();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(halo, 2.8, 2.8).fill();
         context.setCompositingOperation(NSCompositingOperation::SourceOver);
-        NSColor::colorWithWhite_alpha(0., 0.88).setFill();
-        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(tile, 2.2, 2.2).fill();
+        NSColor::colorWithWhite_alpha(0., 0.86).setFill();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(tile, 2.0, 2.0).fill();
         context.setCompositingOperation(NSCompositingOperation::DestinationOut);
         let text = glyph.size();
         glyph.drawAtPoint(NSPoint::new(

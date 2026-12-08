@@ -1,62 +1,65 @@
 # Vela
 
-**Vela** 是一款基于 **Mihomo（Clash.Meta）** 内核打造的原生桌面代理与网络观测客户端，提供接近 Surge 风格的简洁界面、实时流量可视化与高效日常代理控制体验。
+**Vela** is a native desktop proxy and network observability client powered by **Mihomo (Clash.Meta)**, featuring a clean Surge-inspired interface, real-time traffic visualization, and effortless everyday proxy control.
 
-> 当前已完成 **macOS（Apple Silicon / Intel）** 主力可用构建与打包；Windows 端正在持续适配中。
-
----
-
-## 核心产品功能
-
-### 1. 灵活的代理与网络接管
-- **出站模式一键切换**：随时在「按规则代理（Rule）」「全局代理（Global）」「直接连接（Direct）」之间切换，支持主窗口标题栏、菜单栏与命令面板多处操作。
-- **系统代理与忽略列表（Bypass）**：独立控制 macOS 系统代理，支持自动恢复原始代理配置、开启「系统代理守护」防篡改，并可自定义不经代理的域名、通配符与内网 CIDR 忽略列表。
-- **增强模式（TUN）**：通过独立开关按需开启基于 Mihomo TUN 的全局接管；内置特权服务安装、更新/重装与卸载管理，无需以管理员身份运行主界面。
-- **Wi-Fi 与网络自动联动**：支持按当前 Wi-Fi SSID、默认网关 IP 或网络服务自动切换出站模式与系统代理开关，并支持一键填入当前网络环境。
-
-### 2. 策略组管理与节点测速
-- **清晰直观的策略视图**：分组展示所有策略组与解析后的实际代理链，支持按名称/协议实时搜索、一键全部展开/折叠、按延迟排序、紧凑视图切换，以及单节点/全量并发延迟测试。
-- **节点提供器（Proxy Providers）**：查看订阅节点数、流量用量与更新时间，支持按需刷新。
-
-### 3. 实时流量观测与独立监控面板（Dashboard）
-- **活动总览（Activity）**：实时展示上下行速率、累计流量、活跃连接数、内核内存占用与 1 分钟 / 5 分钟吞吐曲线。
-- **实时请求与详情检查器（Requests）**：支持活跃/历史请求检索（`host:` / `process:` / `rule:` / `policy:`）、暂停刷新、单条/一键断开连接；右侧详情面板展示命中规则、代理链、源/目标地址、流量统计，并可一键复制地址或生成规则草稿。
-- **独立监控面板窗口（Dashboard）**：支持独立打开与窗口置顶，默认直达实时请求流，提供按**进程 / 域名 / 策略**的实时流量排行、DNS 诊断与日志视图；点击菜单栏「流量排行」中的进程可直接锁定该进程的活跃连接。
-
-### 4. 规则管理、测试与导出
-- **规则浏览与筛选**：按类型与关键词快速检索生效规则，清晰区分直连、拒绝与代理策略，同时支持查看和更新规则提供器（Rule Providers）。
-- **规则测试器（Rule Tester）**：输入任意域名或 IP，立即预览命中的规则与目标策略。
-- **规则导出**：支持将当前规则列表或筛选结果导出为标准 YAML 规则文件。
-
-### 5. 配置管理、覆写编辑与迁移
-- **多配置管理**：支持导入 HTTP(S) 订阅链接（含用量与到期信息展示）、本地 YAML 文件及 `clash://` / `vela://` 订阅链接确认导入，支持配置重命名、刷新、启用与**一键导出 YAML**。
-- **内置配置与覆写编辑器**：同屏编辑配置 YAML、全局/单配置 YAML 合并覆写、JavaScript 覆写脚本与只读生效配置预览；保存前自动校验并展示报错定位，校验不通过时保留原运行配置。
-- **从 Clash Verge Rev 迁移**：支持只读扫描并一键导入现有 Clash Verge Rev 的配置与覆写，不修改原软件目录。
-
-### 6. 网络诊断工具与局域网共享
-- **出口 IP 与服务检测**：通过本地代理检测当前出口 IP、地理位置、ASN 及常见服务端点连通状态。
-- **局域网共享（LAN Sharing）**：一键开启带独立认证凭据的局域网 HTTP 代理并生成二维码，方便手机等局域网设备扫码接入。
-- **DNS、本地 Hosts 与运行日志**：内置 DNS 解析查询、FakeIP/DNS 缓存清理、本地 Hosts 覆写编辑，以及支持级别过滤、搜索与导出的实时运行日志。
-
-### 7. 原生 macOS 体验与快捷操作
-- **原生菜单栏常驻**：状态栏图标以 `D / R / G` 角标显示当前出站模式，右侧实时显示双行上下行速率（可隐藏）；关闭主窗口后自动驻留后台并可按偏好隐藏 Dock 图标。
-- **明暗主题与中英双语**：内置浅色 / 深色主题（支持跟随系统）与简体中文 / English 实时切换。
-- **效率快捷键与自更新**：`⌘K` 唤起全局命令面板、`⌘,` 打开设置、`⌘⇧D` 打开监控面板；支持应用内检查与更新 Vela 版本，以及在设置中切换/下载 Mihomo 正式版、Alpha 版或自定义内核。
+> Built primarily for **macOS (Apple Silicon & Intel)** with signed, ready-to-use DMG releases; Windows support is in active development.
 
 ---
 
-## 快速上手（macOS）
+## Key Features
 
-1. 前往 [GitHub Releases](https://github.com/nick2781/vela/releases) 下载对应架构的安装包（Apple Silicon 选 `macos-arm64.dmg`，Intel 选 `macos-x64.dmg`）。
-2. 打开 DMG 并将 **Vela** 拖入「应用程序（Applications）」。安装包已内置 Mihomo 内核，启动后会自动运行。
-3. 打开「配置（Profiles）」导入你的订阅链接或本地 YAML 文件，或前往「设置（Settings）」从 Clash Verge Rev 一键导入，启用后即可在「策略（Policy）」中选择节点。
-4. 在顶部标题栏或菜单栏打开「系统代理」或「增强模式（TUN）」即可开始使用。
+### 1. Flexible Proxy & Traffic Routing
+- **Instant Outbound Mode Switching**: Switch between **Rule**, **Global**, and **Direct** modes from the window toolbar, menu bar, or command palette (`⌘K`).
+- **System Proxy & Bypass Lists**: Toggle macOS System Proxy with automatic restoration on exit, optional **System Proxy Guard** to prevent external tampering, and customizable bypass lists for domains, wildcards, and private CIDRs.
+- **Enhanced Mode (TUN)**: Enable Mihomo TUN full-device traffic capture on demand, with built-in privileged helper installation, updates, and uninstallation—no need to run the UI as root.
+- **Network Automation**: Automatically switch outbound mode and System Proxy based on your current Wi-Fi SSID, default gateway IP, or active network service, with one-click capture of your current network environment.
+
+### 2. Policy Groups & Latency Testing
+- **Clear Policy View**: Inspect all policy groups and resolved proxy chains, search by name or protocol, expand/collapse all groups, sort by latency, switch compact layouts, and run single-node or concurrent batch delay tests.
+- **Proxy Providers**: Monitor provider node counts, traffic usage, and timestamps with on-demand refreshes.
+- **Quick Override Controls**: Jump directly into policy override editing or reset overrides with confirmation.
+
+### 3. Live Traffic Observability & Standalone Dashboard
+- **Activity Overview**: Real-time upload/download speeds, cumulative totals, active connections, core memory usage, and 1-minute / 5-minute throughput charts.
+- **Requests & Inspector**: Search active and closed connections (`host:`, `process:`, `rule:`, `policy:`), pause live updates, close individual or all connections, and inspect matched rules, proxy chains, endpoints, and traffic—plus one-click address copy and rule draft generation.
+- **Standalone Dashboard Window (`⌘⇧D`)**: Open as an independent or always-on-top window focused on live requests, **Process / Domain / Policy** traffic rankings, DNS tools, and logs. Click any active process from the menu bar to jump straight to its connections.
+
+### 4. Rule Management, Testing & Import / Export
+- **Browse & Filter**: Quickly filter active rules by type or keyword, clearly distinguishing direct, reject, and proxy policies, alongside Rule Provider management.
+- **Rule Tester**: Enter any domain or IP to immediately preview the matched rule and target policy.
+- **Import, Export & Clear**: Import rules directly into your active configuration, clear imported rules cleanly, or export all or filtered rules to standard Mihomo YAML.
+
+### 5. Profile Management, Overrides & Migration
+- **Multi-Profile Workspace**: Import HTTP(S) subscriptions (with quota and expiry display), local YAML files, or `clash://` / `vela://` subscription links. Rename, refresh, activate, reset overrides, or **export the full effective profile YAML** (including merged rules and policies).
+- **Built-in Profile & Override Editor**: Edit base YAML, global/per-profile YAML merge overrides, and JavaScript override scripts side-by-side with a live read-only effective config preview. Automatically validates via Mihomo before applying and preserves the last working config if validation fails.
+- **Import from Clash Verge Rev**: Read-only scan and one-click import of existing Clash Verge Rev profiles and overrides without modifying Clash Verge Rev's files.
+
+### 6. Network Diagnostics & LAN Sharing
+- **Egress IP & Service Probe**: Verify your active exit IP, geolocation, ASN, and reachability to common endpoints through the local proxy.
+- **LAN Sharing**: Share an authenticated local HTTP proxy on your LAN with a QR code for quick mobile setup.
+- **DNS, Local Hosts & Logs**: Built-in DNS lookup, FakeIP/DNS cache flushing, local Hosts override editing, and searchable, filterable, exportable live logs.
+
+### 7. Native macOS Experience & Seamless Updates
+- **Menu Bar Status Item**: Displays the Vela icon with an overlaid `D / R / G` mode badge and optional live dual-line upload/download rates. Automatically hides from the Dock when the main window closes while keeping the full top-left macOS application menu whenever the main window is open.
+- **Light / Dark Themes & Bilingual UI**: High-contrast Light and Dark themes (with automatic System matching) and instant English / Simplified Chinese switching.
+- **Keyboard Shortcuts & Automatic Updates**: `⌘K` Command Palette, `⌘,` Settings, `⌘⇧D` Dashboard, `⌘W` Close Window. Periodically checks for updates in the background, pre-downloads and verifies releases with a live progress bar and release notes, and restores your active proxy, Enhanced Mode, outbound mode, and Dashboard state automatically after restart.
 
 ---
 
-## 开发者与文档
+## Getting Started (macOS)
 
-- [架构设计与实施进度](docs/SPEC.md)
-- [开发规范与验收记录](AGENTS.md) · [详细验证记录](docs/IMPLEMENTATION.md)
-- 本地离线演示：`cargo run --locked -p vela-app -- --mock`
-- 构建 macOS DMG：`bash scripts/package-macos.sh arm64`
+1. Download the latest DMG for your Mac from [GitHub Releases](https://github.com/nick2781/vela/releases):
+   - Apple Silicon (M1/M2/M3/M4): `Vela-<version>-macos-arm64.dmg`
+   - Intel: `Vela-<version>-macos-x64.dmg`
+2. Open the DMG and drag **Vela** into **Applications**. The Mihomo core is bundled and starts automatically on launch.
+3. Open **Profiles** to import your subscription URL or local YAML file (or go to **Settings** to import from Clash Verge Rev), then choose your nodes in **Policy**.
+4. Enable **System Proxy** or **Enhanced Mode (TUN)** from the toolbar or menu bar.
+
+---
+
+## Development & Documentation
+
+- [Architecture & Specification](docs/SPEC.md)
+- [Engineering Guidelines](AGENTS.md) · [Implementation Notes](docs/IMPLEMENTATION.md)
+- Run offline mock demo: `cargo run --locked -p vela-app -- --mock`
+- Package macOS DMG locally: `bash scripts/package-macos.sh arm64` (or `x86_64`)

@@ -254,7 +254,7 @@ impl RequestsView {
                     },
                     cx,
                 )
-                .text_size(px(12.5))
+                .text_size(px(13.5))
                 .text_color(cx.theme().muted_foreground),
             )
             .child(
@@ -807,7 +807,7 @@ fn inspector(
             .when(dashboard, |content| {
                 let mut content = content.child(div().h(px(1.)).bg(cx.theme().border)).child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(t(locale, Text::SocketDetails)),
                 );
