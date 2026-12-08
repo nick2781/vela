@@ -326,39 +326,49 @@ async fn initialize(
     let root = options.data_home.map_or_else(data_directory, Ok)?;
     let repo = disk(move || ProfileRepository::open(root)).await?;
     let r = repo.clone();
-    let (snapshot, secret, data_lock, dashboard, desktop, login_item, mut core_preference) =
-        disk(move || {
-            let lock = r.acquire_lock()?;
-            if r.snapshot()?.profiles.is_empty() {
-                let id = r.import(
-                    "Direct".into(),
-                    "builtin".into(),
-                    DownloadedProfile {
-                        yaml: DIRECT_PROFILE.into(),
-                        subscription: None,
-                    },
-                )?;
-                r.select(&id)?;
-            }
-            Ok((
-                r.snapshot()?,
-                r.controller_secret()?,
-                lock,
-                r.dashboard_placement(),
-                r.desktop_preferences(),
-                gale_platform::login_item_status(),
-                r.core_preference(),
-            ))
-        })
-        .await?;
     let proxy = Arc::new(PlatformSystemProxy::default());
-    let recovery_error = {
-        let repo = repo.clone();
-        let proxy = proxy.clone();
-        disk(move || restore_proxy(proxy.as_ref(), &repo))
-            .await
-            .err()
-    };
+    let recovery = proxy.clone();
+    let (
+        snapshot,
+        secret,
+        data_lock,
+        dashboard,
+        desktop,
+        login_item,
+        mut core_preference,
+        recovery_error,
+    ) = disk(move || {
+        let lock = r.acquire_lock()?;
+        let recovery_error = restore_proxy(recovery.as_ref(), &r).err();
+        if let Some(error) = &recovery_error {
+            tracing::warn!(%error, "could not recover system proxy settings on startup");
+        }
+        if r.recover_index()? {
+            tracing::warn!("restored the profile index from its backup");
+        }
+        if r.snapshot()?.profiles.is_empty() {
+            let id = r.import(
+                "Direct".into(),
+                "builtin".into(),
+                DownloadedProfile {
+                    yaml: DIRECT_PROFILE.into(),
+                    subscription: None,
+                },
+            )?;
+            r.select(&id)?;
+        }
+        Ok((
+            r.snapshot()?,
+            r.controller_secret()?,
+            lock,
+            r.dashboard_placement(),
+            r.desktop_preferences(),
+            gale_platform::login_item_status(),
+            r.core_preference(),
+            recovery_error,
+        ))
+    })
+    .await?;
     tx.profiles.send_replace(Arc::new(snapshot));
     let explicit_core = options.core_path.is_some();
     if options.alpha {

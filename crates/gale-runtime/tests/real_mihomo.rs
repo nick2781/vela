@@ -765,15 +765,22 @@ async fn restores_macos_proxy_after_runtime_is_dropped() -> Result<(), Box<dyn s
         }
         // Drop the runtime without sending its normal quit command.
         drop(engine);
-        tokio::time::timeout(Duration::from_secs(3), async {
+        let lock = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                if repo.acquire_lock().is_ok() {
-                    break;
+                if let Ok(lock) = repo.acquire_lock() {
+                    break lock;
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         })
         .await?;
+        let id = repo.snapshot()?.selected.ok_or("no active profile")?;
+        repo.rename(&id, "Changed after backup")?;
+        let index_path = root.join("profiles.json");
+        let backup_path = root.join("profiles.json.bak");
+        let backup = std::fs::read(&backup_path)?;
+        std::fs::write(&index_path, b"incomplete json")?;
+        drop(lock);
         let restarted = start()?;
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -781,9 +788,22 @@ async fn restores_macos_proxy_after_runtime_is_dropped() -> Result<(), Box<dyn s
         )
         .await??;
         let restored = repo.proxy_journal()?.is_none() && read_macos_proxy()? == before;
+        let profile_recovered = std::fs::read(index_path)? == backup
+            && std::fs::read(backup_path)? == backup
+            && restarted.handle.profiles.borrow().selected.as_ref() == Some(&id)
+            && restarted
+                .handle
+                .profiles
+                .borrow()
+                .profiles
+                .first()
+                .is_some_and(|p| p.name == "Direct");
         restarted.handle.shutdown().await;
         if !restored {
             return Err("startup did not recover the original system proxy preferences".into());
+        }
+        if !profile_recovered {
+            return Err("startup did not recover the active profile from its index backup".into());
         }
         Ok(())
     }

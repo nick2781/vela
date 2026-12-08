@@ -359,6 +359,11 @@ own endpoint and leaves settings that were changed elsewhere alone. A native
 test stops the runtime without its regular shutdown and verifies that the
 next start recovers the original system proxy settings.
 
+Startup restores the system proxy before reading the profile index. If the
+index is missing or malformed, Gale restores it from a valid local backup
+that still references existing profiles. Gale retains a damaged primary
+file for recovery and keeps the usable backup intact.
+
 System Proxy Guard is opt-in and runs while the local proxy is connected and
 enabled. It checks the active macOS network services every five seconds and
 reapplies missing settings. Gale saves new values from other apps before

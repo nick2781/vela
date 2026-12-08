@@ -420,11 +420,59 @@ impl ProfileRepository {
     }
     fn index(&self) -> Result<Index, GaleError> {
         match fs::read(self.root.join("profiles.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|_| invalid("invalid profile index; restore profiles.json.bak")),
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|_| invalid("invalid profile index"))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Index::default()),
             Err(e) => Err(io(e)),
         }
+    }
+
+    /// Repair the primary index on startup while holding the data directory lock.
+    pub fn recover_index(&self) -> Result<bool, GaleError> {
+        let path = self.root.join("profiles.json");
+        let primary = match fs::read(&path) {
+            Ok(bytes) if serde_json::from_slice::<Index>(&bytes).is_ok() => return Ok(false),
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(io(error)),
+        };
+        let backup = match fs::read(path.with_extension("json.bak")) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && primary.is_none() => {
+                return Ok(false);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(invalid("the profile index is damaged and has no backup"));
+            }
+            Err(error) => return Err(io(error)),
+        };
+        let index = serde_json::from_slice::<Index>(&backup)
+            .map_err(|_| invalid("the profile index and its backup are both invalid"))?;
+        let mut ids = std::collections::HashSet::new();
+        for profile in &index.profiles {
+            let source = self.profile_path(&profile.id, "yaml")?;
+            if !ids.insert(&profile.id) || !source.is_file() {
+                return Err(invalid(
+                    "the profile index backup references missing or duplicate profiles",
+                ));
+            }
+        }
+        if index.selected.as_ref().is_some_and(|id| !ids.contains(id)) {
+            return Err(invalid(
+                "the profile index backup has no record for its active profile",
+            ));
+        }
+        ensure_destination(&path)?;
+        if let Some(primary) = primary {
+            let corrupt = self
+                .root
+                .join(format!("profiles.corrupt-{}.json", Uuid::new_v4()));
+            write_atomic(&corrupt, &primary)?;
+        }
+        // Replacing the primary directly preserves the usable backup.
+        replace(&path, &backup)?;
+        Ok(true)
     }
     fn save(&self, index: &Index) -> Result<(), GaleError> {
         write_atomic(
@@ -748,6 +796,24 @@ mod tests {
             assert!(write_atomic(&link.join("new.yaml"), b"do not write").is_err());
             assert_eq!(fs::read_dir(&protected)?.count(), 0);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_index_backup_is_never_written_over_the_primary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let repository = ProfileRepository::open(dir.path().join("gale"))?;
+        let _lock = repository.acquire_lock()?;
+        let path = repository.root.join("profiles.json");
+        fs::write(&path, b"incomplete json")?;
+        assert!(repository.recover_index().is_err());
+        let backup = path.with_extension("json.bak");
+        let id = Uuid::new_v4().to_string();
+        let index = json!({"profiles": [{"id": id, "name": "Missing", "source": "builtin", "subscription": null}], "selected": id});
+        fs::write(backup, serde_json::to_vec(&index)?)?;
+        assert!(repository.recover_index().is_err());
+        assert_eq!(fs::read(&path)?, b"incomplete json");
         Ok(())
     }
 }
