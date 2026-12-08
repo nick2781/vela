@@ -201,9 +201,12 @@ fn install_application_menu(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &Minimize, cx| {
-        if let Some(window) = cx.active_window() {
+        let Some(window) = frontmost_window(cx) else {
+            return;
+        };
+        cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, _| window.minimize_window());
-        }
+        });
     });
     cx.bind_keys([
         KeyBinding::new("cmd-h", HideVela, None),
@@ -223,6 +226,13 @@ fn install_application_menu(cx: &mut App) {
     .detach();
 }
 
+fn frontmost_window(cx: &App) -> Option<AnyWindowHandle> {
+    vela_ui::stores::active_window(cx)
+        .or_else(|| cx.active_window())
+        .or_else(|| cx.window_stack().and_then(|stack| stack.into_iter().next()))
+        .or_else(|| cx.windows().into_iter().last())
+}
+
 fn open_main(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<MainWindow>)>> {
     cx.global_mut::<MainHandle>().opening = true;
     #[cfg(target_os = "macos")]
@@ -231,7 +241,7 @@ fn open_main(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<MainWindow>)>
     gpui_kit::open_window(window_options(false, cx), cx, move |window, cx| {
         window.set_window_title("Vela");
         vela_ui::stores::track_window_visibility(window, cx);
-        cx.new(|cx| MainWindow::new(stores, cx))
+        cx.new(|cx| MainWindow::new(stores, window, cx))
     })
 }
 
@@ -387,15 +397,23 @@ fn main() -> Result<()> {
         }).detach();
         cx.on_action(|_: &Quit, cx| request_quit(cx));
         cx.on_action(|_: &RestartForAppUpdate, cx| request_quit(cx));
-        cx.on_action(|_: &Dashboard, cx| open_dashboard(cx));
-        cx.on_action(|_: &OpenMainWindow, cx| show_main(cx));
-        cx.on_action(|_: &Settings, cx| show_main_menu(MainMenuAction::Settings, cx));
-        cx.on_action(|_: &AboutVela, cx| show_main_menu(MainMenuAction::About, cx));
-        cx.on_action(|_: &CheckForUpdates, cx| show_main_menu(MainMenuAction::Updates, cx));
+        cx.on_action(|_: &Dashboard, cx| cx.defer(open_dashboard));
+        cx.on_action(|_: &OpenMainWindow, cx| cx.defer(show_main));
+        cx.on_action(|_: &Settings, cx| {
+            cx.defer(|cx| show_main_menu(MainMenuAction::Settings, cx));
+        });
+        cx.on_action(|_: &AboutVela, cx| {
+            cx.defer(|cx| show_main_menu(MainMenuAction::About, cx));
+        });
+        cx.on_action(|_: &CheckForUpdates, cx| {
+            cx.defer(|cx| show_main_menu(MainMenuAction::Updates, cx));
+        });
         cx.on_action(|_: &CloseWindow, cx| {
-            let Some(active) = cx.active_window() else { return };
-            vela_ui::save_dashboard_placement(cx);
-            let _ = active.update(cx, |_, window, _| window.remove_window());
+            let Some(active) = frontmost_window(cx) else { return };
+            cx.defer(move |cx| {
+                vela_ui::save_dashboard_placement(cx);
+                let _ = active.update(cx, |_, window, _| window.remove_window());
+            });
         });
         cx.bind_keys([
             KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None),
@@ -462,7 +480,7 @@ fn main() -> Result<()> {
                 let dock_hidden_when_closed = true;
                 cx.update(|cx| cx.dispatch_action(&Settings));
                 cx.background_executor().timer(Duration::from_millis(500)).await;
-                cx.update(|cx| {
+                let (revision, windows, connected, reopened, settings_open, stress_ok, status_item_ok, dock_ok, theme_ok) = cx.update(|cx| {
                     let stores = cx.global::<AppStores>();
                     let revision = stores.telemetry.read(cx).0.revision;
                     let windows = cx.windows().len();
@@ -491,10 +509,20 @@ fn main() -> Result<()> {
                         (stores.connections.read(cx).0.history.len() == vela_domain::CONNECTION_CAPACITY
                             && stores.logs.read(cx).0.entries.len() == vela_domain::LOG_CAPACITY
                             && stores.proxies.read(cx).0.groups.first().is_some_and(|group| group.nodes.len() == 200));
-                    if revision >= 3 && windows == 2 && connected && reopened && settings_open && stress_ok && status_item_ok && dock_ok && theme_ok {
+                    if let Some(handle) = cx.global::<MainHandle>().handle {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            window.dispatch_action(CloseWindow.boxed_clone(), cx);
+                        });
+                    }
+                    (revision, windows, connected, reopened, settings_open, stress_ok, status_item_ok, dock_ok, theme_ok)
+                });
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                cx.update(|cx| {
+                    let close_action_ok = cx.windows().len() == 1;
+                    if revision >= 3 && windows == 2 && connected && reopened && settings_open && stress_ok && status_item_ok && dock_ok && theme_ok && close_action_ok {
                         result.store(true, Ordering::Relaxed);
-                        tracing::info!(revision, windows, connected, reopened, settings_open, status_item_ok, dock_ok, theme_ok, stress = cli.mock_stress, "native smoke passed: seven pages, themes, locales, shared telemetry, and reopening Settings");
-                    } else { tracing::error!(revision, windows, connected, reopened, settings_open, stress_ok, status_item_ok, dock_ok, theme_ok, "native smoke failed"); }
+                        tracing::info!(revision, windows, connected, reopened, settings_open, status_item_ok, dock_ok, theme_ok, close_action_ok, stress = cli.mock_stress, "native smoke passed: seven pages, themes, locales, shared telemetry, CloseWindow, and reopening Settings");
+                    } else { tracing::error!(revision, windows, connected, reopened, settings_open, stress_ok, status_item_ok, dock_ok, theme_ok, close_action_ok, "native smoke failed"); }
                     request_quit(cx);
                 });
             }

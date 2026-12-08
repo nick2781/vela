@@ -1,5 +1,7 @@
 use crate::i18n::Locale;
-use gpui_kit::{App, AppContext, Entity, Global, Window, WindowId, component::theme::ThemeMode};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, Entity, Global, Window, WindowId, component::theme::ThemeMode,
+};
 use std::collections::HashSet;
 use std::sync::Arc;
 use vela_domain::*;
@@ -8,6 +10,7 @@ use vela_runtime::RuntimeHandle;
 #[derive(Default)]
 struct UiActivity {
     visible: HashSet<WindowId>,
+    active: Option<AnyWindowHandle>,
 }
 impl Global for UiActivity {}
 
@@ -15,12 +18,31 @@ fn views_visible(cx: &App) -> bool {
     !cx.global::<UiActivity>().visible.is_empty()
 }
 
+pub fn active_window(cx: &App) -> Option<AnyWindowHandle> {
+    let windows = cx.windows();
+    cx.try_global::<UiActivity>()
+        .and_then(|activity| activity.active)
+        .filter(|handle| windows.contains(handle))
+}
+
+pub fn record_window_activation(window: &Window, cx: &mut App) {
+    let handle = window.window_handle();
+    let activity = cx.global_mut::<UiActivity>();
+    if window.is_window_active() {
+        activity.active = Some(handle);
+    } else if activity.active == Some(handle) {
+        activity.active = None;
+    }
+}
+
 pub fn track_window_visibility(window: &mut Window, cx: &mut App) {
-    let id = window.window_handle().window_id();
+    let handle = window.window_handle();
+    let id = handle.window_id();
     let desktop = cx.global::<AppStores>().settings.read(cx).snapshot.desktop;
     if desktop.theme == ThemePreference::System {
         crate::windows::apply_theme(ThemeMode::from(window.appearance()), cx);
     }
+    record_window_activation(window, cx);
     if window.is_visible() {
         let activity = cx.global_mut::<UiActivity>();
         let was_hidden = activity.visible.is_empty();
@@ -46,6 +68,9 @@ pub fn track_window_visibility(window: &mut Window, cx: &mut App) {
                 }
             } else {
                 activity.visible.remove(&id);
+                if activity.active == Some(handle) {
+                    activity.active = None;
+                }
             }
         })
         .detach();

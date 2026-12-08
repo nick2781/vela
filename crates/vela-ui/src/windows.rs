@@ -326,8 +326,11 @@ pub struct MainWindow {
     _subscriptions: Vec<Subscription>,
 }
 impl MainWindow {
-    pub fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
+    pub fn new(stores: AppStores, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
+            cx.observe_window_activation(window, |_, window, cx| {
+                crate::stores::record_window_activation(window, cx);
+            }),
             cx.observe(&stores.settings, |_, _, cx| cx.notify()),
             cx.observe(&stores.telemetry, |view, telemetry, cx| {
                 let count = telemetry.read(cx).0.active_connections;

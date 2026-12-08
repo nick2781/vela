@@ -267,6 +267,9 @@ impl DashboardWindow {
                     cx.notify();
                 }
             }),
+            cx.observe_window_activation(window, |_, window, cx| {
+                crate::stores::record_window_activation(window, cx);
+            }),
             cx.observe_window_bounds(window, |_, window, cx| {
                 let state = cx.global_mut::<DashboardState>();
                 if !state.opening
