@@ -419,3 +419,19 @@ built both macOS architectures. Both DMGs were downloaded and verified.
 The reissued Intel DMG selects Mihomo's `darwin-amd64-compatible` build, the
 same variant selected by Settings. Packaging runs the bundled core's version
 probe on the matching architecture before compiling the app.
+
+### v0.1.0 reissue verification
+
+The tag builds at `f7e83ae` passed on Apple Silicon and Intel GitHub Actions
+runners. A GitHub billing restriction prevented the publication job from
+starting. The release was published locally with the workflow's script and
+the same two build artifacts. The script verified the tag target and GitHub
+asset digests.
+[Tag workflow run](https://github.com/nick2781/vela/actions/runs/47981685397)
+
+Both published DMGs passed download checksum, image integrity, ad hoc
+signature, bundle ID, and app and Mihomo architecture checks. Each opened the
+main window and Dashboard, initialized the menu bar, and connected to its
+bundled Mihomo. The Apple Silicon build ran natively and the Intel build ran
+under Rosetta. Physical Intel Mac runtime testing remains open.
+[Vela v0.1.0 release](https://github.com/nick2781/vela/releases/tag/v0.1.0)

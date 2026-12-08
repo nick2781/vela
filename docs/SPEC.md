@@ -6,7 +6,7 @@
 
 ## 实施进度
 
-截至 2026-12-08，Vela 已在 Apple Silicon macOS 安装运行，安装包内置 Mihomo。`v0.1.0` 首发通过 GitHub Actions 构建与发布，Apple Silicon 和 Intel 两份 DMG 均已下载校验。Windows 仍在基础接入阶段。
+截至 2026-12-08，统一代码命名后的 `v0.1.0` 已重新发布。两份 DMG 均从 GitHub Release 下载并验证签名、SHA-256 和内置 Mihomo。Apple Silicon 版通过原生运行验证，Intel 版通过 Rosetta 运行验证。Windows 仍在基础接入阶段。
 
 | 阶段 | 已实现及已验证 | 待完成 |
 | :--- | :--- | :--- |
@@ -14,7 +14,7 @@
 | Phase 1 · 代理闭环 | HTTP/WS、Unix Socket 和 Windows Named Pipe 客户端，Sidecar 启停、订阅和本地配置管理、策略组切换与测速。Apple Silicon 已用真实 Mihomo 验证订阅测试源、配置热重载、直连与拒绝转发、系统代理恢复。已有六个核心 crate 的 Windows MSVC 目标检查记录。 | Windows 全量构建与 Named Pipe、托盘和系统代理的原生联调。真实外网订阅和节点仍需可用测试源。 |
 | Phase 2 · 监控和工具 | 主窗口总览、独立 Dashboard 的请求、详情、流量、DNS 与日志，双语命令面板。YAML/JS 编辑、诊断、规则预览、规则和节点提供器、DNS/Hosts/FakeIP、Clash Verge Rev 只读导入、出口 IP 和服务端点检测、带认证的 LAN 二维码分享已接入。Apple Silicon 已验证配置校验与回滚、提供器刷新、Hosts 映射和 LAN 转发。 | Clash Verge Rev 的独立规则、节点和策略组列表覆写仍需人工合并。服务检测目前验证端点响应，账号和播放能力待单独验证。 |
 | Phase 3 · macOS 系统集成 | 菜单栏速率与策略切换、关窗保活、Dock 控制、登录项、单实例数据锁、订阅链接确认、系统代理守护及崩溃后恢复、Stable/Alpha 内核校验与切换。登录项在测试应用包中验证了注册和撤销。 | 特权 Service 与托管 TUN、Wi-Fi SSID 联动、系统代理 Bypass 设置、Windows 对应集成及 macOS 登录后的实际自动启动验收。 |
-| Phase 4 · 稳定性和交付 | 已验证损坏的配置索引与代理状态恢复，以及 10,000 条历史输入、5,000 条日志和 200 个节点的 macOS 高压 Mock。GitHub Actions 支持通过 tag 构建、校验并发布两种架构的 DMG。 | 长时间内存和后台空闲性能验收、完整的用户备份恢复界面、Apple 公证、Intel 真机运行和 Windows 安装包。 |
+| Phase 4 · 稳定性和交付 | 已验证损坏的配置索引与代理状态恢复，以及 10,000 条历史输入、5,000 条日志和 200 个节点的 macOS 高压 Mock。GitHub Actions 已验证通过 tag 构建两种架构的 DMG，`v0.1.0` 重发使用双架构 CI 产物。 | 长时间内存和后台空闲性能验收、完整的用户备份恢复界面、Apple 公证、Intel 真机运行和 Windows 安装包。 |
 
 验收命令与检查记录见[实施与验证记录](IMPLEMENTATION.md)。当前构建和安装包分别在 [GitHub Actions](https://github.com/nick2781/vela/actions/workflows/macos.yml) 与 [GitHub Releases](https://github.com/nick2781/vela/releases) 查看。
 
