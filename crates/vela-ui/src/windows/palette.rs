@@ -1,5 +1,5 @@
 use super::profile_editor::SaveProfileDocument;
-use super::{MainWindow, Page, muted, open_dashboard};
+use super::{MainWindow, Page, muted, open_about, open_dashboard, open_update_check};
 use crate::{
     i18n::{Locale, Text, t},
     stores::AppStores,
@@ -63,7 +63,7 @@ pub fn install_shortcuts(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx:
         None,
     )]);
     cx.on_action(|_: &OpenPalette, cx| {
-        if let Some(active) = cx.active_window() {
+        if let Some(active) = crate::stores::active_window(cx).or_else(|| cx.active_window()) {
             cx.defer(move |cx| {
                 let _ = active.update(cx, |_, window, cx| open(window, cx));
             });
@@ -102,6 +102,8 @@ pub fn install_shortcuts(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx:
 enum Choice {
     Page(Page),
     Dashboard,
+    CheckForUpdates,
+    AboutVela,
     SystemProxy,
     Tun,
     Runtime(AppCommand),
@@ -118,6 +120,14 @@ impl Choice {
             }
             Self::Dashboard => {
                 open_dashboard(cx);
+                return;
+            }
+            Self::CheckForUpdates => {
+                open_update_check(window, cx);
+                return;
+            }
+            Self::AboutVela => {
+                open_about(window, cx);
                 return;
             }
             Self::SystemProxy => AppCommand::SetSystemProxy(!settings.system_proxy),
@@ -186,6 +196,18 @@ fn entries(stores: &AppStores, locale: Locale, cx: &App) -> Vec<Entry> {
             &[Text::Dashboard],
             IconName::Gauge,
             Choice::Dashboard,
+        ),
+        Entry::new(
+            locale,
+            &[Text::CheckForUpdates],
+            IconName::RefreshCw,
+            Choice::CheckForUpdates,
+        ),
+        Entry::new(
+            locale,
+            &[Text::AboutVela],
+            IconName::Info,
+            Choice::AboutVela,
         ),
         Entry::new(
             locale,

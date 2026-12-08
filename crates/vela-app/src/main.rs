@@ -140,6 +140,9 @@ fn update_dock_visibility(cx: &mut App) {
         });
         if !hidden {
             vela_platform::refresh_dock_artwork();
+            if main_visible {
+                cx.activate(true);
+            }
         }
     }
 }
@@ -254,6 +257,10 @@ fn register_main(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx: &mut Ap
         review_subscription(main, link, cx);
     }
     install_shortcuts(handle, main, cx);
+    #[cfg(target_os = "macos")]
+    update_dock_visibility(cx);
+    cx.activate(true);
+    let _ = handle.update(cx, |_, window, _| window.activate_window());
     run_main_menu_action(handle, main, cx);
 }
 
@@ -306,23 +313,27 @@ fn show_main(cx: &mut App) {
         return;
     }
     let handle = state.handle;
-    cx.activate(true);
-    if let Some(handle) = handle
-        && handle
+    if let Some(handle) = handle {
+        #[cfg(target_os = "macos")]
+        update_dock_visibility(cx);
+        cx.activate(true);
+        if handle
             .update(cx, |_, window, _| window.activate_window())
             .is_ok()
-    {
-        if let Some(main) = cx
-            .global::<MainHandle>()
-            .view
-            .as_ref()
-            .and_then(WeakEntity::upgrade)
         {
-            run_main_menu_action(handle, &main, cx);
+            if let Some(main) = cx
+                .global::<MainHandle>()
+                .view
+                .as_ref()
+                .and_then(WeakEntity::upgrade)
+            {
+                run_main_menu_action(handle, &main, cx);
+            }
+            return;
         }
-        return;
     }
     let task = open_main(cx);
+    cx.activate(true);
     cx.spawn(async move |cx| match task.await {
         Ok((handle, main)) => cx.update(|cx| register_main(handle, &main, cx)),
         Err(error) => cx.update(|cx| {

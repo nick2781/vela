@@ -202,7 +202,10 @@ labels! {
     InterfaceLanguage => ("Interface language", "界面语言"),
     KeepRunning => ("Keep Vela running when the main window closes", "关闭主窗口后继续运行 Vela"),
     MenuBarRates => ("Show transfer rates in the menu bar", "在菜单栏显示实时速率"),
-    HideDock => ("Hide Vela in the Dock", "隐藏 Dock 中的 Vela"),
+    HideDock => (
+        "Always hide Vela in the Dock (also hides the macOS menu bar)",
+        "始终隐藏 Dock 中的 Vela（开启时顶部不显示应用菜单栏）"
+    ),
     LoginItem => ("Open at Login", "登录时打开 Vela"),
     LoginApproval => ("Allow in Login Items", "前往「登录项」授权"),
     LoginUnavailable => ("Available in Vela.app", "请在 Vela.app 中设置"),
