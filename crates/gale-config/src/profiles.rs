@@ -1,6 +1,10 @@
-use gale_domain::{DashboardPlacement, GaleError, Profile, ProfileSnapshot, SubscriptionUsage};
+use crate::{compose_documents, editor::parse_yaml, encode_yaml};
+use gale_domain::{
+    DashboardPlacement, GaleError, Profile, ProfileDocument, ProfileDocuments, ProfileEdit,
+    ProfileSnapshot, ProfileWorkspace, SubscriptionUsage,
+};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     fs,
     io::Write,
@@ -9,7 +13,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LIMIT: usize = 16 * 1024 * 1024;
+pub(crate) const LIMIT: usize = 16 * 1024 * 1024;
 
 fn io(error: std::io::Error) -> GaleError {
     GaleError::Io(error.kind().to_string())
@@ -76,19 +80,7 @@ fn replace(path: &Path, contents: &[u8]) -> Result<(), GaleError> {
 }
 
 fn yaml(source: &str) -> Result<Value, GaleError> {
-    if source.len() > LIMIT {
-        return Err(invalid("profile is too large"));
-    }
-    if source.trim().is_empty() {
-        return Ok(json!({}));
-    }
-    // serde-saphyr expands YAML anchors and merge keys with resource budgets.
-    let value: Value =
-        serde_saphyr::from_str(source).map_err(|_| invalid("invalid YAML syntax"))?;
-    if !value.is_object() {
-        return Err(invalid("profile root must be a mapping"));
-    }
-    Ok(value)
+    parse_yaml(source).map_err(|(message, _)| GaleError::Configuration(message))
 }
 
 pub fn mixed_port(source: &str) -> Result<Option<u16>, GaleError> {
@@ -113,24 +105,25 @@ pub fn merge(base: &mut Value, overlay: Value) {
     }
 }
 
-/// Base → global merge → profile merge → runtime injections. JS stage follows in Phase 2.
+/// Compose YAML-only sources using the same order as the editor.
 pub fn compose(
     base: &str,
     global: &str,
     profile: &str,
     injections: Value,
 ) -> Result<String, GaleError> {
-    let mut value = yaml(base)?;
-    merge(&mut value, yaml(global)?);
-    merge(&mut value, yaml(profile)?);
-    merge(&mut value, injections);
-    if value
-        .get("mixed-port")
-        .is_some_and(|p| p.as_u64().is_none_or(|v| v == 0 || v > 65535))
-    {
-        return Err(invalid("mixed-port must be between 1 and 65535"));
-    }
-    serde_saphyr::to_string(&value).map_err(|_| invalid("cannot serialize configuration"))
+    let documents = ProfileDocuments {
+        base: base.into(),
+        global_merge: global.into(),
+        profile_merge: profile.into(),
+        ..Default::default()
+    };
+    encode_yaml(&compose_documents(
+        "",
+        &documents,
+        injections,
+        &mut Vec::new(),
+    )?)
 }
 
 pub fn parse_subscription_usage(header: &str) -> SubscriptionUsage {
@@ -374,8 +367,14 @@ impl ProfileRepository {
         Ok(id)
     }
     pub fn effective(&self, id: &str, injections: Value) -> Result<String, GaleError> {
-        let base = fs::read_to_string(self.profile_path(id, "yaml")?).map_err(io)?;
-        self.effective_with_base(id, &base, injections)
+        let name = self.profile_name(id)?;
+        let documents = self.documents(id, None)?;
+        encode_yaml(&compose_documents(
+            &name,
+            &documents,
+            injections,
+            &mut Vec::new(),
+        )?)
     }
     pub fn effective_with_base(
         &self,
@@ -383,22 +382,75 @@ impl ProfileRepository {
         base: &str,
         injections: Value,
     ) -> Result<String, GaleError> {
-        let read_optional = |path: PathBuf| match fs::read_to_string(path) {
+        let name = self.profile_name(id)?;
+        let documents = self.documents(id, Some(base))?;
+        encode_yaml(&compose_documents(
+            &name,
+            &documents,
+            injections,
+            &mut Vec::new(),
+        )?)
+    }
+    fn profile_name(&self, id: &str) -> Result<String, GaleError> {
+        self.index()?
+            .profiles
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .map(|profile| profile.name)
+            .ok_or_else(|| invalid("unknown profile"))
+    }
+    fn document_path(&self, id: &str, document: ProfileDocument) -> Result<PathBuf, GaleError> {
+        match document {
+            ProfileDocument::Base => self.profile_path(id, "yaml"),
+            ProfileDocument::GlobalMerge => Ok(self.root.join("global-merge.yaml")),
+            ProfileDocument::ProfileMerge => self.profile_path(id, "merge.yaml"),
+            ProfileDocument::GlobalScript => Ok(self.root.join("global.js")),
+            ProfileDocument::ProfileScript => self.profile_path(id, "js"),
+        }
+    }
+    fn read_document(&self, id: &str, document: ProfileDocument) -> Result<String, GaleError> {
+        let path = self.document_path(id, document)?;
+        match fs::read_to_string(path) {
             Ok(source) => Ok(source),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-            Err(e) => Err(io(e)),
-        };
-        // Never silently ignore an existing JS override during the Phase 1 transition.
-        if self.root.join("global.js").exists() || self.profile_path(id, "js")?.exists() {
+            Err(error)
+                if document != ProfileDocument::Base
+                    && error.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Ok(String::new())
+            }
+            Err(error) => Err(io(error)),
+        }
+    }
+    fn documents(&self, id: &str, base: Option<&str>) -> Result<ProfileDocuments, GaleError> {
+        let mut documents = ProfileDocuments::default();
+        for document in ProfileDocument::ALL {
+            documents[document] = match (document, base) {
+                (ProfileDocument::Base, Some(source)) => source.to_owned(),
+                _ => self.read_document(id, document)?,
+            };
+        }
+        Ok(documents)
+    }
+    pub fn editor_workspace(&self, id: &str) -> Result<ProfileWorkspace, GaleError> {
+        Ok(ProfileWorkspace {
+            id: id.to_owned(),
+            name: self.profile_name(id)?,
+            documents: self.documents(id, None)?,
+            effective: None,
+            diagnostics: Vec::new(),
+        })
+    }
+    /// Compare the saved revision again after validation and immediately before writing.
+    pub fn persist_edit(&self, edit: &ProfileEdit) -> Result<(), GaleError> {
+        self.profile_name(&edit.id)?;
+        if self.read_document(&edit.id, edit.document)? != edit.previous {
             return Err(GaleError::Unavailable(
-                "JS overrides require the Phase 2 evaluator".into(),
+                "profile source changed; reopen it to get the latest text".into(),
             ));
         }
-        compose(
-            base,
-            &read_optional(self.root.join("global-merge.yaml"))?,
-            &read_optional(self.profile_path(id, "merge.yaml")?)?,
-            injections,
+        write_atomic(
+            &self.document_path(&edit.id, edit.document)?,
+            edit.source.as_bytes(),
         )
     }
     pub fn select(&self, id: &str) -> Result<(), GaleError> {
@@ -497,6 +549,7 @@ pub const DIRECT_PROFILE: &str = "mixed-port: 7890\nmode: rule\nlog-level: info\
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[test]
     fn merge_order_anchors_sequences_and_injections() -> Result<(), GaleError> {
         let base = "dns: {enable: true, nameserver: [1.1.1.1]}\nmixed-port: 7890\n";

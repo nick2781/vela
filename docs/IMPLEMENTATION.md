@@ -185,8 +185,8 @@ Protocol decisions were checked against the [Mihomo API documentation](https://w
 - Complete the protocol mock's mutable lifecycle/provider/error/reconnect cases;
   the current protocol server is an acceptance fixture, while `--mock` uses the
   deterministic source directly. Run broader reconnect and crash-restart tests.
-- Richer connection metadata, filters, latency/error presentation and profile
-  diagnostics. The tools/editor placeholders remain for Phase 2. Theme and
+- Richer connection metadata and latency/error presentation. The remaining
+  network tools are tracked in Phase 2. Theme and
   locale preferences are not persisted.
 - Validate real subscription authentication/proxy protocols and WAN traffic on
   both platforms. Current forwarding receipt is controlled loopback HTTP.
@@ -253,9 +253,26 @@ languages and abbreviations. The palette can navigate, switch mode, profile
 or policy node, refresh subscriptions, and run the proxy and TUN controls.
 Cmd/Ctrl+1 through 7 switch the main window page.
 
-Remaining macOS work includes the profile editor and JS overrides, read-only
-Clash Verge Rev import, request timing and rule drafts, log filters, rule and
-DNS tools, public-IP and service availability checks, and LAN sharing and QR. The privileged
+### macOS configuration editor
+
+Profiles now has a split editor with separate YAML, Merge override, JS script,
+and read-only effective YAML tabs. Merge and script tabs can edit the current
+profile or the global overrides. Save and Cmd/Ctrl+S validate the current
+document. The preview omits the controller credential.
+
+The compiler applies the two YAML overlays, runs the two Boa scripts with
+the profile name, then injects runtime settings. Boa has loop, recursion,
+stack and cooperative execution budgets. Console entries and errors go to
+editor diagnostics. YAML parse locations can be opened from the diagnostic
+panel. The managed core checks candidate files with `mihomo -t` before Gale
+reloads the active configuration or saves the inactive document. A rejected
+candidate leaves the previous configuration in use. The save path compares
+the source revision with the one the editor opened to protect concurrent
+subscription updates.
+
+Remaining macOS work includes read-only Clash Verge Rev import, request
+timing and rule drafts, log filters, rule and DNS tools, public-IP and service
+availability checks, and LAN sharing and QR. The privileged
 Service, TUN, Wi-Fi automation, system proxy guard, full tray and login startup
 are future milestones, along with sustained performance testing and notarized
 distribution on Apple Silicon and Intel.

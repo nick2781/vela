@@ -1,7 +1,7 @@
 //! Opt-in acceptance against an official, separately supplied Mihomo binary.
 //! Uses temporary Gale data, loopback ports and explicit per-request proxies.
 use gale_config::{DIRECT_PROFILE, DownloadedProfile, ProfileRepository};
-use gale_domain::{AppCommand, OutboundMode};
+use gale_domain::{AppCommand, OutboundMode, ProfileDocument, ProfileEdit};
 use gale_runtime::{RuntimeEngine, RuntimeHandle, RuntimeOptions};
 use std::{path::PathBuf, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,6 +18,100 @@ async fn ready(
         Ok::<_, tokio::sync::watch::error::RecvError>(())
     })
     .await??;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires GALE_TEST_MIHOMO pointing to a real Mihomo executable"]
+async fn editor_validates_reloads_and_retains_previous_configuration()
+-> Result<(), Box<dyn std::error::Error>> {
+    let executable =
+        PathBuf::from(std::env::var_os("GALE_TEST_MIHOMO").ok_or("set GALE_TEST_MIHOMO")?);
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("gale");
+    let repo = ProfileRepository::open(root.clone())?;
+    let id = repo.import(
+        "Editor fixture".into(),
+        "builtin".into(),
+        DownloadedProfile {
+            yaml: DIRECT_PROFILE.into(),
+            subscription: None,
+        },
+    )?;
+    repo.select(&id)?;
+    let engine = RuntimeEngine::start_options(RuntimeOptions {
+        core_path: Some(executable),
+        data_home: Some(root.clone()),
+        ..Default::default()
+    })?;
+    let handle = &engine.handle;
+    ready(handle, |settings| settings.connected).await?;
+    let before = repo.runtime_payload()?;
+    let port = handle.settings.borrow().mixed_port;
+    let workspace = handle.open_profile_editor(id.clone()).await?;
+    assert_eq!(workspace.documents.base, DIRECT_PROFILE);
+    assert!(
+        workspace
+            .effective
+            .as_deref()
+            .is_some_and(|yaml| !yaml.contains("secret:"))
+    );
+
+    for source in ["rules: [\n", "rules: ['MATCH,NONEXISTENT-EDITOR-POLICY']\n"] {
+        let result = handle
+            .save_profile_document(ProfileEdit {
+                id: id.clone(),
+                document: ProfileDocument::ProfileMerge,
+                previous: String::new(),
+                source: source.into(),
+            })
+            .await?;
+        assert!(result.effective.is_none());
+        assert!(!result.diagnostics.is_empty());
+        assert_eq!(repo.runtime_payload()?, before);
+        assert!(
+            repo.editor_workspace(&id)?
+                .documents
+                .profile_merge
+                .is_empty()
+        );
+    }
+
+    let source =
+        "function main(config, name) { console.log(name); config.mode = 'direct'; return config; }";
+    let result = handle
+        .save_profile_document(ProfileEdit {
+            id: id.clone(),
+            document: ProfileDocument::GlobalScript,
+            previous: String::new(),
+            source: source.into(),
+        })
+        .await?;
+    assert!(result.reloaded && result.validated_by_core);
+    assert_eq!(
+        result
+            .diagnostics
+            .first()
+            .map(|entry| entry.message.as_str()),
+        Some("Editor fixture")
+    );
+    assert_eq!(handle.settings.borrow().mode, OutboundMode::Direct);
+    assert_eq!(handle.settings.borrow().mixed_port, port);
+    assert_eq!(repo.editor_workspace(&id)?.documents.global_script, source);
+    let saved = repo.runtime_payload()?;
+    assert_ne!(saved, before);
+
+    let conflict = handle
+        .save_profile_document(ProfileEdit {
+            id,
+            document: ProfileDocument::GlobalScript,
+            previous: String::new(),
+            source: String::new(),
+        })
+        .await;
+    assert!(conflict.is_err());
+    assert_eq!(repo.runtime_payload()?, saved);
+    handle.shutdown().await;
     Ok(())
 }
 

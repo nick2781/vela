@@ -1,6 +1,8 @@
 //! Pure contracts shared by the async engine and the desktop. No OS or UI types.
 mod connection_search;
+mod profile_editor;
 pub use connection_search::{ConnectionQuery, ConnectionSearch};
+pub use profile_editor::*;
 use serde::{Deserialize, Serialize};
 
 pub const TELEMETRY_CAPACITY: usize = 300;

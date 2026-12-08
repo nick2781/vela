@@ -142,6 +142,22 @@ labels! {
     ClosedRequest => ("Closed", "已关闭"),
     CoreStatus => ("Controller", "控制器"),
     MixedPort => ("Mixed port", "混合代理端口"),
+    EditProfile => ("Edit profile", "编辑配置"),
+    ProfileYaml => ("Profile YAML", "配置 YAML"),
+    MergeOverride => ("Merge override", "合并覆写"),
+    ScriptOverride => ("JS script", "JS 脚本"),
+    EffectiveYaml => ("Effective YAML", "生效配置"),
+    ProfileScope => ("This profile", "当前配置"),
+    GlobalScope => ("All profiles", "全局"),
+    SelectProfileToEdit => ("Select a profile to edit", "选择要编辑的配置"),
+    PreviewUnavailable => ("Resolve the diagnostics to generate the effective YAML", "修正诊断中的问题后可生成生效配置"),
+    Diagnostics => ("Diagnostics", "诊断"),
+    ReloadSource => ("Reload the saved source", "重新读取已保存的源文件"),
+    RevertDocument => ("Revert edits in this document", "还原当前文档的修改"),
+    UnsavedProfile => ("Save or revert edits before opening another profile", "切换配置前请保存或还原修改"),
+    SavedAndReloaded => ("Saved and reloaded", "已保存并热重载"),
+    CoreValidated => ("Saved · Mihomo validation passed", "已保存 · Mihomo 校验通过"),
+    SavedWithoutCoreValidation => ("Saved · syntax checked", "已保存 · 通过语法校验"),
 }
 
 #[cfg(test)]

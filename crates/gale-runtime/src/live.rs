@@ -1,4 +1,4 @@
-use super::{Aggregator, Publishers, StopSignal};
+use super::{Aggregator, Publishers, RuntimeCommand, StopSignal, editor};
 use futures_util::{StreamExt, stream};
 use gale_config::{
     DIRECT_PROFILE, DownloadedProfile, ProfileRepository, data_directory, download_profile,
@@ -23,7 +23,7 @@ pub struct RuntimeOptions {
     pub data_home: Option<PathBuf>,
 }
 
-async fn disk<T: Send + 'static>(
+pub(super) async fn disk<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, GaleError> + Send + 'static,
 ) -> Result<T, GaleError> {
     tokio::task::spawn_blocking(work)
@@ -54,10 +54,57 @@ struct Live {
     _socket_directory: Option<tempfile::TempDir>,
 }
 
+struct PreparedEdit {
+    target: editor::CompiledProfile,
+    running: Option<String>,
+    target_is_active: bool,
+}
+
+fn prepare_edit(
+    repo: &ProfileRepository,
+    edit: &ProfileEdit,
+    injections: Value,
+) -> Result<Result<PreparedEdit, Vec<ProfileDiagnostic>>, GaleError> {
+    let mut workspace = repo.editor_workspace(&edit.id)?;
+    editor::apply_draft(&mut workspace, edit)?;
+    let target = match editor::compile(&workspace, injections.clone()) {
+        Ok(compiled) => compiled,
+        Err(diagnostics) => return Ok(Err(diagnostics)),
+    };
+    let selected = repo.snapshot()?.selected;
+    let target_is_active = selected.as_deref() == Some(&edit.id);
+    let running = if target_is_active {
+        Some(target.yaml.clone())
+    } else if edit.document.is_global()
+        && let Some(selected) = selected
+    {
+        let mut active = repo.editor_workspace(&selected)?;
+        editor::apply_draft(&mut active, edit)?;
+        match editor::compile(&active, injections) {
+            Ok(compiled) => Some(compiled.yaml),
+            Err(mut diagnostics) => {
+                for entry in &mut diagnostics {
+                    entry.document = None;
+                    entry.position = None;
+                    entry.message = format!("{}: {}", active.name, entry.message);
+                }
+                return Ok(Err(diagnostics));
+            }
+        }
+    } else {
+        None
+    };
+    Ok(Ok(PreparedEdit {
+        target,
+        running,
+        target_is_active,
+    }))
+}
+
 pub(super) async fn run(
     options: RuntimeOptions,
     tx: Publishers,
-    mut commands: mpsc::Receiver<AppCommand>,
+    mut commands: mpsc::Receiver<RuntimeCommand>,
     mut stop: StopSignal,
 ) {
     let (events_tx, events) = mpsc::channel(256);
@@ -69,6 +116,7 @@ pub(super) async fn run(
                 error: Some(error.to_string()),
                 ..Default::default()
             }));
+            drop(commands);
             let _ = stop.requested.changed().await;
             let _ = stop.complete.send(true);
             return;
@@ -92,6 +140,22 @@ pub(super) async fn run(
             _ = stop.requested.changed() => break,
             command = commands.recv() => {
                 let Some(command) = command else { break };
+                let command = match command {
+                    RuntimeCommand::Action(command) => command,
+                    RuntimeCommand::OpenProfile { id, reply } => {
+                        let _ = reply.send(live.open_editor(id).await);
+                        continue;
+                    }
+                    RuntimeCommand::SaveProfile { edit, reply } => {
+                        live.settings.busy = true;
+                        live.publish_settings();
+                        let result = live.save_edit(edit).await;
+                        live.settings.busy = false;
+                        live.publish_settings();
+                        let _ = reply.send(result);
+                        continue;
+                    }
+                };
                 if let AppCommand::RememberDashboard(placement) = command {
                     if let Err(error) = live.remember_dashboard(placement).await {
                         tracing::warn!(%error, "dashboard placement could not be saved");
@@ -122,7 +186,7 @@ pub(super) async fn run(
     }
     let mut pending_placement = None;
     while let Ok(command) = commands.try_recv() {
-        if let AppCommand::RememberDashboard(placement) = command {
+        if let RuntimeCommand::Action(AppCommand::RememberDashboard(placement)) = command {
             pending_placement = Some(placement);
         }
     }
@@ -284,6 +348,81 @@ async fn initialize(
 }
 
 impl Live {
+    async fn open_editor(&self, id: String) -> Result<ProfileWorkspace, GaleError> {
+        let repo = self.repo.clone();
+        let injections = self.injections.clone();
+        disk(move || {
+            Ok(editor::populate_preview(
+                repo.editor_workspace(&id)?,
+                injections,
+            ))
+        })
+        .await
+    }
+
+    async fn save_edit(&mut self, edit: ProfileEdit) -> Result<ProfileSave, GaleError> {
+        let repo = self.repo.clone();
+        let injections = self.injections.clone();
+        let (edit, prepared) = disk(move || {
+            let prepared = prepare_edit(&repo, &edit, injections)?;
+            Ok((edit, prepared))
+        })
+        .await?;
+        let PreparedEdit {
+            target,
+            running,
+            target_is_active,
+        } = match prepared {
+            Ok(prepared) => prepared,
+            Err(diagnostics) => return Ok(editor::rejected(diagnostics)),
+        };
+        let mut diagnostics = target.diagnostics;
+        if !target_is_active && let Some(core) = &self.core {
+            let repo = self.repo.clone();
+            let candidate = disk(move || repo.write_candidate(&target.yaml)).await?;
+            if let Err(error) = validate(core.executable(), self.repo.root(), &candidate).await {
+                diagnostics.push(editor::error_entry(error));
+                return Ok(editor::rejected(diagnostics));
+            }
+        }
+        let mut previous_runtime = None;
+        if let Some(payload) = &running {
+            if self.core.is_none() && !self.settings.connected {
+                return Err(GaleError::Unavailable("controller is not connected".into()));
+            }
+            match self.apply_payload(payload).await {
+                Ok(old) => previous_runtime = old,
+                Err(error) => {
+                    diagnostics.push(editor::error_entry(error));
+                    return Ok(editor::rejected(diagnostics));
+                }
+            }
+        }
+        let repo = self.repo.clone();
+        if let Err(error) = disk(move || repo.persist_edit(&edit)).await {
+            if running.is_some() {
+                self.restore_payload(previous_runtime.as_deref(), true)
+                    .await?;
+            }
+            return Err(error);
+        }
+        let reloaded = running.is_some() && self.settings.connected;
+        if reloaded && let Err(error) = self.refresh().await {
+            diagnostics.push(ProfileDiagnostic {
+                document: None,
+                level: DiagnosticLevel::Warning,
+                position: None,
+                message: format!("Controller status refresh: {error}"),
+            });
+        }
+        Ok(ProfileSave {
+            effective: Some(target.preview),
+            diagnostics,
+            validated_by_core: self.core.is_some(),
+            reloaded,
+        })
+    }
+
     async fn remember_dashboard(&mut self, placement: DashboardPlacement) -> Result<(), GaleError> {
         if self.settings.dashboard == Some(placement) {
             return Ok(());
@@ -425,15 +564,18 @@ impl Live {
     }
 
     async fn restore_payload(&self, old: Option<&str>, reload: bool) -> Result<(), GaleError> {
-        if reload
+        let live_result = if reload
             && self.settings.connected
             && let Some(old) = old
         {
-            self.client.reload(old).await?;
-        }
+            self.client.reload(old).await
+        } else {
+            Ok(())
+        };
         let r = self.repo.clone();
         let old = old.map(str::to_owned);
-        disk(move || r.restore_runtime(old.as_deref())).await
+        let disk_result = disk(move || r.restore_runtime(old.as_deref())).await;
+        live_result.and(disk_result)
     }
 
     async fn apply_payload(&mut self, payload: &str) -> Result<Option<String>, GaleError> {

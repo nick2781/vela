@@ -1,6 +1,7 @@
 mod appearance;
 mod dashboard;
 mod palette;
+mod profile_editor;
 mod requests;
 mod telemetry;
 pub use appearance::install_appearance;
@@ -20,11 +21,13 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         input::{Input, InputState},
         menu::{DropdownMenu, PopupMenuItem},
+        resizable::{h_resizable, resizable_panel},
         theme::{Theme, ThemeMode},
     },
     prelude::FluentBuilder as _,
     *,
 };
+use profile_editor::ProfileEditorView;
 use requests::{OverviewActivity, RequestsView};
 use telemetry::{TelemetryPanel, rate};
 
@@ -149,6 +152,7 @@ pub struct MainWindow {
     collapsed: bool,
     page: Page,
     content: Entity<PageView>,
+    profiles: Entity<PageView>,
     header: Entity<Header>,
     active_requests: usize,
     _subscriptions: Vec<Subscription>,
@@ -169,6 +173,7 @@ impl MainWindow {
             collapsed: false,
             page: Page::Overview,
             content: cx.new(|cx| PageView::new(Page::Overview, stores.clone(), cx)),
+            profiles: cx.new(|cx| PageView::new(Page::Profiles, stores.clone(), cx)),
             header: cx.new(|cx| Header::new(stores.clone(), cx)),
             active_requests: stores.telemetry.read(cx).0.active_connections,
             stores,
@@ -178,8 +183,20 @@ impl MainWindow {
 
     pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
-        self.content = cx.new(|cx| PageView::new(page, self.stores.clone(), cx));
+        self.content = if page == Page::Profiles {
+            self.profiles.clone()
+        } else {
+            cx.new(|cx| PageView::new(page, self.stores.clone(), cx))
+        };
         cx.notify();
+    }
+
+    fn save_profile(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Profiles
+            && let Some(editor) = self.profiles.read(cx).profile_editor.clone()
+        {
+            editor.update(cx, |editor, cx| editor.save(cx));
+        }
     }
 
     /// Exercised by the optional native smoke run after the first frame.
@@ -490,6 +507,7 @@ struct PageView {
     telemetry: Option<Entity<TelemetryPanel>>,
     recent: Option<Entity<OverviewActivity>>,
     requests: Option<Entity<RequestsView>>,
+    profile_editor: Option<Entity<ProfileEditorView>>,
     profile_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
     profile_rename: Option<(String, Entity<InputState>)>,
     _subscriptions: Vec<Subscription>,
@@ -517,6 +535,8 @@ impl PageView {
                 .then(|| cx.new(|cx| OverviewActivity::new(stores.clone(), cx))),
             requests: (page == Page::Requests)
                 .then(|| cx.new(|cx| RequestsView::new(stores.clone(), cx))),
+            profile_editor: (page == Page::Profiles)
+                .then(|| cx.new(|cx| ProfileEditorView::new(stores.clone(), cx))),
             stores,
             profile_inputs: None,
             profile_rename: None,
@@ -698,7 +718,10 @@ impl Render for PageView {
         if state.busy {
             content = content.child(muted(t(locale, Text::Working), cx));
         }
-        if !matches!(self.page, Page::Requests | Page::Rules | Page::Logs) {
+        if !matches!(
+            self.page,
+            Page::Requests | Page::Rules | Page::Logs | Page::Profiles
+        ) {
             content = content.overflow_y_scroll();
         }
         match self.page {
@@ -814,7 +837,17 @@ impl Render for PageView {
                 );
             }
             Page::Profiles => {
-                content = content.child(muted(t(locale, Text::ProfilesHint), cx));
+                let Some(editor) = self.profile_editor.clone() else {
+                    return content.into_any_element();
+                };
+                let mut list = column()
+                    .id("profile-list")
+                    .size_full()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap_2()
+                    .pr_2();
+
                 let (name, source) = self
                     .profile_inputs
                     .get_or_insert_with(|| {
@@ -825,20 +858,22 @@ impl Render for PageView {
                     })
                     .clone();
                 let stores = self.stores.clone();
-                content = content.child(
+                list = list.child(
                     card(cx)
+                        .p_2()
                         .child(
-                            row()
+                            column()
+                                .gap_2()
                                 .child(
                                     column()
-                                        .w(px(160.))
+                                        .w_full()
                                         .gap_1()
                                         .child(muted(t(locale, Text::Name), cx))
                                         .child(Input::new(&name)),
                                 )
                                 .child(
                                     column()
-                                        .flex_1()
+                                        .w_full()
                                         .gap_1()
                                         .child(muted(t(locale, Text::Source), cx))
                                         .child(Input::new(&source)),
@@ -865,32 +900,54 @@ impl Render for PageView {
                     let selected = profiles.selected.as_ref() == Some(&profile.id);
                     let stores = self.stores.clone();
                     let id = profile.id.clone();
-                    let mut profile_card = card(cx).child(
-                        row()
-                            .child(profile.name.clone())
-                            .child(muted(profile.source.clone(), cx))
-                            .child(div().flex_1())
-                            .child(
-                                Button::new(("activate", index))
-                                    .small()
-                                    .label(t(
-                                        locale,
-                                        if selected {
-                                            Text::Selected
-                                        } else {
-                                            Text::Activate
-                                        },
-                                    ))
-                                    .selected(selected)
-                                    .disabled(state.mock || state.busy || selected)
-                                    .on_click(move |_, _, cx| {
-                                        stores.send(
-                                            AppCommand::ActivateProfile { id: id.clone() },
-                                            cx,
-                                        )
-                                    }),
-                            ),
-                    );
+                    let editing = editor.read(cx).editing(&profile.id);
+                    let focus_editor = editor.clone();
+                    let edit_id = profile.id.clone();
+                    let mut profile_card = card(cx)
+                        .p_2()
+                        .gap_2()
+                        .when(editing, |card| card.border_color(cx.theme().primary))
+                        .child(
+                            row()
+                                .child(
+                                    Button::new(("profile-edit", index))
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::FileText)
+                                        .label(profile.name.clone())
+                                        .tooltip(t(locale, Text::EditProfile))
+                                        .selected(editing)
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(div().flex_1())
+                                        .on_click(move |_, _, cx| {
+                                            focus_editor.update(cx, |view, cx| {
+                                                view.open(edit_id.clone(), cx)
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    Button::new(("activate", index))
+                                        .small()
+                                        .label(t(
+                                            locale,
+                                            if selected {
+                                                Text::Active
+                                            } else {
+                                                Text::Activate
+                                            },
+                                        ))
+                                        .selected(selected)
+                                        .disabled(state.mock || state.busy || selected)
+                                        .on_click(move |_, _, cx| {
+                                            stores.send(
+                                                AppCommand::ActivateProfile { id: id.clone() },
+                                                cx,
+                                            )
+                                        }),
+                                ),
+                        );
+                    profile_card = profile_card.child(muted(profile.source.clone(), cx).truncate());
                     if let Some(usage) = &profile.subscription {
                         profile_card = profile_card.child(
                             row().child(muted(t(locale, Text::Usage), cx)).child(mono(
@@ -997,12 +1054,24 @@ impl Render for PageView {
                                 ),
                         );
                     }
-                    content = content.child(profile_card);
+                    list = list.child(profile_card);
                 }
                 content = content.child(
-                    card(cx)
-                        .child(t(locale, Text::EditorHint))
-                        .child(muted(t(locale, Text::Planned), cx)),
+                    column().gap_0().min_h_0().flex_1().child(
+                        h_resizable("profiles-editor-layout")
+                            .child(
+                                resizable_panel()
+                                    .size(px(255.))
+                                    .fixed()
+                                    .size_range(px(205.)..px(350.))
+                                    .child(list),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .size_range(px(320.)..Pixels::MAX)
+                                    .child(div().pl_2().size_full().child(editor)),
+                            ),
+                    ),
                 );
             }
             Page::Logs => {

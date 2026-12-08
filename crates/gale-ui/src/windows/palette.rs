@@ -1,3 +1,4 @@
+use super::profile_editor::SaveProfileDocument;
 use super::{MainWindow, Page, muted, open_dashboard};
 use crate::{
     i18n::{Locale, Text, t},
@@ -44,6 +45,15 @@ pub fn install_shortcuts(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx:
                 .map(|(key, page)| KeyBinding::new(key, NavigatePage(page), None)),
         ),
     );
+    cx.bind_keys([KeyBinding::new(
+        if cfg!(target_os = "macos") {
+            "cmd-s"
+        } else {
+            "ctrl-s"
+        },
+        SaveProfileDocument,
+        None,
+    )]);
     cx.on_action(|_: &OpenPalette, cx| {
         if let Some(active) = cx.active_window() {
             cx.defer(move |cx| {
@@ -52,13 +62,25 @@ pub fn install_shortcuts(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx:
         }
     });
     let main = main.downgrade();
+    let save_view = main.clone();
+    cx.on_action(move |_: &SaveProfileDocument, cx| {
+        if cx
+            .active_window()
+            .is_some_and(|active| active.window_id() == handle.window_id())
+        {
+            let _ = save_view.update(cx, |main, cx| main.save_profile(cx));
+        }
+    });
     cx.on_action(move |action: &NavigatePage, cx| {
         let _ = main.update(cx, |main, cx| {
             if main.page != action.0 {
                 main.navigate(action.0, cx);
             }
         });
-        if cx.active_window() != Some(handle) {
+        if cx
+            .active_window()
+            .is_none_or(|active| active.window_id() != handle.window_id())
+        {
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
             });

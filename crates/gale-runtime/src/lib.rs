@@ -1,4 +1,5 @@
 //! Owns Tokio, bounded commands, coalesced snapshots and all background work.
+mod editor;
 mod live;
 use gale_domain::*;
 use gale_mihomo::MockSource;
@@ -8,11 +9,23 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
+
+enum RuntimeCommand {
+    Action(AppCommand),
+    OpenProfile {
+        id: String,
+        reply: oneshot::Sender<Result<ProfileWorkspace, GaleError>>,
+    },
+    SaveProfile {
+        edit: ProfileEdit,
+        reply: oneshot::Sender<Result<ProfileSave, GaleError>>,
+    },
+}
 
 #[derive(Clone)]
 pub struct RuntimeHandle {
-    commands: mpsc::Sender<AppCommand>,
+    commands: mpsc::Sender<RuntimeCommand>,
     pub telemetry: watch::Receiver<Arc<TelemetrySnapshot>>,
     pub proxies: watch::Receiver<Arc<ProxySnapshot>>,
     pub connections: watch::Receiver<Arc<ConnectionSnapshot>>,
@@ -28,8 +41,22 @@ impl RuntimeHandle {
     /// Never blocks the foreground thread; saturation is an explicit error.
     pub fn send(&self, command: AppCommand) -> Result<(), GaleError> {
         self.commands
-            .try_send(command)
+            .try_send(RuntimeCommand::Action(command))
             .map_err(|_| GaleError::CommandUnavailable)
+    }
+    pub async fn open_profile_editor(&self, id: String) -> Result<ProfileWorkspace, GaleError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::OpenProfile { id, reply })
+            .map_err(|_| GaleError::CommandUnavailable)?;
+        result.await.map_err(|_| GaleError::CommandUnavailable)?
+    }
+    pub async fn save_profile_document(&self, edit: ProfileEdit) -> Result<ProfileSave, GaleError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::SaveProfile { edit, reply })
+            .map_err(|_| GaleError::CommandUnavailable)?;
+        result.await.map_err(|_| GaleError::CommandUnavailable)?
     }
     pub async fn shutdown(&self) {
         let _ = self.stop.send(true);
@@ -102,7 +129,7 @@ struct StopSignal {
 fn channels() -> (
     Publishers,
     RuntimeHandle,
-    mpsc::Receiver<AppCommand>,
+    mpsc::Receiver<RuntimeCommand>,
     StopSignal,
 ) {
     let (commands, receiver) = mpsc::channel(64);
@@ -246,7 +273,7 @@ fn rank_connections(active: &[Connection]) -> [Vec<TrafficRank>; 3] {
 async fn run_mock(
     mock: bool,
     tx: Publishers,
-    mut commands: mpsc::Receiver<AppCommand>,
+    mut commands: mpsc::Receiver<RuntimeCommand>,
     mut stop: StopSignal,
 ) {
     let mut settings = SettingsSnapshot {
@@ -293,6 +320,10 @@ async fn run_mock(
         }));
     }
     let mut source = MockSource::default();
+    let mut demo_documents = ProfileDocuments {
+        base: gale_config::DIRECT_PROFILE.into(),
+        ..Default::default()
+    };
     let mut state = Aggregator::default();
     let mut telemetry_tick = tokio::time::interval(Duration::from_secs(1));
     let mut log_tick = tokio::time::interval(Duration::from_millis(100));
@@ -320,6 +351,37 @@ async fn run_mock(
             }
             command = commands.recv() => {
                 let Some(command) = command else { break };
+                let command = match command {
+                    RuntimeCommand::Action(command) => command,
+                    RuntimeCommand::OpenProfile { id, reply } => {
+                        let documents = demo_documents.clone();
+                        let result = live::disk(move || Ok(editor::populate_preview(
+                            editor::demo_workspace(id, documents)?, serde_json::json!({}),
+                        ))).await;
+                        let _ = reply.send(result);
+                        continue;
+                    }
+                    RuntimeCommand::SaveProfile { edit, reply } => {
+                        let documents = demo_documents.clone();
+                        let result = live::disk(move || {
+                            let mut workspace = editor::demo_workspace(edit.id.clone(), documents)?;
+                            editor::apply_draft(&mut workspace, &edit)?;
+                            Ok(match editor::compile(&workspace, serde_json::json!({})) {
+                                Ok(compiled) => (Some(workspace.documents), ProfileSave {
+                                    effective: Some(compiled.preview),
+                                    diagnostics: compiled.diagnostics,
+                                    ..Default::default()
+                                }),
+                                Err(diagnostics) => (None, editor::rejected(diagnostics)),
+                            })
+                        }).await;
+                        let _ = reply.send(result.map(|(documents, result)| {
+                            if let Some(documents) = documents { demo_documents = documents; }
+                            result
+                        }));
+                        continue;
+                    }
+                };
                 if !mock {
                     settings.error = Some("controller_unavailable".into());
                     tx.settings.send_replace(Arc::new(settings.clone()));

@@ -1,5 +1,8 @@
 //! Isolated Gale storage. Clash Verge Rev paths are never used as destinations.
+mod editor;
 mod profiles;
+mod script;
+pub use editor::{compose_documents, effective_preview, encode_yaml};
 use gale_domain::GaleError;
 pub use profiles::*;
 use std::path::PathBuf;
