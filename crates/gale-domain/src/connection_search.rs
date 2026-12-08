@@ -16,8 +16,10 @@ impl From<&Connection> for ConnectionSearch {
         let rule = format!("{} {}", connection.rule, connection.rule_payload).to_lowercase();
         let policy = connection.chains.join(" ").to_lowercase();
         let all = format!(
-            "{address} {process} {rule} {policy} {}",
-            connection.network.to_lowercase()
+            "{address} {process} {rule} {policy} {} {} {}",
+            connection.network.to_lowercase(),
+            connection.process_path.to_lowercase(),
+            connection.inbound.to_lowercase()
         );
         Self {
             address,

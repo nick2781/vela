@@ -227,25 +227,27 @@ separate distribution acceptance steps.
 
 ### macOS monitoring workspace
 
-The light and dark workspaces share theme colors, navigation and density
-between the main window and Dashboard. The title bar can switch profiles.
 Overview shows the selected profile, controller status and active requests.
-Both windows chart upload and download on the same labeled scale, with
-one-minute and five-minute views.
+The main title bar can switch profiles. Dashboard opens on Recent Requests
+with process and host filters and a live status bar. Its Traffic tab charts
+upload and download on one-minute and five-minute scales and ranks active
+traffic by process, domain and policy. DNS and cache controls have their own
+tab. Both windows share controller streams and support light and dark themes.
 
-Dashboard and Requests use the same virtualized request list and resizable
-Inspector. Searches can mix text with `host:`, `process:`, `rule:` and
-`policy:` terms, with quotes for values containing spaces. The controller
-decoder prepares the lowercase index. Pause freezes that view's snapshot
+Dashboard and the main Requests page use the same virtualized request list
+and resizable Inspector. In a narrow Dashboard the Inspector moves below the
+list. Searches can mix text with `host:`, `process:`, `rule:` and `policy:`
+terms, with quotes for values containing spaces. Tokio prepares the request
+index, filter counts and traffic rankings. Pause freezes that view's snapshot
 while the other views and the runtime continue to update. History can be
-cleared independently. The Inspector shows the matched rule payload and
-offers address copying.
+cleared independently.
 
-Dashboard also ranks active traffic by process, domain and policy, with
-aggregation on Tokio. Both windows use the same controller streams. Pinning
-uses a native floating window. Position, size and pin state are saved on close
-or normal quit. If the saved position is off-screen, Dashboard opens in its
-default position.
+The Inspector shows the matched rule, addresses and connection start time
+when available. Duration ends when Gale observes the connection close. Copy
+actions include the destination and a YAML rule draft using the current policy
+or DIRECT. Pinning opens a native floating window. Gale saves the position,
+size and pin state on close or normal quit and uses the default position if
+the saved one is off screen.
 
 The main window's search button and Cmd/Ctrl+K open the built-in command
 palette. The hotkey also works from Dashboard. Search handles both interface
@@ -280,9 +282,9 @@ answer records with TTLs, and clears DNS and FakeIP caches independently.
 Queries need an enabled Mihomo DNS resolver. A loopback DNS fixture verified
 lookup and both cache operations with the bundled Mihomo version.
 
-Remaining macOS work includes read-only Clash Verge Rev import, request
-timing and rule drafts, the rule tester and providers, a dedicated Hosts
-editor, public-IP and service availability checks, and LAN sharing and QR.
+Remaining macOS work includes read-only Clash Verge Rev import, the rule
+tester and providers, a dedicated Hosts editor, public-IP and service
+availability checks, and LAN sharing and QR.
 The privileged
 Service, TUN, Wi-Fi automation, system proxy guard, full tray and login startup
 are future milestones, along with sustained performance testing and notarized

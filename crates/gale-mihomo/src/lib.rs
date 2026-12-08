@@ -9,11 +9,15 @@ use gale_domain::{Connection, ProxyGroup, ProxyNode, ProxySnapshot, TrafficSampl
 #[derive(Default)]
 pub struct MockSource {
     tick: u64,
+    epoch_ms: i64,
 }
 
 impl MockSource {
     pub fn sample(&mut self) -> (TrafficSample, Vec<Connection>) {
         self.tick += 1;
+        if self.tick == 1 {
+            self.epoch_ms = jiff::Timestamp::now().as_millisecond();
+        }
         let wave = (self.tick % 24) as f64 / 24.0 * std::f64::consts::TAU;
         let traffic = TrafficSample {
             upload: 40_000 + (wave.sin().abs() * 180_000.0) as u64,
@@ -24,6 +28,18 @@ impl MockSource {
             ("docs.rs", "Safari", "Development", "HK-01"),
             ("crates.io", "cargo", "Development", "HK-01"),
             ("www.rust-lang.org", "Safari", "DIRECT", ""),
+            ("cdn.example.test", "Firefox", "Development", "JP-01"),
+            ("assets.example.test", "Firefox", "Development", "JP-01"),
+            ("api.example.test", "curl", "DIRECT", ""),
+            ("registry.example.test", "cargo", "Development", "HK-01"),
+            ("sync.example.test", "Calendar", "DIRECT", ""),
+            ("mail.example.test", "Mail", "DIRECT", ""),
+            ("updates.example.test", "Software Update", "DIRECT", ""),
+            ("status.example.test", "curl", "DIRECT", ""),
+            ("metrics.example.test", "Monitor", "Telemetry", "SG-01"),
+            ("editor.example.test", "Code", "Development", "HK-01"),
+            ("chat.example.test", "Safari", "Development", "HK-01"),
+            ("dns.example.test", "System", "DIRECT", ""),
         ];
         let connections = activity
             .iter()
@@ -34,18 +50,42 @@ impl MockSource {
                     .filter(|name| !name.is_empty())
                     .map(str::to_owned)
                     .collect();
+                let rotating = i >= 12;
+                let generation = if rotating {
+                    self.tick.saturating_sub(1) / 4
+                } else {
+                    0
+                };
+                let id = if rotating {
+                    format!("demo-{i}-{generation}")
+                } else {
+                    format!("mock-{i}")
+                };
+                let seconds = (generation as i64).saturating_mul(4) - (i as i64 * 7) - 1;
+                let started = jiff::Timestamp::from_millisecond(
+                    self.epoch_ms.saturating_add(seconds.saturating_mul(1000)),
+                )
+                .ok()
+                .map(client::connection_start);
                 let mut connection = Connection {
-                    id: format!("mock-{i}"),
+                    id,
                     host: host.into(),
                     port: 443,
-                    network: "TCP".into(),
+                    network: if matches!(i, 8 | 15) { "UDP" } else { "TCP" }.into(),
+                    inbound: "SOCKS5".into(),
                     process: process.into(),
                     rule: "DomainSuffix".into(),
                     rule_payload: host.into(),
                     chains,
+                    started,
+                    source: Some(std::net::SocketAddr::from((
+                        [127, 0, 0, 1],
+                        49_200 + i as u16,
+                    ))),
+                    destination_ip: Some(std::net::IpAddr::from([192, 0, 2, (i + 10) as u8])),
                     upload: self.tick * 1024 * (i as u64 + 1),
                     download: self.tick * 16_384 * (i as u64 + 1),
-                    search_index: Default::default(),
+                    ..Default::default()
                 };
                 connection.search_index = (&connection).into();
                 connection

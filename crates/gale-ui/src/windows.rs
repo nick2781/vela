@@ -79,7 +79,7 @@ impl Page {
 
 pub fn window_options(dashboard: bool, cx: &App) -> WindowOptions {
     let dimensions = if dashboard {
-        size(px(980.), px(720.))
+        size(px(1120.), px(720.))
     } else {
         size(px(1180.), px(760.))
     };

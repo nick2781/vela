@@ -363,7 +363,7 @@ impl Render for Logs {
     }
 }
 
-struct DnsTools {
+pub(super) struct DnsTools {
     stores: AppStores,
     search: Option<SearchField>,
     kind: DnsRecordType,
@@ -375,7 +375,7 @@ struct DnsTools {
 }
 
 impl DnsTools {
-    fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
         let settings = cx.observe(&stores.settings, |_, _, cx| cx.notify());
         Self {
             stores,

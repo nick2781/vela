@@ -881,7 +881,7 @@ async fn aggregate(mut events: mpsc::Receiver<Event>, tx: Publishers, secret: St
                             logs_dirty = true;
                         }
                     }
-                    Event::ClearHistory => { state.connections.history.clear(); state.connections.revision += 1; tx.connections.send_replace(Arc::new(state.connections.clone())); }
+                    Event::ClearHistory => { state.clear_history(); tx.connections.send_replace(Arc::new(state.connections.clone())); }
                     Event::ClearLogs => { state.logs.clear(); logs_dirty = true; }
                     Event::Offline(StreamKind::Traffic) => traffic = TrafficSample::default(),
                     Event::Offline(StreamKind::Connections) => active.clear(),

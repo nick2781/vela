@@ -1,7 +1,9 @@
 //! Pure contracts shared by the async engine and the desktop. No OS or UI types.
+mod connection_details;
 mod connection_search;
 mod network_tools;
 mod profile_editor;
+pub use connection_details::{ConnectionFacet, ConnectionRow, ConnectionStart};
 pub use connection_search::{ConnectionQuery, ConnectionSearch};
 pub use network_tools::*;
 pub use profile_editor::*;
@@ -81,7 +83,14 @@ pub struct Connection {
     pub host: String,
     pub port: u16,
     pub network: String,
+    pub inbound: String,
     pub process: String,
+    pub process_path: String,
+    pub source: Option<std::net::SocketAddr>,
+    pub destination_ip: Option<std::net::IpAddr>,
+    pub remote: String,
+    pub started: Option<ConnectionStart>,
+    pub ended_at_ms: Option<i64>,
     pub rule: String,
     pub rule_payload: String,
     /// Policy group first, final outbound last.
@@ -106,8 +115,13 @@ impl Connection {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConnectionSnapshot {
     pub revision: u64,
+    pub observed_at_ms: i64,
     pub active: Vec<Connection>,
     pub history: Vec<Connection>,
+    /// Row references for the request viewer, newest connection first.
+    pub recent: Vec<ConnectionRow>,
+    pub processes: Vec<ConnectionFacet>,
+    pub domains: Vec<ConnectionFacet>,
     pub by_process: Vec<TrafficRank>,
     pub by_domain: Vec<TrafficRank>,
     pub by_policy: Vec<TrafficRank>,

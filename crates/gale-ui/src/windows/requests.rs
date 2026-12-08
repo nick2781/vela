@@ -1,15 +1,19 @@
+mod browser;
+
 use super::{
     Locale, Page, Text, bytes, column, control, mono, muted, palette::NavigatePage, row, t,
 };
 use crate::stores::AppStores;
-use gale_domain::{AppCommand, Connection, ConnectionQuery, ConnectionSnapshot};
+use browser::{DetailedColumns, Facet, Scope, elapsed};
+use gale_domain::{AppCommand, Connection, ConnectionQuery, ConnectionRow, ConnectionSnapshot};
 use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
-        resizable::{h_resizable, resizable_panel},
+        menu::{DropdownMenu, PopupMenuItem},
+        resizable::{h_resizable, resizable_panel, v_resizable},
     },
     prelude::FluentBuilder as _,
     *,
@@ -99,7 +103,12 @@ impl Render for OverviewActivity {
 pub(super) struct RequestsView {
     stores: AppStores,
     selected: Option<String>,
-    history: bool,
+    dashboard: bool,
+    scope: Scope,
+    facet: Facet,
+    group: Option<String>,
+    show_facets: bool,
+    show_inspector: bool,
     paused: Option<Arc<ConnectionSnapshot>>,
     query: ConnectionQuery,
     input: Option<(Entity<InputState>, Subscription)>,
@@ -120,12 +129,26 @@ impl RequestsView {
         Self {
             stores,
             selected: None,
-            history: false,
+            dashboard: false,
+            scope: Scope::Active,
+            facet: Facet::default(),
+            group: None,
+            show_facets: false,
+            show_inspector: true,
             paused: None,
             query: ConnectionQuery::default(),
             input: None,
             input_locale: None,
             _subscriptions: subscriptions,
+        }
+    }
+
+    pub(super) fn dashboard(stores: AppStores, cx: &mut Context<Self>) -> Self {
+        Self {
+            dashboard: true,
+            scope: Scope::Recent,
+            show_facets: true,
+            ..Self::new(stores, cx)
         }
     }
 
@@ -167,38 +190,48 @@ impl RequestsView {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut tabs = row().gap_0().p(px(2.)).rounded(px(6.)).bg(cx.theme().muted);
-        for (history, id, label) in [
-            (false, "active", Text::Active),
-            (true, "history", Text::History),
+        for (scope, id, label) in [
+            (Scope::Recent, "recent", Text::RecentRequests),
+            (Scope::Active, "active", Text::Active),
+            (Scope::Closed, "history", Text::ClosedRequest),
         ] {
-            let selected = self.history == history;
+            if scope == Scope::Recent && !self.dashboard {
+                continue;
+            }
+            let selected = self.scope == scope;
             tabs = tabs.child(
                 Button::new(id)
                     .small()
+                    .label(t(locale, label))
                     .custom(control(cx, selected, cx.theme().accent_foreground))
                     .selected(selected)
-                    .label(t(locale, label))
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.history = history;
+                        view.scope = scope;
                         cx.notify();
                     })),
             );
         }
         let paused = self.paused.is_some();
-        let action_label = t(
-            locale,
-            if self.history {
-                Text::ClearHistory
-            } else {
-                Text::DisconnectAll
-            },
-        );
-        row()
-            .gap_2()
-            .px_3()
-            .py_2()
+        let mut tools = row().gap_1p5().px_2().py_1p5().flex_none();
+        if self.dashboard {
+            let label = t(locale, Text::ToggleRequestFilters);
+            tools = tools.child(
+                Button::new("request-sidebar-toggle")
+                    .small()
+                    .ghost()
+                    .selected(self.show_facets)
+                    .icon(IconName::PanelLeft)
+                    .tooltip(label)
+                    .accessibility_label(label)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.show_facets = !view.show_facets;
+                        cx.notify();
+                    })),
+            );
+        }
+        tools = tools
             .child(tabs)
-            .child(div().flex_1().min_w(px(100.)).child(input))
+            .child(div().flex_1().min_w(px(82.)).child(input))
             .child(
                 mono(
                     if count == total {
@@ -229,16 +262,26 @@ impl RequestsView {
                         }
                         cx.notify();
                     })),
-            )
-            .child(
-                Button::new(if self.history {
+            );
+        if self.scope != Scope::Recent {
+            let history = self.scope == Scope::Closed;
+            let action_label = t(
+                locale,
+                if history {
+                    Text::ClearHistory
+                } else {
+                    Text::DisconnectAll
+                },
+            );
+            tools = tools.child(
+                Button::new(if history {
                     "clear-history"
                 } else {
                     "disconnect-all"
                 })
                 .small()
                 .ghost()
-                .icon(if self.history {
+                .icon(if history {
                     IconName::Trash
                 } else {
                     IconName::Unplug
@@ -246,9 +289,9 @@ impl RequestsView {
                 .tooltip(action_label)
                 .accessibility_label(action_label)
                 .disabled(paused || total == 0)
-                .on_click(cx.listener(|view, _, _, cx| {
+                .on_click(cx.listener(move |view, _, _, cx| {
                     view.stores.send(
-                        if view.history {
+                        if history {
                             AppCommand::ClearHistory
                         } else {
                             AppCommand::DisconnectAll
@@ -256,15 +299,25 @@ impl RequestsView {
                         cx,
                     )
                 })),
-            )
-    }
-}
-
-fn entries(snapshot: &ConnectionSnapshot, history: bool) -> &[Connection] {
-    if history {
-        &snapshot.history
-    } else {
-        &snapshot.active
+            );
+        }
+        if self.dashboard {
+            let label = t(locale, Text::ToggleInspector);
+            tools = tools.child(
+                Button::new("request-inspector-toggle")
+                    .small()
+                    .ghost()
+                    .selected(self.show_inspector)
+                    .icon(IconName::PanelRight)
+                    .tooltip(label)
+                    .accessibility_label(label)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.show_inspector = !view.show_inspector;
+                        cx.notify();
+                    })),
+            );
+        }
+        tools
     }
 }
 
@@ -276,39 +329,63 @@ impl Render for RequestsView {
             .as_ref()
             .unwrap_or(&self.stores.connections.read(cx).0)
             .clone();
-        let history = self.history;
-        let rows = entries(&snapshot, history);
-        let total = rows.len();
-        let filtered: Option<Arc<[_]>> = (!self.query.is_empty()).then(|| {
-            rows.iter()
-                .enumerate()
-                .filter_map(|(index, connection)| {
-                    self.query
-                        .matches(&connection.search_index)
-                        .then_some(index)
+        let mut total = 0;
+        let rows: Arc<[ConnectionRow]> = snapshot
+            .recent
+            .iter()
+            .copied()
+            .filter(|&row| {
+                if !self.scope.contains(row) {
+                    return false;
+                }
+                total += 1;
+                row.get(&snapshot).is_some_and(|connection| {
+                    self.group
+                        .as_deref()
+                        .is_none_or(|key| self.facet.key(connection) == key)
+                        && self.query.matches(&connection.search_index)
                 })
-                .collect()
+            })
+            .collect();
+        let count = rows.len();
+        let selection = rows
+            .iter()
+            .copied()
+            .find(|row| {
+                row.get(&snapshot)
+                    .is_some_and(|connection| self.selected.as_ref() == Some(&connection.id))
+            })
+            .or_else(|| rows.first().copied());
+        let selected = selection.and_then(|row| Some((row.get(&snapshot)?, row.is_closed())));
+        let selected_id = selected.map(|(connection, _)| connection.id.clone());
+        let inspector = self.show_inspector.then(|| {
+            inspector(
+                selected,
+                snapshot.observed_at_ms,
+                self.dashboard,
+                &self.stores,
+                locale,
+                cx,
+            )
         });
-        let count = filtered.as_ref().map_or(total, |indices| indices.len());
-        let matching = |i| visible_row(rows, filtered.as_deref(), i);
-        let selection = (0..count)
-            .filter_map(matching)
-            .find(|connection| self.selected.as_ref() == Some(&connection.id))
-            .or_else(|| matching(0));
-        let selected_id = selection.map(|connection| connection.id.clone());
-        let inspector = inspector(selection, history, &self.stores, locale, cx);
         let input = self.filter_input(locale, window, cx);
+        let header = self.toolbar(input, count, total, locale, cx);
+        let rail = self
+            .show_facets
+            .then(|| browser::facets(self, snapshot.clone(), total, locale, cx));
         let owner = cx.entity().downgrade();
+        let dashboard = self.dashboard;
         let list = container_query(move |size, _, cx| {
             let columns = Columns::new(size.width);
-            let snapshot = snapshot.clone();
-            let filtered = filtered.clone();
-            let selected_id = selected_id.clone();
-            let owner = owner.clone();
+            let detailed = DetailedColumns::new(size.width);
             column()
                 .gap_0()
                 .size_full()
-                .child(columns.header(locale, cx))
+                .child(if dashboard {
+                    detailed.header(locale, cx)
+                } else {
+                    columns.header(locale, cx)
+                })
                 .child(if count == 0 {
                     div()
                         .flex_1()
@@ -329,20 +406,29 @@ impl Render for RequestsView {
                         .into_any_element()
                 } else {
                     uniform_list("requests", count, move |range: Range<usize>, _, cx| {
-                        let rows = entries(&snapshot, history);
                         range
-                            .filter_map(|i| {
-                                visible_row(rows, filtered.as_deref(), i)
-                                    .map(|connection| (i, connection))
+                            .filter_map(|index| {
+                                let item = *rows.get(index)?;
+                                Some((index, item.get(&snapshot)?, item.is_closed()))
                             })
-                            .map(|(index, connection)| {
+                            .map(|(index, connection, closed)| {
                                 let id = connection.id.clone();
                                 let view = owner.clone();
                                 let selected = selected_id.as_ref() == Some(&id);
                                 let hover = cx.theme().list_hover;
-                                columns
-                                    .connection(connection, index, selected, history, cx)
-                                    .cursor_pointer()
+                                let item = if dashboard {
+                                    detailed.request(
+                                        connection,
+                                        closed,
+                                        index,
+                                        selected,
+                                        snapshot.observed_at_ms,
+                                        cx,
+                                    )
+                                } else {
+                                    columns.connection(connection, index, selected, closed, cx)
+                                };
+                                item.cursor_pointer()
                                     .hover(move |row| if selected { row } else { row.bg(hover) })
                                     .on_click(move |_, _, cx| {
                                         let _ = view.update(cx, |view, cx| {
@@ -360,54 +446,66 @@ impl Render for RequestsView {
                     .into_any_element()
                 })
         });
-
+        let body = match inspector {
+            Some(inspector) if dashboard && window.viewport_size().width < px(880.) => {
+                v_resizable("requests-inspector-bottom")
+                    .child(
+                        resizable_panel()
+                            .size_range(px(140.)..Pixels::MAX)
+                            .child(list),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size(px(210.))
+                            .fixed()
+                            .size_range(px(116.)..px(340.))
+                            .child(inspector),
+                    )
+                    .into_any_element()
+            }
+            Some(inspector) => h_resizable("requests-inspector-divider")
+                .child(
+                    resizable_panel()
+                        .size_range(px(280.)..Pixels::MAX)
+                        .child(list),
+                )
+                .child(
+                    resizable_panel()
+                        .size(px(254.))
+                        .fixed()
+                        .size_range(px(205.)..px(440.))
+                        .child(inspector),
+                )
+                .into_any_element(),
+            None => list.into_any_element(),
+        };
         column()
             .gap_0()
             .w_full()
             .flex_1()
             .min_h_0()
-            .rounded(px(9.))
-            .border_1()
-            .border_color(cx.theme().border)
             .bg(cx.theme().background)
+            .when(!dashboard, |panel| {
+                panel
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(cx.theme().border)
+            })
             .overflow_hidden()
-            .child(self.toolbar(input, count, total, locale, cx))
+            .child(header)
             .child(
-                div()
+                row()
+                    .items_start()
+                    .gap_0()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(
-                        h_resizable("requests-inspector-divider")
-                            .child(
-                                resizable_panel()
-                                    .size_range(px(280.)..Pixels::MAX)
-                                    .child(list),
-                            )
-                            .child(
-                                resizable_panel()
-                                    .size(px(254.))
-                                    .fixed()
-                                    .size_range(px(205.)..px(440.))
-                                    .child(inspector),
-                            ),
-                    ),
+                    .children(rail)
+                    .child(div().flex_1().min_w_0().h_full().child(body)),
             )
     }
-}
-
-fn visible_row<'a>(
-    rows: &'a [Connection],
-    filtered: Option<&[usize]>,
-    index: usize,
-) -> Option<&'a Connection> {
-    let index = match filtered {
-        Some(indices) => *indices.get(index)?,
-        None => index,
-    };
-    rows.get(index)
 }
 
 #[derive(Clone, Copy)]
@@ -512,7 +610,16 @@ fn detail(label: Text, value: String, locale: Locale, cx: &App) -> Div {
     } else {
         value
     };
-    let text = if matches!(label, Text::Download | Text::Upload) {
+    let text = if matches!(
+        label,
+        Text::Download
+            | Text::Upload
+            | Text::Started
+            | Text::Elapsed
+            | Text::SourceAddress
+            | Text::ResolvedAddress
+            | Text::RemoteAddress
+    ) {
         mono(value, cx)
     } else {
         div().child(value)
@@ -529,8 +636,9 @@ fn detail(label: Text, value: String, locale: Locale, cx: &App) -> Div {
 }
 
 fn inspector(
-    connection: Option<&Connection>,
-    history: bool,
+    selected: Option<(&Connection, bool)>,
+    observed_ms: i64,
+    dashboard: bool,
     stores: &AppStores,
     locale: Locale,
     cx: &App,
@@ -556,7 +664,7 @@ fn inspector(
         .flex_1()
         .min_h_0()
         .overflow_y_scroll();
-    if let Some(connection) = connection {
+    if let Some((connection, history)) = selected {
         let address = connection.address();
         let copy_address = address.clone();
         let id = connection.id.clone();
@@ -577,6 +685,30 @@ fn inspector(
                     cx.write_to_clipboard(ClipboardItem::new_string(copy_address.clone()))
                 }),
         );
+        if dashboard && let Some(direct) = connection.rule_draft("DIRECT") {
+            let policy = connection
+                .chains
+                .first()
+                .filter(|policy| !policy.eq_ignore_ascii_case("DIRECT"))
+                .and_then(|policy| connection.rule_draft(policy));
+            heading = heading.child(
+                Button::new("request-rule-draft")
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::FilePlus)
+                    .tooltip(t(locale, Text::RuleDraft))
+                    .accessibility_label(t(locale, Text::RuleDraft))
+                    .dropdown_menu(move |menu, _, _| {
+                        let menu =
+                            menu.item(draft_item(t(locale, Text::CopyDirectRule), direct.clone()));
+                        if let Some(policy) = &policy {
+                            menu.item(draft_item(t(locale, Text::CopyPolicyRule), policy.clone()))
+                        } else {
+                            menu
+                        }
+                    }),
+            );
+        }
         if !history {
             heading = heading.child(
                 Button::new("disconnect")
@@ -648,7 +780,73 @@ fn inspector(
                 connection.chains.join("  →  "),
                 locale,
                 cx,
-            ));
+            ))
+            .when(dashboard, |content| {
+                let mut content = content.child(div().h(px(1.)).bg(cx.theme().border)).child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t(locale, Text::SocketDetails)),
+                );
+                if let Some(start) = &connection.started {
+                    content = content.child(
+                        row()
+                            .items_start()
+                            .gap_2()
+                            .child(
+                                detail(Text::Started, start.local_time.clone(), locale, cx)
+                                    .flex_1(),
+                            )
+                            .child(
+                                detail(
+                                    Text::Elapsed,
+                                    connection
+                                        .duration_at(observed_ms)
+                                        .map(elapsed)
+                                        .unwrap_or_default(),
+                                    locale,
+                                    cx,
+                                )
+                                .flex_1(),
+                            ),
+                    );
+                }
+                if let Some(source) = connection.source {
+                    content =
+                        content.child(detail(Text::SourceAddress, source.to_string(), locale, cx));
+                }
+                if let Some(ip) = connection.destination_ip {
+                    content =
+                        content.child(detail(Text::ResolvedAddress, ip.to_string(), locale, cx));
+                }
+                if !connection.remote.is_empty() {
+                    content = content.child(detail(
+                        Text::RemoteAddress,
+                        connection.remote.clone(),
+                        locale,
+                        cx,
+                    ));
+                }
+                if !connection.inbound.is_empty() {
+                    content = content.child(detail(
+                        Text::Inbound,
+                        connection.inbound.clone(),
+                        locale,
+                        cx,
+                    ));
+                }
+                if !connection.process_path.is_empty()
+                    && connection.process_path != connection.process
+                {
+                    content = content.child(detail(
+                        Text::ProcessPath,
+                        connection.process_path.clone(),
+                        locale,
+                        cx,
+                    ));
+                }
+                content
+            });
         body = body.child(content);
     } else {
         body = body.child(muted(t(locale, Text::SelectRequest), cx));
@@ -661,4 +859,10 @@ fn inspector(
         .child(heading)
         .child(body)
         .into_any_element()
+}
+fn draft_item(label: &'static str, expression: String) -> PopupMenuItem {
+    let yaml = format!("- '{}'\n", expression.replace('\'', "''"));
+    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(yaml.clone()));
+    })
 }

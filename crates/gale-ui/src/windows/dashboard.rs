@@ -1,6 +1,6 @@
 use super::{
-    RequestsView, TelemetryPanel, bytes, column, control, mono, muted, row, status_dot,
-    window_options, workspace,
+    RequestsView, TelemetryPanel, bytes, column, control, mono, muted, network_tools::DnsTools,
+    rate, row, status_dot, window_options, workspace,
 };
 use crate::{
     i18n::{Locale, Text, t},
@@ -19,15 +19,29 @@ use gpui_kit::{
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum DashboardTab {
     #[default]
-    Live,
+    Requests,
+    Traffic,
+    Dns,
+}
+
+impl DashboardTab {
+    const ALL: [(Self, Text, IconName); 3] = [
+        (Self::Requests, Text::Requests, IconName::ListFilter),
+        (Self::Traffic, Text::TrafficStatistics, IconName::Activity),
+        (Self::Dns, Text::DnsTools, IconName::Globe),
+    ];
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum TrafficDimension {
+    #[default]
     Process,
     Domain,
     Policy,
 }
 
-impl DashboardTab {
-    const ALL: [(Self, Text); 4] = [
-        (Self::Live, Text::LiveRequests),
+impl TrafficDimension {
+    const ALL: [(Self, Text); 3] = [
         (Self::Process, Text::ByProcess),
         (Self::Domain, Text::ByDomain),
         (Self::Policy, Text::ByPolicy),
@@ -35,7 +49,6 @@ impl DashboardTab {
 
     fn ranking(self, snapshot: &ConnectionSnapshot) -> &[TrafficRank] {
         match self {
-            Self::Live => &[],
             Self::Process => &snapshot.by_process,
             Self::Domain => &snapshot.by_domain,
             Self::Policy => &snapshot.by_policy,
@@ -50,6 +63,7 @@ struct DashboardState {
     opening: bool,
     pinned: bool,
     tab: DashboardTab,
+    traffic_dimension: TrafficDimension,
 }
 impl Global for DashboardState {}
 
@@ -129,7 +143,7 @@ fn create_dashboard(pinned: bool, replace: Option<AnyWindowHandle>, cx: &mut App
         return;
     }
     state.opening = true;
-    let (bounds, tab) = (state.bounds, state.tab);
+    let (bounds, tab, traffic_dimension) = (state.bounds, state.tab, state.traffic_dimension);
     let stores = cx.global::<AppStores>().clone();
     let mut options = window_options(true, cx);
     options.window_bounds = bounds.or(options.window_bounds);
@@ -145,7 +159,7 @@ fn create_dashboard(pinned: bool, replace: Option<AnyWindowHandle>, cx: &mut App
             true
         });
         crate::stores::track_window_visibility(window, cx);
-        cx.new(|cx| DashboardWindow::new(stores, tab, pinned, window, cx))
+        cx.new(|cx| DashboardWindow::new(stores, tab, traffic_dimension, pinned, window, cx))
     });
     cx.spawn(async move |cx| {
         let result = task.await;
@@ -179,7 +193,10 @@ struct DashboardWindow {
     stores: AppStores,
     telemetry: Entity<TelemetryPanel>,
     requests: Entity<RequestsView>,
+    dns: Entity<DnsTools>,
+    status: Entity<DashboardStatus>,
     tab: DashboardTab,
+    traffic_dimension: TrafficDimension,
     pinned: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -188,6 +205,7 @@ impl DashboardWindow {
     fn new(
         stores: AppStores,
         tab: DashboardTab,
+        traffic_dimension: TrafficDimension,
         pinned: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -195,7 +213,7 @@ impl DashboardWindow {
         let subscriptions = vec![
             cx.observe(&stores.settings, |_, _, cx| cx.notify()),
             cx.observe(&stores.connections, |this, _, cx| {
-                if this.tab != DashboardTab::Live {
+                if this.tab == DashboardTab::Traffic {
                     cx.notify();
                 }
             }),
@@ -211,22 +229,25 @@ impl DashboardWindow {
         ];
         Self {
             telemetry: cx.new(|cx| TelemetryPanel::new(stores.clone(), true, cx)),
-            requests: cx.new(|cx| RequestsView::new(stores.clone(), cx)),
+            requests: cx.new(|cx| RequestsView::dashboard(stores.clone(), cx)),
+            dns: cx.new(|cx| DnsTools::new(stores.clone(), cx)),
+            status: cx.new(|cx| DashboardStatus::new(stores.clone(), cx)),
             stores,
             tab,
+            traffic_dimension,
             pinned,
             _subscriptions: subscriptions,
         }
     }
 
     fn ranking(&self, locale: Locale, cx: &App) -> AnyElement {
-        let tab = self.tab;
+        let tab = self.traffic_dimension;
         let snapshot = self.stores.connections.read(cx).0.clone();
         let count = tab.ranking(&snapshot).len();
         if count == 0 {
             return muted(t(locale, Text::Empty), cx).p_2().into_any_element();
         }
-        let label = DashboardTab::ALL
+        let label = TrafficDimension::ALL
             .iter()
             .find_map(|&(value, label)| (value == tab).then_some(label))
             .map_or("", |label| t(locale, label));
@@ -324,36 +345,128 @@ fn rank_row(cx: &App) -> Div {
         .border_color(cx.theme().border)
 }
 
-impl Render for DashboardWindow {
+struct DashboardStatus {
+    stores: AppStores,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl DashboardStatus {
+    fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe(&stores.telemetry, |_, _, cx| cx.notify()),
+            cx.observe(&stores.settings, |_, _, cx| cx.notify()),
+        ];
+        Self {
+            stores,
+            _subscriptions: subscriptions,
+        }
+    }
+}
+
+impl Render for DashboardStatus {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.stores.locale(cx);
         let state = &self.stores.settings.read(cx).snapshot;
+        let telemetry = &self.stores.telemetry.read(cx).0;
+        let theme = cx.theme();
+        row()
+            .h(px(29.))
+            .flex_none()
+            .px_3()
+            .gap_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(theme.title_bar)
+            .text_size(px(11.))
+            .text_color(theme.muted_foreground)
+            .child(status_dot(state.connected, cx))
+            .child(t(
+                locale,
+                if state.mock {
+                    Text::DemoNotice
+                } else if state.connected {
+                    Text::Connected
+                } else {
+                    Text::Disconnected
+                },
+            ))
+            .child(div().flex_1())
+            .child(
+                mono(format!("↓ {}", rate(telemetry.traffic.download)), cx)
+                    .text_color(theme.chart_1),
+            )
+            .child(
+                mono(format!("↑ {}", rate(telemetry.traffic.upload)), cx).text_color(theme.chart_2),
+            )
+            .child(div().h(px(12.)).w(px(1.)).bg(theme.border))
+            .child(t(locale, Text::Connections))
+            .child(mono(telemetry.active_connections.to_string(), cx).text_color(theme.foreground))
+    }
+}
+
+impl Render for DashboardWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let locale = self.stores.locale(cx);
         let pinned = self.pinned;
         let mut tabs = row()
-            .gap_0()
-            .p(px(2.))
-            .bg(cx.theme().muted)
-            .rounded(px(7.))
-            .border_1()
-            .border_color(cx.theme().border);
-        for (index, (tab, label)) in DashboardTab::ALL.into_iter().enumerate() {
+            .h(px(36.))
+            .flex_none()
+            .gap_1()
+            .px_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().title_bar);
+        for (index, (tab, label, icon)) in DashboardTab::ALL.into_iter().enumerate() {
+            let selected = self.tab == tab;
             tabs = tabs.child(
                 Button::new(("dashboard-tab", index))
                     .small()
-                    .custom(control(cx, self.tab == tab, cx.theme().accent_foreground))
+                    .icon(icon)
+                    .custom(control(cx, selected, cx.theme().accent_foreground))
                     .label(t(locale, label))
-                    .selected(self.tab == tab)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tab = tab;
+                    .selected(selected)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.tab = tab;
                         cx.global_mut::<DashboardState>().tab = tab;
                         cx.notify();
                     })),
             );
         }
-        let activity = if self.tab == DashboardTab::Live {
-            self.requests.clone().into_any_element()
-        } else {
-            self.ranking(locale, cx)
+        let content = match self.tab {
+            DashboardTab::Requests => self.requests.clone().into_any_element(),
+            DashboardTab::Traffic => {
+                let mut dimensions = row().gap_0().bg(cx.theme().muted).rounded(px(6.)).p(px(2.));
+                for (index, (dimension, label)) in TrafficDimension::ALL.into_iter().enumerate() {
+                    let selected = self.traffic_dimension == dimension;
+                    dimensions = dimensions.child(
+                        Button::new(("traffic-dimension", index))
+                            .small()
+                            .label(t(locale, label))
+                            .selected(selected)
+                            .custom(control(cx, selected, cx.theme().accent_foreground))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.traffic_dimension = dimension;
+                                cx.global_mut::<DashboardState>().traffic_dimension = dimension;
+                                cx.notify();
+                            })),
+                    );
+                }
+                column()
+                    .size_full()
+                    .min_h_0()
+                    .p_3()
+                    .gap_2()
+                    .child(div().flex_none().child(self.telemetry.clone()))
+                    .child(row().flex_none().child(dimensions))
+                    .child(div().min_h_0().flex_1().child(self.ranking(locale, cx)))
+                    .into_any_element()
+            }
+            DashboardTab::Dns => column()
+                .size_full()
+                .min_h_0()
+                .p_3()
+                .child(self.dns.clone())
+                .into_any_element(),
         };
         column()
             .size_full()
@@ -362,7 +475,7 @@ impl Render for DashboardWindow {
             .text_color(cx.theme().foreground)
             .child(
                 TitleBar::new()
-                    .h(px(46.))
+                    .h(px(42.))
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(
@@ -381,22 +494,6 @@ impl Render for DashboardWindow {
                                     .child(t(locale, Text::Dashboard)),
                             )
                             .child(div().flex_1())
-                            .child(status_dot(state.connected, cx))
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(t(
-                                        locale,
-                                        if state.mock {
-                                            Text::DemoNotice
-                                        } else if state.connected {
-                                            Text::Connected
-                                        } else {
-                                            Text::Disconnected
-                                        },
-                                    )),
-                            )
                             .child(
                                 Button::new("dashboard-pin")
                                     .small()
@@ -423,15 +520,8 @@ impl Render for DashboardWindow {
                             ),
                     ),
             )
-            .child(
-                column()
-                    .flex_1()
-                    .min_h_0()
-                    .p_3()
-                    .gap_2()
-                    .child(div().flex_shrink_0().child(self.telemetry.clone()))
-                    .child(row().child(tabs))
-                    .child(column().gap_0().flex_1().min_h_0().child(activity)),
-            )
+            .child(tabs)
+            .child(column().gap_0().flex_1().min_h_0().child(content))
+            .child(self.status.clone())
     }
 }

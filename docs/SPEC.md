@@ -158,7 +158,8 @@ flowchart TD
 
 ### 4.4 独立 Dashboard 窗口
 - 独立 `gpui_kit::open_window` 多窗口实例，支持置顶与几何记忆，零重复拉流（共享 `TelemetryStore` 与 `ConnectionStore`）。
-- 顶部实时速率/连接数/内存 KPI + 双曲线吞吐图；中部 Tab 聚合排行（`Live Requests` / `By Process` / `By Domain` / `By Policy`）；右侧共享 Request Inspector 抽屉。
+- 默认打开请求查看器，提供近期／活跃／关闭分段、进程和域名筛选以及共享 Request Inspector。使用宽窗时详情位于右侧，窄窗时可在底部展开。
+- 底栏保留实时速率和连接数。流量统计页显示内存、上下行吞吐图以及按进程、域名、策略的排行。DNS 页复用解析和缓存工具。
 
 ### 4.5 系统托盘 / 菜单栏（macOS + Windows）
 - 在 `gale-platform::tray` 使用 `tray-icon` + `muda` 封装，在 `gpui_kit::application().run` 主线程内初始化。

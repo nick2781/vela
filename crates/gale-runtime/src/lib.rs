@@ -9,7 +9,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -247,8 +247,22 @@ impl Aggregator {
     }
 
     fn set_connections(&mut self, active: Vec<Connection>) {
+        let mut active = active;
+        // The controller tracks sockets in a map and can return a different order.
+        active.sort_unstable_by(|a, b| start_ms(b).cmp(&start_ms(a)).then_with(|| a.id.cmp(&b.id)));
+        let observed_at_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|time| i64::try_from(time.as_millis()).ok())
+            .unwrap_or_default();
         self.telemetry.active_connections = active.len();
         if self.connections.active == active {
+            if self.connections.observed_at_ms / 1000 != observed_at_ms / 1000
+                && active.iter().any(|connection| connection.started.is_some())
+            {
+                self.connections.observed_at_ms = observed_at_ms;
+                self.connections.revision += 1;
+            }
             return;
         }
         let ids: std::collections::HashSet<_> = active.iter().map(|c| c.id.as_str()).collect();
@@ -257,7 +271,11 @@ impl Aggregator {
                 .active
                 .iter()
                 .filter(|old| !ids.contains(old.id.as_str()))
-                .cloned(),
+                .cloned()
+                .map(|mut closed| {
+                    closed.ended_at_ms = Some(observed_at_ms);
+                    closed
+                }),
         );
         let excess = self
             .connections
@@ -270,6 +288,14 @@ impl Aggregator {
         self.connections.by_domain = by_domain;
         self.connections.by_policy = by_policy;
         self.connections.active = active;
+        self.connections.observed_at_ms = observed_at_ms;
+        rebuild_request_catalog(&mut self.connections);
+        self.connections.revision += 1;
+    }
+
+    fn clear_history(&mut self) {
+        self.connections.history.clear();
+        rebuild_request_catalog(&mut self.connections);
         self.connections.revision += 1;
     }
 
@@ -296,6 +322,53 @@ impl Aggregator {
             self.logs.pop_front();
         }
     }
+}
+
+fn start_ms(connection: &Connection) -> Option<i64> {
+    connection.started.as_ref().map(|started| started.unix_ms)
+}
+
+fn rebuild_request_catalog(snapshot: &mut ConnectionSnapshot) {
+    let mut processes = BTreeMap::new();
+    let mut domains = BTreeMap::new();
+    let mut recent = Vec::with_capacity(snapshot.active.len() + snapshot.history.len());
+    for (closed, connections) in [(false, &snapshot.active), (true, &snapshot.history)] {
+        for (index, connection) in connections.iter().enumerate() {
+            for (facets, name) in [
+                (&mut processes, connection.process.as_str()),
+                (&mut domains, connection.host.as_str()),
+            ] {
+                let facet: &mut (usize, usize) = facets.entry(name).or_default();
+                if closed {
+                    facet.1 += 1;
+                } else {
+                    facet.0 += 1;
+                }
+            }
+            let row = if closed {
+                ConnectionRow::Closed(index)
+            } else {
+                ConnectionRow::Active(index)
+            };
+            recent.push((start_ms(connection), row));
+        }
+    }
+    recent.sort_by_key(|(start, _)| std::cmp::Reverse(*start));
+    snapshot.recent = recent.into_iter().map(|(_, row)| row).collect();
+    let facets = |groups: BTreeMap<&str, (usize, usize)>| {
+        let mut groups: Vec<_> = groups
+            .into_iter()
+            .map(|(name, (active, closed))| ConnectionFacet {
+                name: name.to_owned(),
+                active,
+                closed,
+            })
+            .collect();
+        groups.sort_by_key(|group| std::cmp::Reverse(group.active + group.closed));
+        groups
+    };
+    snapshot.processes = facets(processes);
+    snapshot.domains = facets(domains);
 }
 
 fn rank_connections(active: &[Connection]) -> [Vec<TrafficRank>; 3] {
@@ -490,8 +563,7 @@ async fn run_mock(
                     }
                     AppCommand::ClearLogs => { state.logs.clear(); logs_dirty = true; }
                     AppCommand::ClearHistory => {
-                        state.connections.history.clear();
-                        state.connections.revision += 1;
+                        state.clear_history();
                         tx.connections.send_replace(Arc::new(state.connections.clone()));
                     }
                     AppCommand::Disconnect { id } => {
@@ -537,6 +609,13 @@ mod tests {
         }
         assert_eq!(state.telemetry.history.len(), TELEMETRY_CAPACITY);
         assert_eq!(state.connections.history.len(), 1);
+        assert_eq!(state.connections.recent, [ConnectionRow::Closed(0)]);
+        let closed = state.connections.recent[0].get(&state.connections);
+        assert!(closed.is_some_and(|connection| connection.ended_at_ms.is_some()));
+        state.clear_history();
+        assert!(state.connections.recent.is_empty());
+        assert!(state.connections.processes.is_empty());
+        assert!(state.connections.domains.is_empty());
         for _ in 0..5_010 {
             state.log(LogLevel::Info, "sample".into());
         }

@@ -9,7 +9,9 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::PathBuf, pin::Pin, time::Duration};
+use std::{
+    collections::HashMap, net::SocketAddr, path::PathBuf, pin::Pin, sync::LazyLock, time::Duration,
+};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_tungstenite::{
     client_async_with_config, connect_async_with_config,
@@ -409,6 +411,25 @@ impl StreamKind {
     }
 }
 
+pub(crate) fn connection_start(timestamp: jiff::Timestamp) -> ConnectionStart {
+    static LOCAL_TIME: LazyLock<jiff::tz::TimeZone> = LazyLock::new(jiff::tz::TimeZone::system);
+    ConnectionStart {
+        unix_ms: timestamp.as_millisecond(),
+        local_time: timestamp
+            .to_zoned(LOCAL_TIME.clone())
+            .strftime("%H:%M:%S")
+            .to_string(),
+    }
+}
+
+fn connection_port(value: &Value) -> u16 {
+    value
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| value.as_u64().and_then(|value| u16::try_from(value).ok()))
+        .unwrap_or_default()
+}
+
 pub fn decode_connections(value: &Value) -> Result<Vec<Connection>, GaleError> {
     let Some(entries) = value.get("connections") else {
         return Err(GaleError::Response);
@@ -429,9 +450,11 @@ pub fn decode_connections(value: &Value) -> Result<Vec<Connection>, GaleError> {
                 .or_else(|| m["destinationIP"].as_str())
                 .unwrap_or_default()
                 .to_owned();
+            let process_path = m["processPath"].as_str().unwrap_or_default().to_owned();
             let process = m["process"]
                 .as_str()
-                .or_else(|| m["processPath"].as_str())
+                .filter(|process| !process.is_empty())
+                .or_else(|| process_path.rsplit(['/', '\\']).next())
                 .unwrap_or_default()
                 .to_owned();
             let chains: Vec<_> = entry["chains"]
@@ -446,23 +469,29 @@ pub fn decode_connections(value: &Value) -> Result<Vec<Connection>, GaleError> {
                 .unwrap_or_default();
             let rule = entry["rule"].as_str().unwrap_or_default().to_owned();
             let rule_payload = entry["rulePayload"].as_str().unwrap_or_default().to_owned();
-            let port = m["destinationPort"]
+            let source = m["sourceIP"]
                 .as_str()
-                .and_then(|s| s.parse::<u16>().ok())
-                .or_else(|| {
-                    m["destinationPort"]
-                        .as_u64()
-                        .and_then(|v| u16::try_from(v).ok())
-                })
-                .unwrap_or_default();
+                .and_then(|ip| ip.parse().ok())
+                .map(|ip| SocketAddr::new(ip, connection_port(&m["sourcePort"])));
+            let started = entry["start"]
+                .as_str()
+                .and_then(|value| value.parse().ok())
+                .map(connection_start);
             let mut connection = Connection {
                 id,
                 host,
                 process,
+                process_path,
                 rule,
                 rule_payload,
                 chains,
-                port,
+                port: connection_port(&m["destinationPort"]),
+                source,
+                destination_ip: m["destinationIP"].as_str().and_then(|ip| ip.parse().ok()),
+                inbound: m["type"].as_str().unwrap_or_default().into(),
+                remote: m["remoteDestination"].as_str().unwrap_or_default().into(),
+                started,
+                ended_at_ms: None,
                 network: m["network"].as_str().unwrap_or_default().into(),
                 upload: entry["upload"].as_u64().unwrap_or_default(),
                 download: entry["download"].as_u64().unwrap_or_default(),
@@ -472,4 +501,48 @@ pub fn decode_connections(value: &Value) -> Result<Vec<Connection>, GaleError> {
             Ok(connection)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    #[test]
+    fn decodes_mihomo_timing_and_socket_fields() -> Result<(), GaleError> {
+        let response = json!({"connections": [{
+            "id": "fixture",
+            "start": "2026-01-01T01:00:00.125+08:00",
+            "metadata": {
+                "host": "fixture.test", "process": "", "processPath": "/Applications/GaleFixture",
+                "sourceIP": "::1", "sourcePort": "48882", "destinationIP": "192.0.2.42",
+                "destinationPort": 443, "type": "SOCKS5", "network": "tcp",
+                "remoteDestination": "198.51.100.9:8443"
+            },
+            "chains": ["JP-01", "Development"]
+        }]});
+        let connections = decode_connections(&response)?;
+        let connection = connections.first().ok_or(GaleError::Response)?;
+        let time = "2025-12-31T17:00:00.125Z"
+            .parse::<jiff::Timestamp>()
+            .map_err(|_| GaleError::Response)?;
+        assert_eq!(
+            connection.started.as_ref().map(|time| time.unix_ms),
+            Some(time.as_millisecond())
+        );
+        assert_eq!(
+            connection.source.map(|addr| addr.to_string()).as_deref(),
+            Some("[::1]:48882")
+        );
+        assert_eq!(
+            connection
+                .destination_ip
+                .map(|addr| addr.to_string())
+                .as_deref(),
+            Some("192.0.2.42")
+        );
+        assert_eq!(connection.process, "GaleFixture");
+        assert_eq!(connection.remote, "198.51.100.9:8443");
+        assert_eq!(connection.chains, ["Development", "JP-01"]);
+        Ok(())
+    }
 }

@@ -179,6 +179,23 @@ labels! {
     DnsFlushed => ("DNS cache flushed", "DNS 缓存已刷新"),
     FakeIpFlushed => ("FakeIP cache flushed", "FakeIP 缓存已刷新"),
     FakeIpUnavailable => ("The core could not flush this cache. Check whether FakeIP is enabled.", "内核无法刷新缓存，请检查是否已启用 FakeIP。"),
+    RecentRequests => ("Recent", "最近"),
+    AllRequests => ("All requests", "全部请求"),
+    TrafficStatistics => ("Traffic", "流量统计"),
+    SocketDetails => ("Connection", "连接"),
+    ToggleRequestFilters => ("Show or hide the source list", "显示或隐藏来源列表"),
+    ToggleInspector => ("Show or hide request details", "显示或隐藏请求详情"),
+    Started => ("Started", "开始"),
+    Protocol => ("Protocol", "协议"),
+    Elapsed => ("Elapsed", "时长"),
+    SourceAddress => ("Source address", "来源地址"),
+    ResolvedAddress => ("Destination IP", "目标 IP"),
+    RemoteAddress => ("Remote endpoint", "远端地址"),
+    Inbound => ("Inbound", "入站"),
+    ProcessPath => ("Executable path", "进程路径"),
+    RuleDraft => ("Rule draft", "规则草稿"),
+    CopyDirectRule => ("Copy DIRECT rule draft", "复制直连规则草稿"),
+    CopyPolicyRule => ("Copy policy rule draft", "复制当前策略规则草稿"),
 }
 
 #[cfg(test)]
