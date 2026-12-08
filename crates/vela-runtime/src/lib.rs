@@ -9,7 +9,7 @@ mod tools;
 pub use live::RuntimeOptions;
 #[cfg(target_os = "macos")]
 pub use releases::finish_app_update;
-pub use releases::{AppUpdate, ReleaseInfo};
+pub use releases::{AppUpdateState, ReleaseInfo};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
@@ -44,9 +44,10 @@ enum RuntimeCommand {
         reply: oneshot::Sender<Result<RulePreview, VelaError>>,
     },
     CheckEgress(oneshot::Sender<Result<EgressReport, VelaError>>),
-    CheckAppUpdate(oneshot::Sender<AppUpdate>),
+    CheckAppUpdate,
     InstallAppUpdate {
         version: String,
+        dashboard_open: bool,
         reply: oneshot::Sender<Result<(), VelaError>>,
     },
     QueryDns {
@@ -106,6 +107,8 @@ pub struct RuntimeHandle {
     pub profiles: watch::Receiver<Arc<ProfileSnapshot>>,
     pub logs: watch::Receiver<Arc<LogSnapshot>>,
     pub settings: watch::Receiver<Arc<SettingsSnapshot>>,
+    pub update: watch::Receiver<Arc<AppUpdateState>>,
+    pub reopen_dashboard: watch::Receiver<bool>,
     stop: watch::Sender<bool>,
     stopped: watch::Receiver<bool>,
 }
@@ -170,21 +173,21 @@ impl RuntimeHandle {
             .map_err(|_| VelaError::CommandUnavailable)?;
         result.await.map_err(|_| VelaError::CommandUnavailable)?
     }
-    pub async fn check_app_update(&self) -> AppUpdate {
-        let (reply, result) = oneshot::channel();
-        if self
-            .commands
-            .try_send(RuntimeCommand::CheckAppUpdate(reply))
-            .is_err()
-        {
-            return AppUpdate::Unavailable;
-        }
-        result.await.unwrap_or(AppUpdate::Unavailable)
+    pub fn trigger_update_check(&self) {
+        let _ = self.commands.try_send(RuntimeCommand::CheckAppUpdate);
     }
-    pub async fn install_app_update(&self, version: String) -> Result<(), VelaError> {
+    pub async fn install_app_update(
+        &self,
+        version: String,
+        dashboard_open: bool,
+    ) -> Result<(), VelaError> {
         let (reply, result) = oneshot::channel();
         self.commands
-            .try_send(RuntimeCommand::InstallAppUpdate { version, reply })
+            .try_send(RuntimeCommand::InstallAppUpdate {
+                version,
+                dashboard_open,
+                reply,
+            })
             .map_err(|_| VelaError::CommandUnavailable)?;
         result.await.map_err(|_| VelaError::CommandUnavailable)?
     }
@@ -337,6 +340,8 @@ struct Publishers {
     profiles: watch::Sender<Arc<ProfileSnapshot>>,
     logs: watch::Sender<Arc<LogSnapshot>>,
     settings: watch::Sender<Arc<SettingsSnapshot>>,
+    update: watch::Sender<Arc<AppUpdateState>>,
+    reopen_dashboard: watch::Sender<bool>,
 }
 
 struct StopSignal {
@@ -358,6 +363,8 @@ fn channels() -> (
     let (profiles_tx, profiles) = watch::channel(Arc::default());
     let (logs_tx, logs) = watch::channel(Arc::default());
     let (settings_tx, settings) = watch::channel(Arc::default());
+    let (update_tx, update) = watch::channel(Arc::default());
+    let (reopen_dashboard_tx, reopen_dashboard) = watch::channel(false);
     let (stop, requested) = watch::channel(false);
     let (complete, stopped) = watch::channel(false);
     (
@@ -369,6 +376,8 @@ fn channels() -> (
             profiles: profiles_tx,
             logs: logs_tx,
             settings: settings_tx,
+            update: update_tx,
+            reopen_dashboard: reopen_dashboard_tx,
         },
         RuntimeHandle {
             commands,
@@ -379,6 +388,8 @@ fn channels() -> (
             profiles,
             logs,
             settings,
+            update,
+            reopen_dashboard,
             stop,
             stopped,
         },
@@ -726,8 +737,8 @@ async fn run_mock(
                         let _ = reply.send(Ok(egress::demo()));
                         continue;
                     }
-                    RuntimeCommand::CheckAppUpdate(reply) => {
-                        let _ = reply.send(AppUpdate::OfflineDemo);
+                    RuntimeCommand::CheckAppUpdate => {
+                        tx.update.send_replace(Arc::new(AppUpdateState::OfflineDemo));
                         continue;
                     }
                     RuntimeCommand::InstallAppUpdate { reply, .. } => {
@@ -1024,10 +1035,20 @@ mod tests {
         assert!(settings.borrow().mock);
         assert!(settings.borrow().connected);
         assert!(!settings.borrow().system_proxy);
-        assert!(matches!(
-            rt.block_on(engine.handle.check_app_update()),
-            AppUpdate::OfflineDemo
-        ));
+        let mut update = engine.handle.update.clone();
+        engine.handle.trigger_update_check();
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while *update.borrow() != Arc::new(AppUpdateState::OfflineDemo) {
+                    update.changed().await?;
+                }
+                Ok::<_, watch::error::RecvError>(())
+            })
+            .await
+            .map_err(|e| VelaError::Io(e.to_string()))?
+            .map_err(|e| VelaError::Io(e.to_string()))
+        })?;
+        assert_eq!(*update.borrow(), Arc::new(AppUpdateState::OfflineDemo));
         Ok(())
     }
 }

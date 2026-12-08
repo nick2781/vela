@@ -1,6 +1,14 @@
 use semver::Version;
-use std::{path::PathBuf, process::Stdio, time::Duration};
-use tokio::process::Command;
+use std::{
+    path::PathBuf,
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{process::Command, sync::watch};
 use vela_domain::VelaError;
 
 #[cfg(target_os = "macos")]
@@ -11,6 +19,8 @@ pub use macos::finish_app_update;
 const REPO: &str = "nick2781/vela";
 const LATEST_RELEASE_API: &str = "https://api.github.com/repos/nick2781/vela/releases/latest";
 
+static CHECK_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseInfo {
     pub version: String,
@@ -18,26 +28,183 @@ pub struct ReleaseInfo {
     pub notes: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AppUpdate {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum AppUpdateState {
+    #[default]
+    Idle,
+    Checking,
     UpToDate,
-    Available(ReleaseInfo),
+    Downloading {
+        release: ReleaseInfo,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    Verifying {
+        release: ReleaseInfo,
+    },
+    ReadyToInstall {
+        release: ReleaseInfo,
+    },
+    Installing {
+        release: ReleaseInfo,
+    },
+    Error {
+        release: Option<ReleaseInfo>,
+        message: String,
+    },
     Unavailable,
     OfflineDemo,
 }
 
-pub(super) async fn check() -> AppUpdate {
-    if let Some(payload) = fetch_latest_http().await
-        && let Some(update) = parse_release_payload(env!("CARGO_PKG_VERSION"), &payload)
-    {
-        return update;
+impl AppUpdateState {
+    pub fn release(&self) -> Option<&ReleaseInfo> {
+        match self {
+            Self::Downloading { release, .. }
+            | Self::Verifying { release }
+            | Self::ReadyToInstall { release }
+            | Self::Installing { release } => Some(release),
+            Self::Error { release, .. } => release.as_ref(),
+            Self::Idle
+            | Self::Checking
+            | Self::UpToDate
+            | Self::Unavailable
+            | Self::OfflineDemo => None,
+        }
     }
-    if let Some(payload) = fetch_latest_gh().await
-        && let Some(update) = parse_release_payload(env!("CARGO_PKG_VERSION"), &payload)
-    {
-        return update;
+
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Self::ReadyToInstall { .. })
     }
-    AppUpdate::Unavailable
+}
+
+pub(super) fn publish(tx: &watch::Sender<Arc<AppUpdateState>>, state: AppUpdateState) {
+    tx.send_replace(Arc::new(state));
+}
+
+pub(super) async fn check_and_prepare(
+    updates_root: PathBuf,
+    tx: watch::Sender<Arc<AppUpdateState>>,
+    manual: bool,
+) {
+    {
+        let current = tx.borrow().clone();
+        match current.as_ref() {
+            AppUpdateState::Downloading { .. }
+            | AppUpdateState::Verifying { .. }
+            | AppUpdateState::Installing { .. } => return,
+            AppUpdateState::ReadyToInstall { .. } if !manual => return,
+            _ => {}
+        }
+    }
+    if CHECK_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let result = run_check_and_prepare(updates_root, &tx, manual).await;
+    CHECK_IN_FLIGHT.store(false, Ordering::Release);
+    if let Err(error) = result {
+        let release = tx.borrow().release().cloned();
+        if manual {
+            publish(
+                &tx,
+                AppUpdateState::Error {
+                    release,
+                    message: error.to_string(),
+                },
+            );
+        } else {
+            tracing::debug!(%error, "background update check failed");
+        }
+    }
+}
+
+async fn run_check_and_prepare(
+    updates_root: PathBuf,
+    tx: &watch::Sender<Arc<AppUpdateState>>,
+    manual: bool,
+) -> Result<(), VelaError> {
+    let previously_ready = match tx.borrow().as_ref() {
+        AppUpdateState::ReadyToInstall { release } => Some(release.clone()),
+        _ => None,
+    };
+    if manual && previously_ready.is_none() {
+        publish(tx, AppUpdateState::Checking);
+    }
+
+    let payload = match fetch_latest_http().await {
+        Some(payload) => Some(payload),
+        None => fetch_latest_gh().await,
+    };
+    let Some(payload) = payload else {
+        if let Some(release) = previously_ready {
+            publish(tx, AppUpdateState::ReadyToInstall { release });
+        } else if manual {
+            publish(tx, AppUpdateState::Unavailable);
+        }
+        return Ok(());
+    };
+
+    let Some(parsed) = parse_release_payload(env!("CARGO_PKG_VERSION"), &payload) else {
+        if manual && previously_ready.is_none() {
+            publish(tx, AppUpdateState::Unavailable);
+        }
+        return Ok(());
+    };
+
+    let Some(release) = parsed else {
+        #[cfg(target_os = "macos")]
+        macos::prune_cache(&updates_root, None).await;
+        publish(tx, AppUpdateState::UpToDate);
+        return Ok(());
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        macos::prepare_cached(&updates_root, &release, tx).await?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = &updates_root;
+    }
+    publish(tx, AppUpdateState::ReadyToInstall { release });
+    Ok(())
+}
+
+pub(super) async fn install(
+    updates_root: PathBuf,
+    version: &str,
+    tx: watch::Sender<Arc<AppUpdateState>>,
+) -> Result<(), VelaError> {
+    #[cfg(target_os = "macos")]
+    {
+        let release = tx
+            .borrow()
+            .release()
+            .filter(|info| info.version == version)
+            .cloned()
+            .unwrap_or_else(|| ReleaseInfo {
+                version: version.to_owned(),
+                published_at: None,
+                notes: String::new(),
+            });
+        let result = macos::install(&updates_root, &release, &tx).await;
+        if let Err(error) = &result {
+            publish(
+                &tx,
+                AppUpdateState::Error {
+                    release: Some(release),
+                    message: error.to_string(),
+                },
+            );
+        }
+        result
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (updates_root, version, tx);
+        Err(VelaError::Unavailable(
+            "Automatic Vela updates are supported on macOS".into(),
+        ))
+    }
 }
 
 async fn fetch_latest_http() -> Option<String> {
@@ -87,18 +254,6 @@ async fn fetch_latest_gh() -> Option<String> {
     None
 }
 
-pub(super) async fn install(version: &str) -> Result<(), VelaError> {
-    #[cfg(target_os = "macos")]
-    return macos::install(version).await;
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = version;
-        Err(VelaError::Unavailable(
-            "Automatic Vela updates are supported on macOS".into(),
-        ))
-    }
-}
-
 async fn github_cli() -> PathBuf {
     // Finder can launch the app with a PATH that excludes Homebrew.
     #[cfg(target_os = "macos")]
@@ -110,7 +265,8 @@ async fn github_cli() -> PathBuf {
     PathBuf::from("gh")
 }
 
-fn parse_release_payload(installed: &str, payload: &str) -> Option<AppUpdate> {
+/// Returns `Some(Some(ReleaseInfo))` when newer, `Some(None)` when up-to-date, `None` when invalid.
+fn parse_release_payload(installed: &str, payload: &str) -> Option<Option<ReleaseInfo>> {
     let json: serde_json::Value = serde_json::from_str(payload).ok()?;
     let tag = json.get("tag_name")?.as_str()?.trim();
     let published_at = json
@@ -124,7 +280,7 @@ fn parse_release_payload(installed: &str, payload: &str) -> Option<AppUpdate> {
         .and_then(serde_json::Value::as_str)
         .map(clean_release_notes)
         .unwrap_or_default();
-    Some(compare(installed, tag, published_at, notes))
+    compare(installed, tag, published_at, notes)
 }
 
 fn clean_release_notes(raw: &str) -> String {
@@ -151,22 +307,27 @@ fn clean_release_notes(raw: &str) -> String {
     kept.join("\n").trim().to_owned()
 }
 
-fn compare(installed: &str, tag: &str, published_at: Option<String>, notes: String) -> AppUpdate {
+fn compare(
+    installed: &str,
+    tag: &str,
+    published_at: Option<String>,
+    notes: String,
+) -> Option<Option<ReleaseInfo>> {
     let (Ok(installed), Some(latest)) = (
         Version::parse(installed),
         tag.strip_prefix('v')
             .and_then(|tag| Version::parse(tag).ok()),
     ) else {
-        return AppUpdate::Unavailable;
+        return None;
     };
     if latest.cmp_precedence(&installed).is_gt() {
-        AppUpdate::Available(ReleaseInfo {
+        Some(Some(ReleaseInfo {
             version: latest.to_string(),
             published_at,
             notes,
-        })
+        }))
     } else {
-        AppUpdate::UpToDate
+        Some(None)
     }
 }
 
@@ -178,39 +339,33 @@ mod tests {
     fn compares_release_versions_by_semantic_precedence() {
         assert!(matches!(
             compare("0.9.0", "v0.10.0", None, String::new()),
-            AppUpdate::Available(info) if info.version == "0.10.0"
+            Some(Some(info)) if info.version == "0.10.0"
         ));
         assert!(matches!(
             compare("0.1.0-rc.1", "v0.1.0", None, String::new()),
-            AppUpdate::Available(_)
+            Some(Some(_))
         ));
-        assert!(matches!(
+        assert_eq!(
             compare("0.1.0", "v0.1.0+build", None, String::new()),
-            AppUpdate::UpToDate
-        ));
-        assert!(matches!(
-            compare("0.2.0", "v0.1.0", None, String::new()),
-            AppUpdate::UpToDate
-        ));
-        assert!(matches!(
-            compare("0.1.0", "latest", None, String::new()),
-            AppUpdate::Unavailable
-        ));
+            Some(None)
+        );
+        assert_eq!(compare("0.2.0", "v0.1.0", None, String::new()), Some(None));
+        assert_eq!(compare("0.1.0", "latest", None, String::new()), None);
     }
 
     #[test]
     fn parses_release_notes_and_strips_artifact_sections() {
         let payload = serde_json::json!({
-            "tag_name": "v0.3.3",
+            "tag_name": "v0.3.4",
             "published_at": "2026-12-08T12:30:00Z",
-            "body": "## 更新亮点\n- 修复 Cmd + W 关闭窗口\n\n## macOS Artifacts\n- `Vela-0.3.3-macos-arm64.dmg`\n"
+            "body": "## 更新亮点\n- 修复 Cmd + W 关闭窗口\n\n## macOS Artifacts\n- `Vela-0.3.4-macos-arm64.dmg`\n"
         })
         .to_string();
         let parsed = parse_release_payload("0.3.1", &payload);
         assert_eq!(
             parsed,
-            Some(AppUpdate::Available(ReleaseInfo {
-                version: "0.3.3".into(),
+            Some(Some(ReleaseInfo {
+                version: "0.3.4".into(),
                 published_at: Some("2026-12-08".into()),
                 notes: "## 更新亮点\n- 修复 Cmd + W 关闭窗口".into(),
             }))

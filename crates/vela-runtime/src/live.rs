@@ -117,6 +117,7 @@ pub(super) async fn run(
     mut stop: StopSignal,
 ) {
     let (events_tx, events) = mpsc::channel(256);
+    let auto_update_checks = options.data_home.is_none() && options.controller.is_none();
     let live = initialize(options, tx.clone(), events_tx).await;
     let mut live = match live {
         Ok(live) => live,
@@ -134,6 +135,25 @@ pub(super) async fn run(
     let log_secret = std::mem::take(&mut live.sensitive);
     let aggregator = tokio::spawn(aggregate(events, tx.clone(), log_secret));
     let mut streams = live.start_streams();
+    let update_scheduler = if auto_update_checks {
+        let updates_root = live.repo.root().join("updates");
+        let update_tx = tx.update.clone();
+        Some(tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            super::releases::check_and_prepare(updates_root.clone(), update_tx.clone(), false)
+                .await;
+            let mut interval = tokio::time::interval(Duration::from_secs(4 * 60 * 60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                super::releases::check_and_prepare(updates_root.clone(), update_tx.clone(), false)
+                    .await;
+            }
+        }))
+    } else {
+        None
+    };
     let mut maintenance = tokio::time::interval(Duration::from_secs(5));
     maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -202,15 +222,31 @@ pub(super) async fn run(
                         });
                         continue;
                     }
-                    RuntimeCommand::CheckAppUpdate(reply) => {
+                    RuntimeCommand::CheckAppUpdate => {
+                        let updates_root = live.repo.root().join("updates");
+                        let update_tx = live.tx.update.clone();
                         tokio::spawn(async move {
-                            let _ = reply.send(super::releases::check().await);
+                            super::releases::check_and_prepare(updates_root, update_tx, true).await;
                         });
                         continue;
                     }
-                    RuntimeCommand::InstallAppUpdate { version, reply } => {
+                    RuntimeCommand::InstallAppUpdate { version, dashboard_open, reply } => {
+                        let updates_root = live.repo.root().join("updates");
+                        let update_tx = live.tx.update.clone();
+                        let state_path = live.repo.root().join("restart-state.json");
+                        let snapshot = capture_restart_state(
+                            &live.settings,
+                            &live.proxies,
+                            dashboard_open,
+                        );
                         tokio::spawn(async move {
-                            let _ = reply.send(super::releases::install(&version).await);
+                            let result = super::releases::install(updates_root, &version, update_tx).await;
+                            if result.is_ok()
+                                && let Err(error) = save_restart_state(state_path, snapshot).await
+                            {
+                                tracing::warn!(%error, "could not save restart state before update");
+                            }
+                            let _ = reply.send(result);
                         });
                         continue;
                     }
@@ -364,6 +400,9 @@ pub(super) async fn run(
         if let Err(error) = disk(move || repo.save_desktop_preferences(desktop)).await {
             tracing::warn!(%error, "desktop settings could not be saved at shutdown");
         }
+    }
+    if let Some(scheduler) = update_scheduler {
+        scheduler.abort();
     }
     for task in streams {
         task.abort();
@@ -571,6 +610,8 @@ async fn initialize(
         if let Err(error) = live.start_core().await {
             tracing::warn!(%error, "managed core startup failed");
             live.settings.error = Some(error.to_string());
+        } else {
+            live.restore_restart_state().await;
         }
         live.settings.busy = false;
         live.apply_network_automation_if_matched().await;
@@ -579,7 +620,161 @@ async fn initialize(
     Ok(live)
 }
 
+struct RestartState {
+    system_proxy: bool,
+    tun: bool,
+    mode: OutboundMode,
+    selectors: Vec<(String, String)>,
+    dashboard_open: bool,
+}
+
+fn capture_restart_state(
+    settings: &SettingsSnapshot,
+    proxies: &ProxySnapshot,
+    dashboard_open: bool,
+) -> RestartState {
+    let selectors = proxies
+        .groups
+        .iter()
+        .filter(|group| group.kind == "Selector" && !group.selected.is_empty())
+        .map(|group| (group.name.clone(), group.selected.clone()))
+        .collect();
+    RestartState {
+        system_proxy: settings.system_proxy,
+        tun: settings.tun,
+        mode: settings.mode,
+        selectors,
+        dashboard_open,
+    }
+}
+
+async fn save_restart_state(path: PathBuf, state: RestartState) -> Result<(), VelaError> {
+    let mode = match state.mode {
+        OutboundMode::Direct => "direct",
+        OutboundMode::Rule => "rule",
+        OutboundMode::Global => "global",
+    };
+    let selectors: Vec<Value> = state
+        .selectors
+        .into_iter()
+        .map(|(group, node)| json!({ "group": group, "node": node }))
+        .collect();
+    let payload = json!({
+        "system_proxy": state.system_proxy,
+        "tun": state.tun,
+        "mode": mode,
+        "selectors": selectors,
+        "dashboard_open": state.dashboard_open,
+    })
+    .to_string();
+    disk(move || {
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, payload.as_bytes())
+            .map_err(|e| VelaError::Io(e.kind().to_string()))?;
+        std::fs::rename(&tmp, &path).map_err(|e| VelaError::Io(e.kind().to_string()))?;
+        Ok(())
+    })
+    .await
+}
+
+fn parse_restart_state(raw: &str) -> Option<RestartState> {
+    let json: Value = serde_json::from_str(raw).ok()?;
+    let mode = match json.get("mode").and_then(Value::as_str)? {
+        "direct" => OutboundMode::Direct,
+        "global" => OutboundMode::Global,
+        _ => OutboundMode::Rule,
+    };
+    let selectors = json
+        .get("selectors")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let group = item.get("group")?.as_str()?.to_owned();
+                    let node = item.get("node")?.as_str()?.to_owned();
+                    Some((group, node))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(RestartState {
+        system_proxy: json
+            .get("system_proxy")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        tun: json.get("tun").and_then(Value::as_bool).unwrap_or(false),
+        mode,
+        selectors,
+        dashboard_open: json
+            .get("dashboard_open")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
 impl Live {
+    async fn restore_restart_state(&mut self) {
+        let path = self.repo.root().join("restart-state.json");
+        let raw = disk(move || match std::fs::read_to_string(&path) {
+            Ok(content) => {
+                let _ = std::fs::remove_file(&path);
+                Ok(Some(content))
+            }
+            Err(_) => Ok(None),
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(state) = raw.as_deref().and_then(parse_restart_state) else {
+            return;
+        };
+        if state.dashboard_open {
+            self.tx.reopen_dashboard.send_replace(true);
+        }
+        if state.tun && self.settings.can_toggle_tun() {
+            #[cfg(target_os = "macos")]
+            let tun_result = if self.core.is_some() {
+                self.set_enhanced(true).await
+            } else {
+                self.client.set_tun(true).await
+            };
+            #[cfg(not(target_os = "macos"))]
+            let tun_result = self.client.set_tun(true).await;
+            if let Err(error) = tun_result {
+                tracing::warn!(%error, "could not restore Enhanced Mode after update");
+            }
+        }
+        if self.settings.mode != state.mode
+            && let Err(error) = self.client.set_mode(state.mode).await
+        {
+            tracing::warn!(%error, "could not restore outbound mode after update");
+        }
+        if !state.selectors.is_empty() {
+            let _ = self.refresh().await;
+            for (group, node) in &state.selectors {
+                let valid = self.proxies.groups.iter().any(|current| {
+                    current.name == *group
+                        && current.kind == "Selector"
+                        && current.selected != *node
+                        && current
+                            .nodes
+                            .iter()
+                            .any(|candidate| candidate.name == *node)
+                });
+                if valid && let Err(error) = self.client.select_proxy(group, node).await {
+                    tracing::warn!(%error, %group, %node, "could not restore proxy selection after update");
+                }
+            }
+        }
+        if state.system_proxy
+            && let Err(error) = self.enable_system_proxy().await
+        {
+            tracing::warn!(%error, "could not restore System Proxy after update");
+        }
+        let _ = self.refresh().await;
+    }
+
     fn start_streams(&self) -> Vec<tokio::task::JoinHandle<()>> {
         StreamKind::ALL
             .into_iter()

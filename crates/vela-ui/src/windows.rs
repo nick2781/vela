@@ -15,7 +15,9 @@ mod telemetry;
 pub use app_info::{RestartForAppUpdate, open_about, open_update_check};
 pub use appearance::install_appearance;
 pub(crate) use appearance::{apply_theme, apply_theme_preference};
-pub use dashboard::{open_dashboard, open_process_dashboard, save_dashboard_placement};
+pub use dashboard::{
+    dashboard_open, open_dashboard, open_process_dashboard, save_dashboard_placement,
+};
 pub use palette::install_shortcuts;
 
 use crate::{
@@ -332,6 +334,7 @@ impl MainWindow {
                 crate::stores::record_window_activation(window, cx);
             }),
             cx.observe(&stores.settings, |_, _, cx| cx.notify()),
+            cx.observe(&stores.update, |_, _, cx| cx.notify()),
             cx.observe(&stores.telemetry, |view, telemetry, cx| {
                 let count = telemetry.read(cx).0.active_connections;
                 if view.active_requests != count {
@@ -469,6 +472,10 @@ impl Render for MainWindow {
                             }),
                     );
                 }
+                if page == Page::Settings && self.stores.update.read(cx).0.is_ready() {
+                    button =
+                        button.child(div().size(px(8.)).rounded(px(4.)).bg(cx.theme().primary));
+                }
             }
             if page == Page::Settings {
                 sidebar = sidebar.child(div().flex_1());
@@ -553,6 +560,7 @@ impl Header {
     fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe(&stores.settings, |_, _, cx| cx.notify()),
+            cx.observe(&stores.update, |_, _, cx| cx.notify()),
             cx.observe(&stores.profiles, |_, _, cx| cx.notify()),
         ];
         Self {

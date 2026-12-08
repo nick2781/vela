@@ -76,6 +76,12 @@ struct DashboardState {
 }
 impl Global for DashboardState {}
 
+pub fn dashboard_open(cx: &App) -> bool {
+    cx.try_global::<DashboardState>()
+        .and_then(|state| state.handle)
+        .is_some_and(|handle| cx.windows().contains(&handle))
+}
+
 pub fn open_dashboard(cx: &mut App) {
     open_dashboard_with_process(None, cx);
 }

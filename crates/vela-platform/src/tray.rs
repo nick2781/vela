@@ -23,15 +23,11 @@ pub struct TrayLabels<'a> {
     pub policies: &'a str,
     pub profiles: &'a str,
     pub processes: &'a str,
-    pub check_updates: &'a str,
-    pub about: &'a str,
     pub quit: &'a str,
 }
 pub enum TrayAction {
     OpenMain,
     Settings,
-    CheckUpdates,
-    About,
     Dashboard,
     ShowProcess(String),
     ToggleProxy,
@@ -64,8 +60,6 @@ pub struct PlatformTray {
     profile_items: Vec<(String, CheckMenuItem)>,
     processes: Submenu,
     process_items: Vec<(String, MenuItem)>,
-    check_updates: MenuItem,
-    about: MenuItem,
     quit: MenuItem,
 }
 
@@ -98,8 +92,6 @@ impl PlatformTray {
             .collect();
         mode.append_items(&[&modes[0], &modes[1], &modes[2]])
             .map_err(|_| VelaError::Unavailable("native tray mode menu failed".into()))?;
-        let check_updates = MenuItem::new(labels.check_updates, true, None);
-        let about = MenuItem::new(labels.about, true, None);
         let quit = MenuItem::new(labels.quit, true, None);
         let menu = Menu::new();
         menu.append_items(&[
@@ -117,9 +109,6 @@ impl PlatformTray {
             &profiles,
             &PredefinedMenuItem::separator(),
             &settings,
-            &check_updates,
-            &about,
-            &PredefinedMenuItem::separator(),
             &quit,
         ])
         .map_err(|_| VelaError::Unavailable("native tray menu failed".into()))?;
@@ -160,8 +149,6 @@ impl PlatformTray {
             profile_items: Vec::new(),
             processes,
             process_items,
-            check_updates,
-            about,
             quit,
         })
     }
@@ -175,8 +162,6 @@ impl PlatformTray {
     ) {
         self.open.set_text(labels.open);
         self.settings.set_text(labels.settings);
-        self.check_updates.set_text(labels.check_updates);
-        self.about.set_text(labels.about);
         self.dashboard.set_text(labels.dashboard);
         self.proxy.set_text(labels.proxy);
         self.quit.set_text(labels.quit);
@@ -387,12 +372,6 @@ impl PlatformTray {
             }
             if event.id == *self.settings.id() {
                 return Some(TrayAction::Settings);
-            }
-            if event.id == *self.check_updates.id() {
-                return Some(TrayAction::CheckUpdates);
-            }
-            if event.id == *self.about.id() {
-                return Some(TrayAction::About);
             }
             if event.id == *self.dashboard.id() {
                 return Some(TrayAction::Dashboard);

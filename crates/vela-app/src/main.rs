@@ -130,7 +130,9 @@ fn update_dock_visibility(cx: &mut App) {
             .handle
             .is_some_and(|handle| cx.windows().contains(&handle));
     let state = cx.global::<AppStores>().settings.read(cx);
-    let hidden = state.snapshot.desktop.hide_dock || (!main_visible && may_keep_running(cx));
+    // Keep Regular policy whenever the main window is open so macOS always shows the
+    // top-left Vela application menu; hide the Dock icon when the main window closes.
+    let hidden = !main_visible && state.snapshot.desktop.hide_dock && may_keep_running(cx);
     if cx.global::<TrayReady>().dock_hidden != hidden {
         cx.global_mut::<TrayReady>().dock_hidden = hidden;
         cx.set_activation_policy(if hidden {
@@ -446,6 +448,18 @@ fn main() -> Result<()> {
             if windows.is_empty() && !may_keep_running(cx) { request_quit(cx); }
         }).detach();
         let task = open_main(cx);
+        let mut reopen_dashboard = cx.global::<AppStores>().runtime.reopen_dashboard.clone();
+        cx.spawn(async move |cx| {
+            loop {
+                if *reopen_dashboard.borrow_and_update() {
+                    cx.update(open_dashboard);
+                    break;
+                }
+                if reopen_dashboard.changed().await.is_err() {
+                    break;
+                }
+            }
+        }).detach();
         cx.spawn(async move |cx| {
             while let Some(link) = incoming.recv().await {
                 cx.update(|cx| open_subscription(link, cx));
@@ -508,8 +522,7 @@ fn main() -> Result<()> {
                         && theme.font_family == system_font
                         && theme.mono_font_family == system_font;
                     #[cfg(target_os = "macos")]
-                    let dock_ok = dock_hidden_when_closed
-                        && (vela_platform::dock_visible() != stores.settings.read(cx).snapshot.desktop.hide_dock);
+                    let dock_ok = dock_hidden_when_closed && vela_platform::dock_visible();
                     #[cfg(not(target_os = "macos"))]
                     let dock_ok = dock_hidden_when_closed;
                     let reopened = cx.global::<MainHandle>().handle

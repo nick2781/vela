@@ -51,6 +51,11 @@ labels! {
     CheckingForUpdates => ("Checking for Updates…", "正在检查更新…"),
     UpdateAvailable => ("A newer version is available.", "有新版本可用。"),
     ReleaseNotes => ("What's New", "更新内容"),
+    DownloadingUpdate => ("Downloading update…", "正在下载更新…"),
+    VerifyingUpdate => ("Verifying signature and package…", "正在校验签名与安装包…"),
+    UpdateReady => ("Downloaded and ready to install.", "更新包已下载就绪，重启即可完成升级。"),
+    CheckAgain => ("Check Again", "重新检查"),
+    Retry => ("Retry", "重试"),
     UpToDate => ("You're up to date.", "当前已是最新发布版本。"),
     UpdateCheckUnavailable => (
         "Could not reach GitHub Releases. Check your network connection and retry.",
@@ -58,7 +63,7 @@ labels! {
     ),
     UpdateOfflineDemo => ("The offline demo does not check for updates.", "离线演示不会检查更新。"),
     InstallUpdate => ("Update and Restart", "更新并重启"),
-    InstallingUpdate => ("Downloading and verifying the GitHub release…", "正在下载并验证 GitHub Release…"),
+    InstallingUpdate => ("Applying update and restarting…", "正在替换安装包并重启…"),
     UpdateInstallUnavailable => ("In-app installation is available on macOS.", "应用内安装目前支持 macOS。"),
     EditMenu => ("Edit", "编辑"),
     WindowMenu => ("Window", "窗口"),
@@ -206,10 +211,7 @@ labels! {
     InterfaceLanguage => ("Interface language", "界面语言"),
     KeepRunning => ("Keep Vela running when the main window closes", "关闭主窗口后继续运行 Vela"),
     MenuBarRates => ("Show transfer rates in the menu bar", "在菜单栏显示实时速率"),
-    HideDock => (
-        "Always hide Vela in the Dock (also hides the macOS menu bar)",
-        "始终隐藏 Dock 中的 Vela（开启时顶部不显示应用菜单栏）"
-    ),
+    HideDock => ("Hide Vela in the Dock when closed", "关闭主窗口后隐藏 Dock 图标"),
     LoginItem => ("Open at Login", "登录时打开 Vela"),
     LoginApproval => ("Allow in Login Items", "前往「登录项」授权"),
     LoginUnavailable => ("Available in Vela.app", "请在 Vela.app 中设置"),

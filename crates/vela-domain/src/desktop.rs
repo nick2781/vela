@@ -36,7 +36,7 @@ impl Default for DesktopPreferences {
             language: LanguagePreference::System,
             keep_running: cfg!(target_os = "macos"),
             menu_bar_rates: cfg!(target_os = "macos"),
-            hide_dock: false,
+            hide_dock: cfg!(target_os = "macos"),
             system_proxy_guard: false,
         }
     }

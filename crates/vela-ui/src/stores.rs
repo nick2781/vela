@@ -5,7 +5,7 @@ use gpui_kit::{
 use std::collections::HashSet;
 use std::sync::Arc;
 use vela_domain::*;
-use vela_runtime::RuntimeHandle;
+use vela_runtime::{AppUpdateState, RuntimeHandle};
 
 #[derive(Default)]
 struct UiActivity {
@@ -96,6 +96,7 @@ stores! {
     RuleStore => RuleSnapshot,
     ProfileStore => ProfileSnapshot,
     LogStore => LogSnapshot,
+    UpdateStore => AppUpdateState,
 }
 
 pub struct SettingsStore {
@@ -111,6 +112,7 @@ pub struct AppStores {
     pub rules: Entity<RuleStore>,
     pub profiles: Entity<ProfileStore>,
     pub logs: Entity<LogStore>,
+    pub update: Entity<UpdateStore>,
     pub settings: Entity<SettingsStore>,
     pub runtime: RuntimeHandle,
 }
@@ -132,6 +134,7 @@ impl AppStores {
             rules: cx.new(|_| RuleStore(runtime.rules.borrow().clone())),
             profiles: cx.new(|_| ProfileStore(runtime.profiles.borrow().clone())),
             logs: cx.new(|_| LogStore(runtime.logs.borrow().clone())),
+            update: cx.new(|_| UpdateStore(runtime.update.borrow().clone())),
             settings: cx.new(|_| SettingsStore {
                 locale: preferred_locale(settings.desktop.language, locale),
                 snapshot: settings,
@@ -172,6 +175,26 @@ impl AppStores {
         bridge!(rules);
         bridge!(profiles);
         bridge!(logs);
+        let mut update_rx = stores.runtime.update.clone();
+        let update_entity = stores.update.downgrade();
+        cx.spawn(async move |cx| {
+            loop {
+                let value = update_rx.borrow_and_update().clone();
+                if update_entity
+                    .update(cx, |store, cx| {
+                        store.0 = value;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                if update_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let mut receiver = stores.runtime.settings.clone();
         let entity = stores.settings.downgrade();
         cx.spawn(async move |cx| {

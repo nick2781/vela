@@ -1,4 +1,4 @@
-use super::{REPO, github_cli};
+use super::{AppUpdateState, REPO, ReleaseInfo, github_cli, publish};
 use futures_util::StreamExt as _;
 use semver::Version;
 use sha2::{Digest, Sha256};
@@ -7,11 +7,14 @@ use std::{
     io::Read as _,
     path::{Path, PathBuf},
     process::{Command as SystemCommand, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
-use tokio::io::AsyncWriteExt as _;
+use tokio::{io::AsyncWriteExt as _, sync::watch};
 use vela_domain::VelaError;
 
 const PREFIX: &str = ".vela-update-";
@@ -19,36 +22,97 @@ const MAX_IMAGE_SIZE: u64 = 512 * 1024 * 1024;
 const BUNDLE: &str = "Vela.app";
 static UPDATE_ARMED: AtomicBool = AtomicBool::new(false);
 
-pub(super) async fn install(version: &str) -> Result<(), VelaError> {
-    let version = newer_version(version)?;
-    if UPDATE_ARMED.swap(true, Ordering::AcqRel) {
-        return Err(unavailable("An update is already in progress"));
-    }
-    let result = prepare(&version).await;
-    if result.is_err() {
-        UPDATE_ARMED.store(false, Ordering::Release);
-    }
-    result
-}
-
-async fn prepare(version: &Version) -> Result<(), VelaError> {
-    let executable = std::env::current_exe().map_err(io)?;
-    let app = running_bundle(&executable)?;
-    let parent = app
-        .parent()
-        .ok_or_else(|| unavailable("Vela's app folder is unavailable"))?;
-    let stage = tempfile::Builder::new()
-        .prefix(PREFIX)
-        .tempdir_in(parent)
-        .map_err(io)?;
-    let arch = if cfg!(target_arch = "aarch64") {
+fn arch_label() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
         "arm64"
     } else {
         "x64"
-    };
-    let image = format!("Vela-{version}-macos-{arch}.dmg");
+    }
+}
+
+fn asset_names(version: &Version) -> (String, String) {
+    let image = format!("Vela-{version}-macos-{}.dmg", arch_label());
     let checksum = format!("{image}.sha256");
-    if !download_release_http(version, &image, &checksum, stage.path()).await {
+    (image, checksum)
+}
+
+pub(super) async fn prune_cache(updates_root: &Path, keep_version: Option<&str>) {
+    let root = updates_root.to_path_buf();
+    let keep = keep_version.map(|v| format!("v{v}"));
+    let _ = crate::live::disk(move || {
+        let Ok(entries) = fs::read_dir(&root) else {
+            return Ok(());
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let keep_entry = keep.as_deref().is_some_and(|k| name.to_str() == Some(k));
+            if !keep_entry {
+                let path = entry.path();
+                if path.is_dir() {
+                    let _ = fs::remove_dir_all(path);
+                } else {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        Ok(())
+    })
+    .await;
+}
+
+/// Downloads and verifies the release DMG + checksum into `<updates_root>/v{version}/`
+/// with live progress updates on `tx`. Reuses an already-verified cached DMG if present.
+pub(super) async fn prepare_cached(
+    updates_root: &Path,
+    release: &ReleaseInfo,
+    tx: &watch::Sender<Arc<AppUpdateState>>,
+) -> Result<(PathBuf, PathBuf), VelaError> {
+    let version = newer_version(&release.version)?;
+    let (image, checksum) = asset_names(&version);
+    let cache_dir = updates_root.join(format!("v{version}"));
+    let archive_path = cache_dir.join(&image);
+    let manifest_path = cache_dir.join(&checksum);
+
+    let already_valid = {
+        let archive = archive_path.clone();
+        let manifest = manifest_path.clone();
+        let image_name = image.clone();
+        crate::live::disk(move || {
+            Ok(archive.is_file()
+                && manifest.is_file()
+                && verify_checksum(&archive, &manifest, &image_name).is_ok())
+        })
+        .await
+        .unwrap_or(false)
+    };
+    if already_valid {
+        return Ok((archive_path, manifest_path));
+    }
+
+    prune_cache(updates_root, Some(&release.version)).await;
+    tokio::fs::create_dir_all(&cache_dir).await.map_err(io)?;
+
+    let temp_dir = {
+        let parent = cache_dir.clone();
+        crate::live::disk(move || {
+            tempfile::Builder::new()
+                .prefix(".download-")
+                .tempdir_in(parent)
+                .map_err(io)
+        })
+        .await?
+    };
+
+    publish(
+        tx,
+        AppUpdateState::Downloading {
+            release: release.clone(),
+            downloaded: 0,
+            total: None,
+        },
+    );
+
+    if !download_release_http(&version, &image, &checksum, temp_dir.path(), release, tx).await {
         let download = tokio::time::timeout(
             Duration::from_secs(300),
             tokio::process::Command::new(github_cli().await)
@@ -60,7 +124,7 @@ async fn prepare(version: &Version) -> Result<(), VelaError> {
                     &format!("github.com/{REPO}"),
                 ])
                 .args(["--pattern", &image, "--pattern", &checksum, "--dir"])
-                .arg(stage.path())
+                .arg(temp_dir.path())
                 .env("GH_PROMPT_DISABLED", "1")
                 .env("GH_NO_UPDATE_NOTIFIER", "1")
                 .stdin(Stdio::null())
@@ -76,11 +140,96 @@ async fn prepare(version: &Version) -> Result<(), VelaError> {
             ));
         }
     }
-    let version = version.to_string();
-    crate::live::disk(move || arm(stage, &executable, &image, &checksum, &version)).await
+
+    publish(
+        tx,
+        AppUpdateState::Verifying {
+            release: release.clone(),
+        },
+    );
+
+    let version_str = version.to_string();
+    let archive_dest = archive_path.clone();
+    let manifest_dest = manifest_path.clone();
+    crate::live::disk(move || {
+        let downloaded_archive = temp_dir.path().join(&image);
+        let downloaded_manifest = temp_dir.path().join(&checksum);
+        verify_checksum(&downloaded_archive, &downloaded_manifest, &image)?;
+        verify_dmg_contents(&downloaded_archive, temp_dir.path(), &version_str)?;
+        fs::rename(&downloaded_manifest, &manifest_dest).map_err(io)?;
+        fs::rename(&downloaded_archive, &archive_dest).map_err(io)?;
+        Ok(())
+    })
+    .await?;
+
+    Ok((archive_path, manifest_path))
 }
 
-async fn download_release_http(version: &Version, image: &str, checksum: &str, dir: &Path) -> bool {
+pub(super) async fn install(
+    updates_root: &Path,
+    release: &ReleaseInfo,
+    tx: &watch::Sender<Arc<AppUpdateState>>,
+) -> Result<(), VelaError> {
+    let version = newer_version(&release.version)?;
+    if UPDATE_ARMED.swap(true, Ordering::AcqRel) {
+        return Err(unavailable("An update is already in progress"));
+    }
+    let result = prepare_and_arm(updates_root, &version, release, tx).await;
+    if result.is_err() {
+        UPDATE_ARMED.store(false, Ordering::Release);
+    }
+    result
+}
+
+async fn prepare_and_arm(
+    updates_root: &Path,
+    version: &Version,
+    release: &ReleaseInfo,
+    tx: &watch::Sender<Arc<AppUpdateState>>,
+) -> Result<(), VelaError> {
+    let (archive_path, manifest_path) = prepare_cached(updates_root, release, tx).await?;
+    publish(
+        tx,
+        AppUpdateState::Installing {
+            release: release.clone(),
+        },
+    );
+    let executable = std::env::current_exe().map_err(io)?;
+    let app = running_bundle(&executable)?;
+    let parent = app
+        .parent()
+        .ok_or_else(|| unavailable("Vela's app folder is unavailable"))?
+        .to_path_buf();
+    let stage = crate::live::disk(move || {
+        tempfile::Builder::new()
+            .prefix(PREFIX)
+            .tempdir_in(parent)
+            .map_err(io)
+    })
+    .await?;
+    let (image, _) = asset_names(version);
+    let version_str = version.to_string();
+    crate::live::disk(move || {
+        arm(
+            stage,
+            &executable,
+            &archive_path,
+            &manifest_path,
+            &image,
+            &version_str,
+        )
+    })
+    .await
+}
+
+async fn download_release_http(
+    version: &Version,
+    image: &str,
+    checksum: &str,
+    dir: &Path,
+    release: &ReleaseInfo,
+    tx: &watch::Sender<Arc<AppUpdateState>>,
+) -> bool {
     let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(300))
         .user_agent(format!("Vela/{}", env!("CARGO_PKG_VERSION")))
@@ -94,6 +243,7 @@ async fn download_release_http(version: &Version, image: &str, checksum: &str, d
         &format!("{base}/{checksum}"),
         &dir.join(checksum),
         1024,
+        None,
     )
     .await;
     if !checksum_ok {
@@ -104,6 +254,7 @@ async fn download_release_http(version: &Version, image: &str, checksum: &str, d
         &format!("{base}/{image}"),
         &dir.join(image),
         MAX_IMAGE_SIZE,
+        Some((release, tx)),
     )
     .await
 }
@@ -113,6 +264,7 @@ async fn download_file(
     url: &str,
     destination: &Path,
     max_bytes: u64,
+    progress: Option<(&ReleaseInfo, &watch::Sender<Arc<AppUpdateState>>)>,
 ) -> bool {
     let Ok(response) = client.get(url).send().await else {
         return false;
@@ -120,17 +272,26 @@ async fn download_file(
     if !response.status().is_success() {
         return false;
     }
-    if response
-        .content_length()
-        .is_some_and(|length| length > max_bytes)
-    {
+    let total = response.content_length();
+    if total.is_some_and(|length| length > max_bytes) {
         return false;
     }
     let Ok(mut file) = tokio::fs::File::create(destination).await else {
         return false;
     };
+    if let Some((release, tx)) = progress {
+        publish(
+            tx,
+            AppUpdateState::Downloading {
+                release: release.clone(),
+                downloaded: 0,
+                total,
+            },
+        );
+    }
     let mut stream = response.bytes_stream();
     let mut written = 0_u64;
+    let mut last_report = Instant::now();
     while let Some(chunk) = stream.next().await {
         let Ok(bytes) = chunk else {
             let _ = tokio::fs::remove_file(destination).await;
@@ -141,27 +302,72 @@ async fn download_file(
             let _ = tokio::fs::remove_file(destination).await;
             return false;
         }
+        if let Some((release, tx)) = progress
+            && (last_report.elapsed() >= Duration::from_millis(60)
+                || total.is_some_and(|length| written >= length))
+        {
+            last_report = Instant::now();
+            publish(
+                tx,
+                AppUpdateState::Downloading {
+                    release: release.clone(),
+                    downloaded: written,
+                    total,
+                },
+            );
+        }
+    }
+    if let Some((release, tx)) = progress {
+        publish(
+            tx,
+            AppUpdateState::Downloading {
+                release: release.clone(),
+                downloaded: written,
+                total: total.or(Some(written)),
+            },
+        );
     }
     file.flush().await.is_ok()
+}
+
+fn verify_dmg_contents(archive: &Path, scratch: &Path, version: &str) -> Result<(), VelaError> {
+    let mount = scratch.join("verify-mount");
+    fs::create_dir(&mount).map_err(io)?;
+    run(
+        SystemCommand::new("/usr/bin/hdiutil")
+            .args(["attach", "-readonly", "-nobrowse", "-mountpoint"])
+            .arg(&mount)
+            .arg(archive),
+        "Could not mount the verified Vela disk image",
+    )?;
+    let verified = verify_bundle(&mount.join(BUNDLE), version);
+    let detached = run(
+        SystemCommand::new("/usr/bin/hdiutil")
+            .arg("detach")
+            .arg(&mount),
+        "Could not unmount the Vela disk image",
+    );
+    let _ = fs::remove_dir(&mount);
+    detached?;
+    verified
 }
 
 fn arm(
     stage: TempDir,
     executable: &Path,
+    archive: &Path,
+    manifest: &Path,
     image: &str,
-    checksum: &str,
     version: &str,
 ) -> Result<(), VelaError> {
-    let archive = stage.path().join(image);
-    let manifest = stage.path().join(checksum);
-    verify_checksum(&archive, &manifest, image)?;
+    verify_checksum(archive, manifest, image)?;
     let mount = stage.path().join("mount");
     fs::create_dir(&mount).map_err(io)?;
     run(
         SystemCommand::new("/usr/bin/hdiutil")
             .args(["attach", "-readonly", "-nobrowse", "-mountpoint"])
             .arg(&mount)
-            .arg(&archive),
+            .arg(archive),
         "Could not mount the verified Vela disk image",
     )?;
 
@@ -185,8 +391,6 @@ fn arm(
         return Err(error);
     }
     staged?;
-    fs::remove_file(archive).map_err(io)?;
-    fs::remove_file(manifest).map_err(io)?;
 
     SystemCommand::new(executable)
         .arg("--apply-update-dir")

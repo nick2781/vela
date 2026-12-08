@@ -24,8 +24,6 @@ fn labels(locale: Locale) -> TrayLabels<'static> {
         policies: t(locale, Text::ProxyGroups),
         profiles: t(locale, Text::Profile),
         processes: t(locale, Text::ActiveProcesses),
-        check_updates: t(locale, Text::CheckForUpdates),
-        about: t(locale, Text::AboutVela),
         quit: t(locale, Text::Quit),
     }
 }
@@ -122,12 +120,6 @@ pub fn install(smoke_test: bool, cx: &mut App) {
                     }
                     Some(TrayAction::Settings) => {
                         super::show_main_menu(super::MainMenuAction::Settings, cx)
-                    }
-                    Some(TrayAction::CheckUpdates) => {
-                        super::show_main_menu(super::MainMenuAction::Updates, cx)
-                    }
-                    Some(TrayAction::About) => {
-                        super::show_main_menu(super::MainMenuAction::About, cx)
                     }
                     Some(TrayAction::Dashboard) => open_dashboard(cx),
                     Some(TrayAction::ShowProcess(process)) => open_process_dashboard(process, cx),

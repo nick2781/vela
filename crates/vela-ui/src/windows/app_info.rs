@@ -1,4 +1,4 @@
-use super::{Locale, Text, column, data_text, muted, row, t};
+use super::{Locale, Text, bytes, column, dashboard_open, data_text, muted, row, t};
 use crate::stores::AppStores;
 use gpui_kit::{
     component::{
@@ -8,7 +8,7 @@ use gpui_kit::{
     *,
 };
 use std::sync::{Arc, LazyLock};
-use vela_runtime::{AppUpdate, ReleaseInfo, RuntimeHandle};
+use vela_runtime::{AppUpdateState, ReleaseInfo};
 
 actions!(vela, [RestartForAppUpdate]);
 
@@ -73,89 +73,51 @@ pub fn open_update_check(window: &mut Window, cx: &mut App) {
         return;
     }
     let stores = cx.global::<AppStores>().clone();
-    let runtime = stores.runtime.clone();
     let locale = stores.locale(cx);
+    let runtime = stores.runtime.clone();
     let content = cx.new(|cx| {
-        let subscription = cx.observe(&stores.settings, |_, _, cx| cx.notify());
+        let subscriptions = vec![
+            cx.observe(&stores.settings, |_, _, cx| cx.notify()),
+            cx.observe(&stores.update, |_, _, cx| cx.notify()),
+        ];
         ReleaseStatus {
             stores,
-            result: None,
-            installing: false,
-            error: None,
-            runtime: runtime.clone(),
-            _subscription: subscription,
+            _subscriptions: subscriptions,
         }
     });
-    let pending = content.downgrade();
     window.open_dialog(cx, move |dialog, _, _| {
         dialog
             .w(px(540.))
             .title(t(locale, Text::CheckForUpdates))
             .child(content.clone())
     });
-    cx.spawn(async move |cx| {
-        let result = runtime.check_app_update().await;
-        let _ = pending.update(cx, |view, cx| {
-            view.result = Some(result);
-            cx.notify();
-        });
-    })
-    .detach();
+    runtime.trigger_update_check();
 }
 
 struct ReleaseStatus {
     stores: AppStores,
-    result: Option<AppUpdate>,
-    installing: bool,
-    error: Option<String>,
-    runtime: RuntimeHandle,
-    _subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Render for ReleaseStatus {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.stores.locale(cx);
         let theme = cx.theme();
-        let (status, release) = match &self.result {
-            None => (Text::CheckingForUpdates, None),
-            Some(AppUpdate::UpToDate) => (Text::UpToDate, None),
-            Some(AppUpdate::Available(info)) => (Text::UpdateAvailable, Some(info.clone())),
-            Some(AppUpdate::Unavailable) => (Text::UpdateCheckUnavailable, None),
-            Some(AppUpdate::OfflineDemo) => (Text::UpdateOfflineDemo, None),
-        };
-        let status = if self.installing {
-            Text::InstallingUpdate
-        } else {
-            status
-        };
+        let state = self.stores.update.read(cx).0.clone();
+        let release = state.release().cloned();
         let supported = cfg!(target_os = "macos");
-        let version_for_install = release.as_ref().map(|info| info.version.clone());
-        let install_button = version_for_install.map(|version| {
-            Button::new("install-app-update")
-                .primary()
-                .label(t(locale, Text::InstallUpdate))
-                .disabled(self.installing || !supported)
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.installing = true;
-                    view.error = None;
-                    let version = version.clone();
-                    let runtime = view.runtime.clone();
-                    cx.spawn(async move |entity, cx| {
-                        match runtime.install_app_update(version).await {
-                            Ok(()) => cx.update(|cx| cx.dispatch_action(&RestartForAppUpdate)),
-                            Err(error) => {
-                                let _ = entity.update(cx, |view, cx| {
-                                    view.installing = false;
-                                    view.error = Some(error.to_string());
-                                    cx.notify();
-                                });
-                            }
-                        }
-                    })
-                    .detach();
-                    cx.notify();
-                }))
-        });
+
+        let status = match state.as_ref() {
+            AppUpdateState::Idle | AppUpdateState::Checking => Text::CheckingForUpdates,
+            AppUpdateState::UpToDate => Text::UpToDate,
+            AppUpdateState::Downloading { .. } => Text::DownloadingUpdate,
+            AppUpdateState::Verifying { .. } => Text::VerifyingUpdate,
+            AppUpdateState::ReadyToInstall { .. } => Text::UpdateReady,
+            AppUpdateState::Installing { .. } => Text::InstallingUpdate,
+            AppUpdateState::Error { .. } => Text::UpdateAvailable,
+            AppUpdateState::Unavailable => Text::UpdateCheckUnavailable,
+            AppUpdateState::OfflineDemo => Text::UpdateOfflineDemo,
+        };
 
         let header = row()
             .w_full()
@@ -207,7 +169,11 @@ impl Render for ReleaseStatus {
                                     cx,
                                 )
                                 .text_size(px(13.5))
-                                .text_color(theme.muted_foreground),
+                                .text_color(if state.is_ready() {
+                                    theme.success
+                                } else {
+                                    theme.muted_foreground
+                                }),
                             )
                             .children(release.as_ref().and_then(|info| {
                                 info.published_at.as_ref().map(|date| {
@@ -219,24 +185,54 @@ impl Render for ReleaseStatus {
                     ),
             );
 
+        let progress_panel = match state.as_ref() {
+            AppUpdateState::Downloading {
+                downloaded, total, ..
+            } => Some(render_progress(
+                t(locale, Text::DownloadingUpdate),
+                *downloaded,
+                *total,
+                None,
+                cx,
+            )),
+            AppUpdateState::Verifying { .. } => Some(render_progress(
+                t(locale, Text::VerifyingUpdate),
+                0,
+                None,
+                Some(0.88),
+                cx,
+            )),
+            AppUpdateState::Installing { .. } => Some(render_progress(
+                t(locale, Text::InstallingUpdate),
+                0,
+                None,
+                Some(0.96),
+                cx,
+            )),
+            _ => None,
+        };
+
         let notes_panel = release
             .as_ref()
             .filter(|info| !info.notes.trim().is_empty())
             .map(|info| render_release_notes(locale, info, cx));
 
-        let error = self.error.as_ref().map(|error| {
-            div()
-                .w_full()
-                .px_3()
-                .py_2()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(theme.danger.opacity(0.45))
-                .bg(theme.danger.opacity(0.1))
-                .text_size(px(13.5))
-                .text_color(theme.danger)
-                .child(error.clone())
-        });
+        let error = match state.as_ref() {
+            AppUpdateState::Error { message, .. } => Some(
+                div()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.danger.opacity(0.45))
+                    .bg(theme.danger.opacity(0.1))
+                    .text_size(px(13.5))
+                    .text_color(theme.danger)
+                    .child(message.clone()),
+            ),
+            _ => None,
+        };
 
         let platform_note = if release.is_some() && !supported {
             Some(muted(t(locale, Text::UpdateInstallUnavailable), cx))
@@ -244,16 +240,142 @@ impl Render for ReleaseStatus {
             None
         };
 
+        let runtime = self.stores.runtime.clone();
+        let action_row = match state.as_ref() {
+            AppUpdateState::ReadyToInstall { release } => {
+                let version = release.version.clone();
+                Some(
+                    row().w_full().justify_end().pt_1().child(
+                        Button::new("install-app-update")
+                            .primary()
+                            .label(t(locale, Text::InstallUpdate))
+                            .disabled(!supported)
+                            .on_click(move |_, _, cx| {
+                                let version = version.clone();
+                                let runtime = runtime.clone();
+                                let keep_dashboard = dashboard_open(cx);
+                                cx.spawn(async move |cx| {
+                                    if runtime
+                                        .install_app_update(version, keep_dashboard)
+                                        .await
+                                        .is_ok()
+                                    {
+                                        cx.update(|cx| cx.dispatch_action(&RestartForAppUpdate));
+                                    }
+                                })
+                                .detach();
+                            }),
+                    ),
+                )
+            }
+            AppUpdateState::Installing { .. } => Some(
+                row().w_full().justify_end().pt_1().child(
+                    Button::new("installing-app-update")
+                        .primary()
+                        .label(t(locale, Text::InstallUpdate))
+                        .disabled(true),
+                ),
+            ),
+            AppUpdateState::Error { .. } | AppUpdateState::Unavailable => Some(
+                row().w_full().justify_end().pt_1().child(
+                    Button::new("retry-app-update")
+                        .label(t(locale, Text::Retry))
+                        .on_click(move |_, _, _| runtime.trigger_update_check()),
+                ),
+            ),
+            AppUpdateState::UpToDate => Some(
+                row().w_full().justify_end().pt_1().child(
+                    Button::new("recheck-app-update")
+                        .label(t(locale, Text::CheckAgain))
+                        .on_click(move |_, _, _| runtime.trigger_update_check()),
+                ),
+            ),
+            _ => None,
+        };
+
         column()
             .w_full()
             .gap_3p5()
             .pt_1()
             .child(header)
+            .children(progress_panel)
             .children(notes_panel)
             .children(error)
             .children(platform_note)
-            .children(install_button.map(|btn| row().w_full().justify_end().pt_1().child(btn)))
+            .children(action_row)
     }
+}
+
+fn render_progress(
+    label: &str,
+    downloaded: u64,
+    total: Option<u64>,
+    fixed_fraction: Option<f32>,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let fraction = if let Some(fixed) = fixed_fraction {
+        fixed.clamp(0.0, 1.0)
+    } else if let Some(total) = total.filter(|&total| total > 0) {
+        (downloaded as f64 / total as f64).clamp(0.0, 1.0) as f32
+    } else if downloaded > 0 {
+        0.35
+    } else {
+        0.12
+    };
+    let stats = if fixed_fraction.is_some() {
+        String::new()
+    } else if let Some(total) = total.filter(|&total| total > 0) {
+        let percent = ((downloaded as f64 / total as f64) * 100.0).round() as u8;
+        format!("{} / {} · {percent}%", bytes(downloaded), bytes(total))
+    } else if downloaded > 0 {
+        bytes(downloaded)
+    } else {
+        String::new()
+    };
+
+    column()
+        .w_full()
+        .gap_1p5()
+        .px_3p5()
+        .py_2p5()
+        .rounded(px(9.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.group_box)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.foreground)
+                        .child(label.to_owned()),
+                )
+                .children((!stats.is_empty()).then(|| {
+                    data_text(stats, cx)
+                        .text_size(px(12.5))
+                        .text_color(theme.muted_foreground)
+                })),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(7.))
+                .rounded(px(4.))
+                .bg(theme.muted)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(fraction))
+                        .rounded(px(4.))
+                        .bg(theme.primary),
+                ),
+        )
 }
 
 fn render_release_notes(locale: Locale, release: &ReleaseInfo, cx: &App) -> Div {
