@@ -4,23 +4,34 @@ use gpui_kit::{
     component::{
         ActiveTheme, Disableable, Selectable, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
-        theme::{Theme, ThemeConfig, ThemeMode},
+        theme::{Theme, ThemeMode, ThemeRegistry},
     },
     *,
 };
-use std::rc::Rc;
 use vela_domain::{
     AppCommand, DesktopPreferences, DesktopSetting, LanguagePreference, LoginItemStatus,
-    ThemePreference,
+    ThemePreference, VelaError,
 };
 
-pub fn install_appearance(cx: &mut App) {
+pub fn install_appearance(cx: &mut App) -> Result<(), VelaError> {
     let mode = cx.window_appearance();
+    ThemeRegistry::global_mut(cx)
+        .load_themes_from_str(include_str!("../../themes/vela.json"))
+        .map_err(|error| VelaError::Configuration(error.to_string()))?;
+    let registry = ThemeRegistry::global(cx);
+    let light = registry.themes().get("Vela Light").cloned();
+    let dark = registry.themes().get("Vela Dark").cloned();
+    let (Some(light), Some(dark)) = (light, dark) else {
+        return Err(VelaError::Configuration(
+            "Vela theme variants are missing".into(),
+        ));
+    };
     Theme::update(cx, |theme| {
-        theme.light_theme = Rc::new(configure((*theme.light_theme).clone(), false));
-        theme.dark_theme = Rc::new(configure((*theme.dark_theme).clone(), true));
+        theme.light_theme = light;
+        theme.dark_theme = dark;
     });
     Theme::change(mode, None, cx);
+    Ok(())
 }
 
 pub(crate) fn apply_theme_preference(preference: ThemePreference, cx: &mut App) {
@@ -284,76 +295,6 @@ fn setting_button(
         .selected(selected)
         .custom(control(cx, selected, cx.theme().accent_foreground))
         .on_click(move |_, _, cx| stores.send(AppCommand::UpdateDesktop(setting), cx))
-}
-
-fn configure(mut theme: ThemeConfig, dark: bool) -> ThemeConfig {
-    let [
-        surface,
-        chrome,
-        sidebar,
-        muted,
-        foreground,
-        secondary,
-        border,
-        primary,
-        tint,
-        primary_text,
-        chart_blue,
-        chart_teal,
-        success,
-    ] = if dark {
-        [
-            "#1D2430", "#202834", "#191F29", "#283343", "#EEF2F7", "#ABB9CC", "#344253", "#5682C4",
-            "#293E59", "#B9D3FA", "#78A9EE", "#55D4BA", "#61D4A7",
-        ]
-    } else {
-        [
-            "#FFFFFF", "#F9FBFD", "#EDF1F6", "#F1F4F8", "#1C2736", "#54647A", "#E0E6EE", "#335D9C",
-            "#E4EDFA", "#2A5187", "#375FB7", "#087F77", "#16825E",
-        ]
-    };
-    theme.font_size = Some(14.);
-    theme.radius = Some(6);
-    theme.radius_lg = Some(10);
-    let colors = &mut theme.colors;
-    colors.background = Some(surface.into());
-    colors.foreground = Some(foreground.into());
-    colors.border = Some(border.into());
-    colors.input = Some(border.into());
-    colors.muted = Some(muted.into());
-    colors.muted_foreground = Some(secondary.into());
-    colors.title_bar = Some(chrome.into());
-    colors.title_bar_border = Some(border.into());
-    colors.sidebar = Some(sidebar.into());
-    colors.sidebar_border = Some(border.into());
-    colors.sidebar_foreground = Some(secondary.into());
-    colors.sidebar_accent = Some(tint.into());
-    colors.sidebar_accent_foreground = Some(primary_text.into());
-    colors.accent = Some(tint.into());
-    colors.accent_foreground = Some(primary_text.into());
-    colors.selection = Some(tint.into());
-    colors.primary = Some(primary.into());
-    colors.ring = Some(primary.into());
-    colors.primary_foreground = Some("#FFFFFF".into());
-    colors.info = Some(chart_blue.into());
-    colors.success = Some(success.into());
-    colors.chart_1 = Some(chart_blue.into());
-    colors.chart_2 = Some(chart_teal.into());
-    colors.list_head = Some(muted.into());
-    colors.list_hover = Some(muted.into());
-    colors.list_active = Some(tint.into());
-    colors.list_active_border = Some(primary.into());
-    colors.popover = Some(surface.into());
-    colors.popover_foreground = Some(foreground.into());
-    theme
-}
-
-pub(super) fn workspace(cx: &App) -> Hsla {
-    if cx.theme().mode.is_dark() {
-        rgb(0x151d29).into()
-    } else {
-        rgb(0xf5f7fa).into()
-    }
 }
 
 pub(super) fn control(cx: &App, selected: bool, color: Hsla) -> ButtonCustomVariant {

@@ -4,13 +4,14 @@ use vela_domain::AppCommand;
 use vela_platform::tray::{PlatformTray, TrayAction, TrayLabels};
 use vela_ui::{
     i18n::{Locale, Text, t},
-    open_dashboard,
+    open_dashboard, open_process_dashboard,
     stores::AppStores,
 };
 
 fn labels(locale: Locale) -> TrayLabels<'static> {
     TrayLabels {
         open: t(locale, Text::OpenMain),
+        settings: t(locale, Text::SettingsMenu),
         dashboard: t(locale, Text::Dashboard),
         proxy: t(locale, Text::SystemProxy),
         tun: t(locale, Text::Tun),
@@ -94,6 +95,7 @@ pub fn install(smoke_test: bool, cx: &mut App) {
                     }
                     if let Err(error) = tray.update_processes(
                         t(state.locale, Text::ActiveProcesses),
+                        t(state.locale, Text::Unknown),
                         &stores.connections.read(cx).0.by_process,
                     ) {
                         tracing::warn!(%error, "native tray process menu failed");
@@ -116,7 +118,11 @@ pub fn install(smoke_test: bool, cx: &mut App) {
                     Some(TrayAction::OpenMain) => {
                         super::show_main(cx);
                     }
+                    Some(TrayAction::Settings) => {
+                        super::show_main_menu(super::MainMenuAction::Settings, cx)
+                    }
                     Some(TrayAction::Dashboard) => open_dashboard(cx),
+                    Some(TrayAction::ShowProcess(process)) => open_process_dashboard(process, cx),
                     Some(TrayAction::ToggleProxy) => {
                         stores.send(AppCommand::SetSystemProxy(!enabled), cx)
                     }

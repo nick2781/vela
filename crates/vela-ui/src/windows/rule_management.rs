@@ -292,7 +292,7 @@ impl Render for RulesView {
             .min_h_0()
             .border_1()
             .border_color(cx.theme().border)
-            .bg(cx.theme().background)
+            .bg(cx.theme().group_box)
             .rounded(px(8.))
             .overflow_hidden();
         let table = if visible.is_empty() {
@@ -445,7 +445,7 @@ impl Render for ProvidersView {
             .rounded(px(8.))
             .border_1()
             .border_color(cx.theme().border)
-            .bg(cx.theme().background)
+            .bg(cx.theme().group_box)
             .overflow_hidden()
             .child(
                 provider_row()

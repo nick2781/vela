@@ -19,8 +19,8 @@ use std::{
 use subscription_link::SubscriptionLink;
 use vela_runtime::{RuntimeEngine, RuntimeOptions};
 use vela_ui::{
-    MainWindow, i18n::Locale, install_appearance, install_shortcuts, open_dashboard,
-    stores::AppStores, window_options,
+    MainWindow, Page, i18n::Locale, install_appearance, install_shortcuts, open_about,
+    open_dashboard, open_update_check, stores::AppStores, window_options,
 };
 
 #[derive(Parser)]
@@ -51,7 +51,20 @@ struct Cli {
     smoke_test: bool,
 }
 
-actions!(vela, [Quit, Dashboard, CloseWindow]);
+actions!(
+    vela,
+    [
+        Quit,
+        Dashboard,
+        CloseWindow,
+        Settings,
+        AboutVela,
+        CheckForUpdates,
+        OpenMainWindow
+    ]
+);
+#[cfg(target_os = "macos")]
+actions!(vela, [HideVela, HideOthers, ShowAll, Minimize]);
 
 #[derive(Default)]
 struct QuitState(bool);
@@ -77,8 +90,15 @@ struct MainHandle {
     view: Option<WeakEntity<MainWindow>>,
     opening: bool,
     subscription: Option<SubscriptionLink>,
+    menu_action: Option<MainMenuAction>,
 }
 impl Global for MainHandle {}
+
+enum MainMenuAction {
+    Settings,
+    About,
+    Updates,
+}
 
 fn may_keep_running(cx: &App) -> bool {
     cfg!(target_os = "macos")
@@ -131,19 +151,64 @@ fn request_quit(cx: &mut App) {
 
 #[cfg(target_os = "macos")]
 fn install_application_menu(cx: &mut App) {
-    fn set_quit_menu(locale: Locale, cx: &App) {
+    fn set_menus(locale: Locale, cx: &App) {
+        use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
         use vela_ui::i18n::{Text, t};
-        cx.set_menus([Menu::new("Vela").items([MenuItem::action(t(locale, Text::Quit), Quit)])]);
+        cx.set_menus([
+            Menu::new("Vela").items([
+                MenuItem::action(t(locale, Text::AboutVela), AboutVela),
+                MenuItem::action(t(locale, Text::CheckForUpdates), CheckForUpdates),
+                MenuItem::separator(),
+                MenuItem::action(t(locale, Text::SettingsMenu), Settings),
+                MenuItem::separator(),
+                MenuItem::os_submenu(t(locale, Text::ServicesMenu), SystemMenuType::Services),
+                MenuItem::separator(),
+                MenuItem::action(t(locale, Text::HideVela), HideVela),
+                MenuItem::action(t(locale, Text::HideOthers), HideOthers),
+                MenuItem::action(t(locale, Text::ShowAll), ShowAll),
+                MenuItem::separator(),
+                MenuItem::action(t(locale, Text::Quit), Quit),
+            ]),
+            Menu::new(t(locale, Text::EditMenu)).items([
+                MenuItem::os_action(t(locale, Text::Undo), Undo, OsAction::Undo),
+                MenuItem::os_action(t(locale, Text::Redo), Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action(t(locale, Text::Cut), Cut, OsAction::Cut),
+                MenuItem::os_action(t(locale, Text::Copy), Copy, OsAction::Copy),
+                MenuItem::os_action(t(locale, Text::Paste), Paste, OsAction::Paste),
+                MenuItem::os_action(t(locale, Text::SelectAll), SelectAll, OsAction::SelectAll),
+            ]),
+            Menu::new(t(locale, Text::WindowMenu)).items([
+                MenuItem::action(t(locale, Text::Minimize), Minimize),
+                MenuItem::action(t(locale, Text::CloseWindow), CloseWindow),
+                MenuItem::separator(),
+                MenuItem::action(t(locale, Text::OpenMain), OpenMainWindow),
+                MenuItem::action(t(locale, Text::Dashboard), Dashboard),
+            ]),
+        ]);
     }
 
+    cx.on_action(|_: &HideVela, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &Minimize, cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, _| window.minimize_window());
+        }
+    });
+    cx.bind_keys([
+        KeyBinding::new("cmd-h", HideVela, None),
+        KeyBinding::new("cmd-alt-h", HideOthers, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+    ]);
     let settings = cx.global::<AppStores>().settings.clone();
     let mut locale = settings.read(cx).locale;
-    set_quit_menu(locale, cx);
+    set_menus(locale, cx);
     cx.observe(&settings, move |settings, cx| {
         let current = settings.read(cx).locale;
         if current != locale {
             locale = current;
-            set_quit_menu(locale, cx);
+            set_menus(locale, cx);
         }
     })
     .detach();
@@ -170,6 +235,26 @@ fn register_main(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx: &mut Ap
         review_subscription(main, link, cx);
     }
     install_shortcuts(handle, main, cx);
+    run_main_menu_action(handle, main, cx);
+}
+
+fn run_main_menu_action(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx: &mut App) {
+    let Some(action) = cx.global_mut::<MainHandle>().menu_action.take() else {
+        return;
+    };
+    let _ = handle.update(cx, |_, window, cx| {
+        main.update(cx, |view, cx| match action {
+            MainMenuAction::Settings => view.navigate(Page::Settings, cx),
+            MainMenuAction::About => open_about(window, cx),
+            MainMenuAction::Updates => open_update_check(window, cx),
+        });
+        window.refresh();
+    });
+}
+
+fn show_main_menu(action: MainMenuAction, cx: &mut App) {
+    cx.global_mut::<MainHandle>().menu_action = Some(action);
+    show_main(cx);
 }
 
 fn review_subscription(view: &Entity<MainWindow>, link: SubscriptionLink, cx: &mut App) {
@@ -203,11 +288,19 @@ fn show_main(cx: &mut App) {
     }
     let handle = state.handle;
     cx.activate(true);
-    if handle.is_some_and(|handle| {
-        handle
+    if let Some(handle) = handle
+        && handle
             .update(cx, |_, window, _| window.activate_window())
             .is_ok()
-    }) {
+    {
+        if let Some(main) = cx
+            .global::<MainHandle>()
+            .view
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+        {
+            run_main_menu_action(handle, &main, cx);
+        }
         return;
     }
     let task = open_main(cx);
@@ -258,7 +351,9 @@ fn main() -> Result<()> {
         gpui_kit::init(cx);
         #[cfg(target_os = "macos")]
         vela_platform::refresh_dock_artwork();
-        install_appearance(cx);
+        if let Err(error) = install_appearance(cx) {
+            tracing::warn!(%error, "using gpui-kit’s default theme");
+        }
         cx.set_global(QuitState::default());
         cx.set_global(TrayReady::default());
         cx.set_global(MainHandle::default());
@@ -272,6 +367,10 @@ fn main() -> Result<()> {
         }).detach();
         cx.on_action(|_: &Quit, cx| request_quit(cx));
         cx.on_action(|_: &Dashboard, cx| open_dashboard(cx));
+        cx.on_action(|_: &OpenMainWindow, cx| show_main(cx));
+        cx.on_action(|_: &Settings, cx| show_main_menu(MainMenuAction::Settings, cx));
+        cx.on_action(|_: &AboutVela, cx| show_main_menu(MainMenuAction::About, cx));
+        cx.on_action(|_: &CheckForUpdates, cx| show_main_menu(MainMenuAction::Updates, cx));
         cx.on_action(|_: &CloseWindow, cx| {
             let Some(active) = cx.active_window() else { return };
             vela_ui::save_dashboard_placement(cx);
@@ -281,6 +380,7 @@ fn main() -> Result<()> {
             KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None),
             KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-d" } else { "ctrl-shift-d" }, Dashboard, None),
             KeyBinding::new(if cfg!(target_os = "macos") { "cmd-w" } else { "ctrl-w" }, CloseWindow, None),
+            KeyBinding::new(if cfg!(target_os = "macos") { "cmd-," } else { "ctrl-," }, Settings, None),
         ]);
         #[cfg(target_os = "macos")]
         install_application_menu(cx);
@@ -339,7 +439,7 @@ fn main() -> Result<()> {
                 let dock_hidden_when_closed = cx.update(|_| !vela_platform::dock_visible());
                 #[cfg(not(target_os = "macos"))]
                 let dock_hidden_when_closed = true;
-                cx.update(show_main);
+                cx.update(|cx| cx.dispatch_action(&Settings));
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 cx.update(|cx| {
                     let stores = cx.global::<AppStores>();
@@ -347,6 +447,8 @@ fn main() -> Result<()> {
                     let windows = cx.windows().len();
                     let connected = stores.settings.read(cx).snapshot.connected;
                     let status_item_ok = !cfg!(target_os = "macos") || cx.global::<TrayReady>().rates_verified;
+                    let theme = gpui_kit::component::theme::Theme::global(cx);
+                    let theme_ok = theme.light_theme.name == "Vela Light" && theme.dark_theme.name == "Vela Dark";
                     #[cfg(target_os = "macos")]
                     let dock_ok = dock_hidden_when_closed
                         && (vela_platform::dock_visible() != stores.settings.read(cx).snapshot.desktop.hide_dock);
@@ -354,14 +456,16 @@ fn main() -> Result<()> {
                     let dock_ok = dock_hidden_when_closed;
                     let reopened = cx.global::<MainHandle>().handle
                         .is_some_and(|handle| Some(handle) != previous_main);
+                    let settings_open = cx.global::<MainHandle>().view.as_ref().and_then(WeakEntity::upgrade)
+                        .is_some_and(|main| main.read(cx).page() == Page::Settings);
                     let stress_ok = !cli.mock_stress ||
                         (stores.connections.read(cx).0.history.len() == vela_domain::CONNECTION_CAPACITY
                             && stores.logs.read(cx).0.entries.len() == vela_domain::LOG_CAPACITY
                             && stores.proxies.read(cx).0.groups.first().is_some_and(|group| group.nodes.len() == 200));
-                    if revision >= 3 && windows == 2 && connected && reopened && stress_ok && status_item_ok && dock_ok {
+                    if revision >= 3 && windows == 2 && connected && reopened && settings_open && stress_ok && status_item_ok && dock_ok && theme_ok {
                         result.store(true, Ordering::Relaxed);
-                        tracing::info!(revision, windows, connected, reopened, status_item_ok, dock_ok, stress = cli.mock_stress, "native smoke passed: seven pages, themes, locales, shared telemetry, and main window reopening");
-                    } else { tracing::error!(revision, windows, connected, reopened, stress_ok, status_item_ok, dock_ok, "native smoke failed"); }
+                        tracing::info!(revision, windows, connected, reopened, settings_open, status_item_ok, dock_ok, theme_ok, stress = cli.mock_stress, "native smoke passed: seven pages, themes, locales, shared telemetry, and reopening Settings");
+                    } else { tracing::error!(revision, windows, connected, reopened, settings_open, stress_ok, status_item_ok, dock_ok, theme_ok, "native smoke failed"); }
                     request_quit(cx);
                 });
             }

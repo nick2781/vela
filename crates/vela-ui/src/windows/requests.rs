@@ -48,7 +48,7 @@ impl Render for OverviewActivity {
             .rounded(px(9.))
             .border_1()
             .border_color(cx.theme().border)
-            .bg(cx.theme().background)
+            .bg(cx.theme().group_box)
             .overflow_hidden()
             .child(
                 row()
@@ -150,6 +150,18 @@ impl RequestsView {
             show_facets: true,
             ..Self::new(stores, cx)
         }
+    }
+
+    pub(super) fn select_process(&mut self, process: String, cx: &mut Context<Self>) {
+        self.facet = Facet::Process;
+        self.group = Some(process);
+        self.scope = Scope::Active;
+        self.show_facets = true;
+        self.paused = None;
+        self.query = ConnectionQuery::default();
+        self.input = None;
+        self.input_locale = None;
+        cx.notify();
     }
 
     fn filter_input(
@@ -484,7 +496,7 @@ impl Render for RequestsView {
             .w_full()
             .flex_1()
             .min_h_0()
-            .bg(cx.theme().background)
+            .bg(cx.theme().group_box)
             .when(!dashboard, |panel| {
                 panel
                     .rounded(px(9.))

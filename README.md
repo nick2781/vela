@@ -49,6 +49,10 @@ cache controls and Hosts overrides. Overview has exit IP and service checks
 and can share a separately authenticated HTTP proxy on your local network.
 Settings remembers appearance, language and menu bar preferences. It can
 download and verify Stable or Alpha Mihomo or use a custom executable.
+On macOS, open Settings with **⌘,**. **Check for Updates** in the Vela menu
+and Settings compares the installed Vela version with the latest stable
+GitHub release using your existing GitHub CLI sign-in when available.
+You can also open GitHub Releases and sign in from your browser.
 On macOS, the menu bar badge shows the outbound mode. Upload and download are
 stacked on its right and share a right edge. The rate column fits the longer
 line. Settings can hide the rates. Closing the main window

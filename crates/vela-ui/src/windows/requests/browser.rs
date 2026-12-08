@@ -295,7 +295,7 @@ impl DetailedColumns {
             .px_2()
             .gap_2()
             .text_size(px(11.))
-            .bg(cx.theme().background)
+            .bg(cx.theme().group_box)
             .child(cell(Text::Started).w(px(55.)).flex_none())
             .child(cell(Text::Host).flex_1().min_w_0().truncate())
             .when(self.process, |row| {

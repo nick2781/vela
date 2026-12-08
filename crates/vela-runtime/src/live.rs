@@ -201,6 +201,12 @@ pub(super) async fn run(
                         });
                         continue;
                     }
+                    RuntimeCommand::CheckAppUpdate(reply) => {
+                        tokio::spawn(async move {
+                            let _ = reply.send(super::releases::check().await);
+                        });
+                        continue;
+                    }
                     RuntimeCommand::CheckEgress(reply) => {
                         if live.core.is_some() && live.settings.connected && live.settings.mixed_port != 0 {
                             let port = live.settings.mixed_port;

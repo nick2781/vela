@@ -1,3 +1,4 @@
+mod app_info;
 mod appearance;
 mod dashboard;
 mod egress;
@@ -10,16 +11,17 @@ mod profile_editor;
 mod requests;
 mod rule_management;
 mod telemetry;
+pub use app_info::{open_about, open_update_check};
 pub use appearance::install_appearance;
 pub(crate) use appearance::{apply_theme, apply_theme_preference};
-pub use dashboard::{open_dashboard, save_dashboard_placement};
+pub use dashboard::{open_dashboard, open_process_dashboard, save_dashboard_placement};
 pub use palette::install_shortcuts;
 
 use crate::{
     i18n::{Locale, Text, t},
     stores::AppStores,
 };
-use appearance::{control, status_dot, workspace};
+use appearance::{control, status_dot};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -116,7 +118,7 @@ fn card(cx: &App) -> Div {
         .rounded(px(16.))
         .border_1()
         .border_color(cx.theme().border.opacity(0.7))
-        .bg(cx.theme().background)
+        .bg(cx.theme().group_box)
         .shadow_sm()
 }
 fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -141,36 +143,52 @@ fn outbound_mode_label(mode: OutboundMode) -> Text {
 
 fn toolbar_pill(id: &'static str, enabled: bool, cx: &App) -> Button {
     let theme = cx.theme();
-    // The custom variant applies its own 20% opacity at rest.
-    let (color, hover, pressed) = if enabled {
+    let tokens = &theme.tokens;
+    let (base, hover, pressed, border, foreground) = if enabled {
         (
+            &tokens.button_success,
+            &tokens.button_success_hover,
+            &tokens.button_success_active,
             theme.success,
-            theme.success.opacity(0.28),
-            theme.success.opacity(0.36),
+            theme.button_success_foreground,
         )
     } else {
-        let gray = theme.muted_foreground;
-        (gray.opacity(0.55), gray.opacity(0.15), gray.opacity(0.20))
+        (
+            &tokens.button_secondary,
+            &tokens.button_secondary_hover,
+            &tokens.button_secondary_active,
+            theme.input,
+            theme.button_secondary_foreground,
+        )
     };
-    Button::new(id).small().rounded(px(14.)).custom(
-        ButtonCustomVariant::new(cx)
-            .color(color)
-            .foreground(theme.foreground)
-            .hover(hover)
-            .active(pressed),
-    )
+    Button::new(id)
+        .small()
+        .rounded(px(14.))
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(border)
+                .foreground(foreground)
+                .hover(hover.color)
+                .active(pressed.color),
+        )
+        .bg(base.background)
+        .border_1()
+        .border_color(border)
 }
 
 fn status_pill(id: &'static str, label: &'static str, enabled: bool, cx: &App) -> Button {
-    let dot = if enabled {
-        cx.theme().success
+    let (icon, color) = if enabled {
+        (IconName::CircleCheck, cx.theme().success)
     } else {
-        cx.theme().muted_foreground.opacity(0.62)
+        (IconName::Circle, cx.theme().muted_foreground)
     };
     toolbar_pill(id, enabled, cx)
-        .child(div().size(px(6.)).rounded_full().bg(dot))
+        .accessibility_label(label)
+        .toggled(enabled)
+        .child(Icon::new(icon).xsmall().text_color(color))
         .child(label)
 }
+
 fn bytes(value: u64) -> String {
     if value >= 1 << 30 {
         format!("{:.2} GiB", value as f64 / (1_u64 << 30) as f64)
@@ -226,6 +244,10 @@ impl MainWindow {
             _ => cx.new(|cx| PageView::new(page, self.stores.clone(), cx)),
         };
         cx.notify();
+    }
+
+    pub fn page(&self) -> Page {
+        self.page
     }
 
     pub fn review_subscription(
@@ -306,7 +328,7 @@ impl Render for MainWindow {
                             .px_1p5()
                             .rounded(px(4.))
                             .text_size(px(10.))
-                            .bg(cx.theme().background),
+                            .bg(cx.theme().group_box),
                     );
                 }
             }
@@ -367,7 +389,7 @@ impl Render for MainWindow {
         column()
             .size_full()
             .gap_0()
-            .bg(workspace(cx))
+            .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.header.clone())
             .child(
@@ -1228,6 +1250,19 @@ impl Render for PageView {
                         locale,
                         cx,
                     ))
+                    .child(
+                        card(cx).child(
+                            row()
+                                .justify_between()
+                                .child(muted(app_info::version_label(locale), cx))
+                                .child(
+                                    Button::new("check-app-updates")
+                                        .small()
+                                        .label(t(locale, Text::CheckForUpdates))
+                                        .on_click(|_, window, cx| open_update_check(window, cx)),
+                                ),
+                        ),
+                    )
                     .when(cfg!(target_os = "macos"), |content| {
                         content
                             .child(appearance::proxy_guard_controls(

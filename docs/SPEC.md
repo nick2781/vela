@@ -130,13 +130,13 @@ flowchart TD
 ## 4. Surge 风格 UI/UX 与 A 类功能完整设计
 
 ### 4.1 视觉语言
-- 依托 `gpui-kit` 语义化 `Theme`（Light / Dark 跟随系统或手动切换），采用低饱和冷灰层级 + `1px` 细边框卡片 + `8px` 圆角，克制利落。
+- 通过 `gpui-kit` 的 `ThemeRegistry` 注册内置明暗主题，可跟随系统或手动切换。工作区、侧栏、标题栏和卡片使用不同明度的蓝灰，弹窗、列表、图表和编辑器从同一主题读取颜色。
 - 语义色：延迟 `<150ms` 绿 / `150-400ms` 琥珀 / `>400ms` 珊瑚红 / 超时灰红；模式 `Rule` 蓝 / `Global` 紫 / `Direct` 绿。
 
 ### 4.2 主窗口布局（Main Window，默认 `1180×760`，最小 `920×620`）
 - **顶部融合标题栏（`40px`）**：
   - macOS 融合红绿灯（左侧留白）；Windows 隐藏原生边框并自绘右侧窗口控制按钮与可拖拽区。
-  - 标题栏提供 Profile 切换和命令面板。右侧以圆角胶囊显示出站模式，以及独立的 `System Proxy` 和 `Enhanced Mode` 开关。开启时用绿色底色和状态点显示。主题和语言位于设置，实时速率位于活动页和菜单栏。
+  - 标题栏提供 Profile 切换和命令面板。右侧以带描边的圆角胶囊显示出站模式，以及独立的 `System Proxy` 和 `Enhanced Mode` 开关。代理开启用绿底和圆形勾号表示，关闭用空心圆表示。主题和语言位于设置，实时速率位于活动页和菜单栏。
 - **左侧导航栏（`210px`，可折叠）**：
   - `Overview`（总览）、`Policy`（策略组）、`Requests`（实时请求 + 活跃数角标）、`Rules`（规则与测试）、`Profiles`（配置与编辑器）、`Logs & Tools`（日志与网络工具）
   - 底部固定：`Dashboard`（打开独立监控窗）、`Settings`、内核状态小灯（模式 + Mihomo 版本）。
@@ -181,10 +181,12 @@ flowchart TD
 - 在 `vela-platform::tray` 使用 `tray-icon` + `muda` 封装，在 `gpui_kit::application().run` 主线程内初始化。
 - **macOS**：后台常驻时关闭主窗口会隐藏 Dock 图标，重新打开时按外观设置恢复。菜单栏图标用 D、R、G 角标显示出站模式。右侧用系统字体显示上行和下行，两行共享右边缘，宽度随较长的一行伸缩。系统代理和增强模式均关闭时，菜单栏项以半透明显示。支持隐藏速率并按约 1Hz 更新。原生菜单提供模式、策略、独立的系统代理和增强模式、主窗口、Dashboard、订阅更新与退出。
 - **Windows**：托盘图标状态切换 + Tooltip 网速显示 + 左键唤起主窗口（或可选任务栏无边框 Quick Popover）+ 右键原生菜单。
+- 托盘「流量排行」使用正常的系统菜单文字。点击进程可打开 Dashboard 并筛选该进程的活跃请求。
 
 ### 4.6 全局快捷键 & Command Palette
 - `Cmd/Ctrl + K`：`gpui-kit` Command Palette（模糊搜索切节点、切模式、切 Profile、开关代理/TUN、跳转页面、刷新订阅）。
 - `Cmd/Ctrl + 1..7` 切页面；`Cmd/Ctrl + Shift + D` 开 Dashboard；`Cmd/Ctrl + S` 保存重载；`Cmd/Ctrl + W` 隐藏窗口保活。
+- macOS 提供原生 Vela、编辑和窗口菜单。`Cmd+,` 或菜单栏图标中的「设置」可打开设置。应用菜单和设置均可检查 Vela 版本，使用本机 GitHub CLI 的登录读取私有发布。也可在浏览器登录 GitHub 查看发布版本。
 
 ---
 

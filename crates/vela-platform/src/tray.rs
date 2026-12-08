@@ -10,6 +10,7 @@ mod status_item;
 
 pub struct TrayLabels<'a> {
     pub open: &'a str,
+    pub settings: &'a str,
     pub dashboard: &'a str,
     pub proxy: &'a str,
     pub tun: &'a str,
@@ -26,7 +27,9 @@ pub struct TrayLabels<'a> {
 }
 pub enum TrayAction {
     OpenMain,
+    Settings,
     Dashboard,
+    ShowProcess(String),
     ToggleProxy,
     ToggleTun,
     CopyShellProxy,
@@ -43,6 +46,7 @@ pub struct PlatformTray {
     status_appearance: Option<status_item::Appearance>,
     _menu: Menu,
     open: MenuItem,
+    settings: MenuItem,
     dashboard: MenuItem,
     proxy: CheckMenuItem,
     tun: CheckMenuItem,
@@ -55,7 +59,7 @@ pub struct PlatformTray {
     profiles: Submenu,
     profile_items: Vec<(String, CheckMenuItem)>,
     processes: Submenu,
-    process_items: Vec<MenuItem>,
+    process_items: Vec<(String, MenuItem)>,
     quit: MenuItem,
 }
 
@@ -68,6 +72,7 @@ struct PolicyMenu {
 impl PlatformTray {
     pub fn new(labels: TrayLabels<'_>) -> Result<Self, VelaError> {
         let open = MenuItem::new(labels.open, true, None);
+        let settings = MenuItem::new(labels.settings, true, None);
         let dashboard = MenuItem::new(labels.dashboard, true, None);
         let proxy = CheckMenuItem::new(labels.proxy, true, false, None);
         let tun = CheckMenuItem::new(labels.tun, false, false, None);
@@ -82,7 +87,9 @@ impl PlatformTray {
         profiles
             .append(&refresh)
             .map_err(|_| VelaError::Unavailable("native tray profile menu failed".into()))?;
-        let process_items: Vec<_> = (0..4).map(|_| MenuItem::new("", false, None)).collect();
+        let process_items = (0..4)
+            .map(|_| (String::new(), MenuItem::new("", true, None)))
+            .collect();
         mode.append_items(&[&modes[0], &modes[1], &modes[2]])
             .map_err(|_| VelaError::Unavailable("native tray mode menu failed".into()))?;
         let quit = MenuItem::new(labels.quit, true, None);
@@ -101,6 +108,7 @@ impl PlatformTray {
             &PredefinedMenuItem::separator(),
             &profiles,
             &PredefinedMenuItem::separator(),
+            &settings,
             &quit,
         ])
         .map_err(|_| VelaError::Unavailable("native tray menu failed".into()))?;
@@ -127,6 +135,7 @@ impl PlatformTray {
             icon,
             _menu: menu,
             open,
+            settings,
             dashboard,
             proxy,
             tun,
@@ -152,6 +161,7 @@ impl PlatformTray {
         rates: Option<(&str, &str)>,
     ) {
         self.open.set_text(labels.open);
+        self.settings.set_text(labels.settings);
         self.dashboard.set_text(labels.dashboard);
         self.proxy.set_text(labels.proxy);
         self.quit.set_text(labels.quit);
@@ -242,8 +252,9 @@ impl PlatformTray {
     }
 
     pub fn update_processes(
-        &self,
+        &mut self,
         label: &str,
+        unknown: &str,
         processes: &[TrafficRank],
     ) -> Result<(), VelaError> {
         self.processes.set_text(label);
@@ -251,18 +262,16 @@ impl PlatformTray {
         let visible = processes.len().min(self.process_items.len());
         let existing = self.processes.items().len();
         let error = |_| VelaError::Unavailable("native process menu could not be updated".into());
-        for item in &self.process_items[visible.min(existing)..existing] {
+        for (_, item) in &self.process_items[visible.min(existing)..existing] {
             self.processes.remove(item).map_err(error)?;
         }
-        for item in &self.process_items[existing.min(visible)..visible] {
+        for (_, item) in &self.process_items[existing.min(visible)..visible] {
             self.processes.append(item).map_err(error)?;
         }
-        for (item, process) in self.process_items.iter().zip(processes) {
-            item.set_text(format!(
-                "{} · {}",
-                compact(&process.name),
-                process.connections
-            ));
+        for ((name, item), process) in self.process_items.iter_mut().zip(processes) {
+            name.clone_from(&process.name);
+            let label = if name.is_empty() { unknown } else { name };
+            item.set_text(format!("{} · {}", compact(label), process.connections));
         }
         Ok(())
     }
@@ -361,8 +370,18 @@ impl PlatformTray {
             if event.id == *self.open.id() {
                 return Some(TrayAction::OpenMain);
             }
+            if event.id == *self.settings.id() {
+                return Some(TrayAction::Settings);
+            }
             if event.id == *self.dashboard.id() {
                 return Some(TrayAction::Dashboard);
+            }
+            if let Some((process, _)) = self
+                .process_items
+                .iter()
+                .find(|(_, item)| event.id == *item.id())
+            {
+                return Some(TrayAction::ShowProcess(process.clone()));
             }
             if event.id == *self.proxy.id() {
                 return Some(TrayAction::ToggleProxy);

@@ -8800,6 +8800,7 @@ dependencies = [
  "ipnet",
  "qrcode",
  "reqwest",
+ "semver",
  "serde_json",
  "tempfile",
  "tokio",

@@ -466,7 +466,7 @@ impl Render for ProfileEditorView {
             .min_h_0()
             .border_1()
             .border_color(cx.theme().border)
-            .bg(cx.theme().background)
+            .bg(cx.theme().group_box)
             .rounded(px(9.))
             .overflow_hidden();
         let Some(workspace) = &self.workspace else {

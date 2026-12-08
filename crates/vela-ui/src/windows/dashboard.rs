@@ -1,7 +1,7 @@
 use super::{
     RequestsView, TelemetryPanel, bytes, column, control, mono, muted,
     network_tools::{DnsTools, Logs},
-    rate, row, status_dot, window_options, workspace,
+    rate, row, status_dot, window_options,
 };
 use crate::{
     i18n::{Locale, Text, t},
@@ -62,6 +62,8 @@ impl TrafficDimension {
 #[derive(Default)]
 struct DashboardState {
     handle: Option<AnyWindowHandle>,
+    view: Option<WeakEntity<DashboardWindow>>,
+    process_to_open: Option<String>,
     bounds: Option<WindowBounds>,
     opening: bool,
     pinned: bool,
@@ -71,6 +73,14 @@ struct DashboardState {
 impl Global for DashboardState {}
 
 pub fn open_dashboard(cx: &mut App) {
+    open_dashboard_with_process(None, cx);
+}
+
+pub fn open_process_dashboard(process: String, cx: &mut App) {
+    open_dashboard_with_process(Some(process), cx);
+}
+
+fn open_dashboard_with_process(process: Option<String>, cx: &mut App) {
     if !cx.has_global::<DashboardState>() {
         let stores = cx.global::<AppStores>();
         let placement = stores.settings.read(cx).snapshot.dashboard;
@@ -96,6 +106,9 @@ pub fn open_dashboard(cx: &mut App) {
             ..Default::default()
         });
     }
+    if let Some(process) = process {
+        cx.global_mut::<DashboardState>().process_to_open = Some(process);
+    }
     let state = cx.global::<DashboardState>();
     if state.opening {
         return;
@@ -106,9 +119,25 @@ pub fn open_dashboard(cx: &mut App) {
             .update(cx, |_, window, _| window.activate_window())
             .is_ok()
     {
+        select_pending_process(cx);
         return;
     }
     create_dashboard(pinned, None, cx);
+}
+
+fn select_pending_process(cx: &mut App) {
+    let state = cx.global_mut::<DashboardState>();
+    if let Some(view) = state.view.as_ref().and_then(WeakEntity::upgrade)
+        && let Some(process) = state.process_to_open.take()
+    {
+        state.tab = DashboardTab::Requests;
+        view.update(cx, |view, cx| {
+            view.tab = DashboardTab::Requests;
+            view.requests
+                .update(cx, |requests, cx| requests.select_process(process, cx));
+            cx.notify();
+        });
+    }
 }
 
 pub fn save_dashboard_placement(cx: &mut App) {
@@ -170,9 +199,11 @@ fn create_dashboard(pinned: bool, replace: Option<AnyWindowHandle>, cx: &mut App
             let state = cx.global_mut::<DashboardState>();
             state.opening = false;
             match result {
-                Ok((handle, _)) => {
+                Ok((handle, view)) => {
                     state.handle = Some(handle);
+                    state.view = Some(view.downgrade());
                     state.pinned = pinned;
+                    select_pending_process(cx);
                     if let Some(previous) = replace {
                         let _ = previous.update(cx, |_, window, _| window.remove_window());
                         save_dashboard_placement(cx);
@@ -264,7 +295,7 @@ impl DashboardWindow {
             .border_color(cx.theme().border)
             .rounded(px(9.))
             .overflow_hidden()
-            .bg(cx.theme().background)
+            .bg(cx.theme().group_box)
             .child(
                 rank_row(cx)
                     .text_size(px(11.))
@@ -487,7 +518,7 @@ impl Render for DashboardWindow {
         column()
             .size_full()
             .gap_0()
-            .bg(workspace(cx))
+            .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
                 TitleBar::new()

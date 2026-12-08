@@ -3,9 +3,11 @@ mod editor;
 mod egress;
 mod lan;
 mod live;
+mod releases;
 mod rule_tools;
 mod tools;
 pub use live::RuntimeOptions;
+pub use releases::{AppUpdate, RELEASES_URL};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
@@ -40,6 +42,7 @@ enum RuntimeCommand {
         reply: oneshot::Sender<Result<RulePreview, VelaError>>,
     },
     CheckEgress(oneshot::Sender<Result<EgressReport, VelaError>>),
+    CheckAppUpdate(oneshot::Sender<AppUpdate>),
     QueryDns {
         name: String,
         kind: DnsRecordType,
@@ -130,6 +133,17 @@ impl RuntimeHandle {
             .try_send(RuntimeCommand::CheckEgress(reply))
             .map_err(|_| VelaError::CommandUnavailable)?;
         result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn check_app_update(&self) -> AppUpdate {
+        let (reply, result) = oneshot::channel();
+        if self
+            .commands
+            .try_send(RuntimeCommand::CheckAppUpdate(reply))
+            .is_err()
+        {
+            return AppUpdate::BrowserCheck;
+        }
+        result.await.unwrap_or(AppUpdate::BrowserCheck)
     }
     pub async fn query_dns(
         &self,
@@ -593,6 +607,10 @@ async fn run_mock(
                         let _ = reply.send(Ok(egress::demo()));
                         continue;
                     }
+                    RuntimeCommand::CheckAppUpdate(reply) => {
+                        let _ = reply.send(AppUpdate::OfflineDemo);
+                        continue;
+                    }
                     RuntimeCommand::QueryDns { name, kind, reply } => {
                         let _ = reply.send(tools::mock_query(&name, kind));
                         continue;
@@ -778,6 +796,10 @@ mod tests {
         assert!(settings.borrow().mock);
         assert!(settings.borrow().connected);
         assert!(!settings.borrow().system_proxy);
+        assert!(matches!(
+            rt.block_on(engine.handle.check_app_update()),
+            AppUpdate::OfflineDemo
+        ));
         Ok(())
     }
 }
