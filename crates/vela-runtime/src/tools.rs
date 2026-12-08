@@ -133,12 +133,16 @@ pub(super) fn parse_rules_source(source: &str) -> Result<Vec<String>, VelaError>
         if rule.is_empty() {
             continue;
         }
-        let mut parts = rule.split(',');
-        let kind = parts.next().map(str::trim).unwrap_or_default();
-        let second = parts.next().map(str::trim).unwrap_or_default();
-        if kind.is_empty()
-            || second.is_empty()
-            || !kind
+        let Some((kind_raw, rest)) = rule.split_once(',') else {
+            return Err(VelaError::Configuration(format!(
+                "Invalid rule entry: {rule}"
+            )));
+        };
+        let kind_raw = kind_raw.trim();
+        let rest = rest.trim();
+        if kind_raw.is_empty()
+            || rest.is_empty()
+            || !kind_raw
                 .chars()
                 .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
         {
@@ -146,8 +150,11 @@ pub(super) fn parse_rules_source(source: &str) -> Result<Vec<String>, VelaError>
                 "Invalid rule entry: {rule}"
             )));
         }
-        if !rules.iter().any(|seen: &String| seen == rule) {
-            rules.push(rule.to_owned());
+        let payload = rest.split(',').next().map(str::trim).unwrap_or_default();
+        let kind = normalize_rule_kind(kind_raw, payload);
+        let normalized = format!("{kind},{rest}");
+        if !rules.iter().any(|seen: &String| seen == &normalized) {
+            rules.push(normalized);
         }
     }
     if rules.is_empty() {
@@ -158,7 +165,7 @@ pub(super) fn parse_rules_source(source: &str) -> Result<Vec<String>, VelaError>
     Ok(rules)
 }
 
-pub(super) fn merge_imported_rules(
+pub(super) fn replace_imported_rules(
     existing_merge_yaml: &str,
     imported: &[String],
 ) -> Result<String, VelaError> {
@@ -170,27 +177,56 @@ pub(super) fn merge_imported_rules(
     let map = root
         .as_object_mut()
         .ok_or_else(|| VelaError::Configuration("Profile merge must be a YAML mapping".into()))?;
-    let mut combined: Vec<String> = Vec::with_capacity(imported.len());
+    let mut unique: Vec<String> = Vec::with_capacity(imported.len());
     for rule in imported {
-        if !combined.iter().any(|seen| seen == rule) {
-            combined.push(rule.clone());
-        }
-    }
-    if let Some(existing) = map.get("prepend-rules").and_then(Value::as_array) {
-        for item in existing {
-            if let Some(rule) = item.as_str().map(str::trim)
-                && !rule.is_empty()
-                && !combined.iter().any(|seen| seen == rule)
-            {
-                combined.push(rule.to_owned());
-            }
+        if !unique.iter().any(|seen| seen == rule) {
+            unique.push(rule.clone());
         }
     }
     map.insert(
         "prepend-rules".into(),
-        Value::Array(combined.into_iter().map(Value::String).collect()),
+        Value::Array(unique.into_iter().map(Value::String).collect()),
     );
     vela_config::encode_yaml(&root)
+}
+
+pub(super) fn clear_imported_rules(existing_merge_yaml: &str) -> Result<String, VelaError> {
+    if existing_merge_yaml.trim().is_empty() {
+        return Ok(String::new());
+    }
+    let mut root = vela_config::decode_yaml(existing_merge_yaml)?;
+    let map = root
+        .as_object_mut()
+        .ok_or_else(|| VelaError::Configuration("Profile merge must be a YAML mapping".into()))?;
+    map.remove("prepend-rules");
+    map.remove("append-rules");
+    if map.is_empty() {
+        Ok(String::new())
+    } else {
+        vela_config::encode_yaml(&root)
+    }
+}
+
+pub(super) fn count_imported_rules(existing_merge_yaml: &str) -> usize {
+    if existing_merge_yaml.trim().is_empty() {
+        return 0;
+    }
+    let Ok(root) = vela_config::decode_yaml(existing_merge_yaml) else {
+        return 0;
+    };
+    let Some(map) = root.as_object() else {
+        return 0;
+    };
+    ["prepend-rules", "append-rules"]
+        .into_iter()
+        .filter_map(|key| map.get(key).and_then(Value::as_array))
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.as_str().is_some_and(|rule| !rule.trim().is_empty()))
+                .count()
+        })
+        .sum()
 }
 
 pub(super) fn rule_from_line(line: &str) -> Rule {
@@ -230,11 +266,63 @@ pub(super) async fn export_rules(path: PathBuf, rules: Vec<Rule>) -> Result<(), 
     .await
 }
 
+fn normalize_rule_kind(kind: &str, payload: &str) -> String {
+    let compact: String = kind
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    match compact.as_str() {
+        "domain" => "DOMAIN".into(),
+        "domainsuffix" => "DOMAIN-SUFFIX".into(),
+        "domainkeyword" => "DOMAIN-KEYWORD".into(),
+        "domainregex" => "DOMAIN-REGEX".into(),
+        "domainwildcard" => "DOMAIN-WILDCARD".into(),
+        "geosite" => "GEOSITE".into(),
+        "geoip" => "GEOIP".into(),
+        "ipcidr" => {
+            if payload.contains(':') {
+                "IP-CIDR6".into()
+            } else {
+                "IP-CIDR".into()
+            }
+        }
+        "ipcidr6" => "IP-CIDR6".into(),
+        "ipsuffix" => "IP-SUFFIX".into(),
+        "ipasn" => "IP-ASN".into(),
+        "srcgeoip" => "SRC-GEOIP".into(),
+        "srcipcidr" => "SRC-IP-CIDR".into(),
+        "srcipsuffix" => "SRC-IP-SUFFIX".into(),
+        "srcipasn" => "SRC-IP-ASN".into(),
+        "srcport" => "SRC-PORT".into(),
+        "dstport" => "DST-PORT".into(),
+        "inport" => "IN-PORT".into(),
+        "intype" => "IN-TYPE".into(),
+        "inuser" => "IN-USER".into(),
+        "inname" => "IN-NAME".into(),
+        "process" | "processname" => "PROCESS-NAME".into(),
+        "processnameregex" => "PROCESS-NAME-REGEX".into(),
+        "processpath" => "PROCESS-PATH".into(),
+        "processpathregex" => "PROCESS-PATH-REGEX".into(),
+        "uid" => "UID".into(),
+        "network" => "NETWORK".into(),
+        "dscp" => "DSCP".into(),
+        "ruleset" => "RULE-SET".into(),
+        "subrule" | "subrules" => "SUB-RULE".into(),
+        "and" => "AND".into(),
+        "or" => "OR".into(),
+        "not" => "NOT".into(),
+        "match" | "final" => "MATCH".into(),
+        _ => kind.to_ascii_uppercase(),
+    }
+}
+
 fn format_rule_entry(rule: &Rule) -> String {
+    let kind = normalize_rule_kind(&rule.kind, &rule.payload);
     if rule.payload.is_empty() {
-        format!("{},{}", rule.kind, rule.policy)
+        format!("{kind},{}", rule.policy)
     } else {
-        format!("{},{},{}", rule.kind, rule.payload, rule.policy)
+        format!("{kind},{},{}", rule.payload, rule.policy)
     }
 }
 
@@ -347,19 +435,34 @@ mod tests {
             imported,
             vec!["DOMAIN-SUFFIX,github.com,Proxy", "MATCH,DIRECT"]
         );
-        let merged = merge_imported_rules("profile:\n  store-selected: true\n", &imported)?;
+        let merged = replace_imported_rules("profile:\n  store-selected: true\n", &imported)?;
         assert!(merged.contains("store-selected"));
         assert!(merged.contains("prepend-rules"));
         assert!(merged.contains("DOMAIN-SUFFIX,github.com,Proxy"));
+        assert_eq!(count_imported_rules(&merged), 2);
+        let cleared = clear_imported_rules(&merged)?;
+        assert!(cleared.contains("store-selected"));
+        assert!(!cleared.contains("prepend-rules"));
+        assert_eq!(count_imported_rules(&cleared), 0);
         Ok(())
     }
 
     #[test]
     fn parses_plain_text_rules_and_rejects_invalid_entries() -> Result<(), VelaError> {
         let parsed = parse_rules_source(
-            "# comment\nDOMAIN-SUFFIX,example.com,DIRECT\nIP-CIDR,10.0.0.0/8,DIRECT,no-resolve\n",
+            "# comment\nDomain,sub.example.com,DIRECT\nDomainSuffix,example.com,DIRECT\nRuleSet,Local-LAN,DIRECT\nIPCIDR,::1/128,DIRECT\nProcessPathRegex,^/Applications/App,Proxy\nMatch,DIRECT\n",
         )?;
-        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed,
+            vec![
+                "DOMAIN,sub.example.com,DIRECT",
+                "DOMAIN-SUFFIX,example.com,DIRECT",
+                "RULE-SET,Local-LAN,DIRECT",
+                "IP-CIDR6,::1/128,DIRECT",
+                "PROCESS-PATH-REGEX,^/Applications/App,Proxy",
+                "MATCH,DIRECT",
+            ]
+        );
         assert!(parse_rules_source("not a valid rule line").is_err());
         Ok(())
     }

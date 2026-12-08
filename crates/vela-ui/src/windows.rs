@@ -28,7 +28,7 @@ use appearance::{
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Icon, Selectable, Sizable, TitleBar,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable, TitleBar, WindowExt,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
@@ -136,6 +136,83 @@ fn error_text(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_sm()
         .text_color(cx.theme().danger)
         .child(text.into())
+}
+fn confirm_reset_overrides(
+    profile_id: String,
+    profile_name: String,
+    stores: AppStores,
+    editor: Option<Entity<ProfileEditorView>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    let locale = stores.locale(cx);
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let stores = stores.clone();
+        let profile_id = profile_id.clone();
+        let editor = editor.clone();
+        dialog
+            .w(px(420.))
+            .title(t(locale, Text::ResetOverridesTitle))
+            .child(
+                column()
+                    .gap_3()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(profile_name.clone()),
+                    )
+                    .child(muted(t(locale, Text::ResetOverridesDetail), cx))
+                    .child(
+                        row()
+                            .justify_end()
+                            .gap_2()
+                            .pt_1()
+                            .child(
+                                Button::new("cancel-reset-overrides")
+                                    .small()
+                                    .ghost()
+                                    .label(t(locale, Text::Cancel))
+                                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                            )
+                            .child(
+                                Button::new("confirm-reset-overrides")
+                                    .small()
+                                    .danger()
+                                    .label(t(locale, Text::ResetOverrides))
+                                    .on_click(move |_, window, cx| {
+                                        window.close_dialog(cx);
+                                        let stores = stores.clone();
+                                        let id = profile_id.clone();
+                                        let editor = editor.clone();
+                                        cx.spawn(async move |cx| {
+                                            match stores
+                                                .runtime
+                                                .reset_profile_overrides(id.clone())
+                                                .await
+                                            {
+                                                Ok(()) => {
+                                                    if let Some(editor) = editor {
+                                                        editor.update(cx, |view, cx| {
+                                                            if view.editing(&id) {
+                                                                view.open(id, cx);
+                                                            }
+                                                        });
+                                                    }
+                                                }
+                                                Err(error) => {
+                                                    cx.update(|cx| stores.report_error(error, cx));
+                                                }
+                                            }
+                                        })
+                                        .detach();
+                                    }),
+                            ),
+                    ),
+            )
+    });
 }
 pub(super) fn tabular_figures() -> FontFeatures {
     static FIGURES: LazyLock<FontFeatures> =
@@ -1309,8 +1386,12 @@ impl Render for PageView {
                     }
                     let stores = self.stores.clone();
                     let export_stores = self.stores.clone();
+                    let reset_stores = self.stores.clone();
+                    let reset_editor = editor.clone();
                     let export_id = profile.id.clone();
                     let export_name = profile.name.clone();
+                    let reset_id = profile.id.clone();
+                    let reset_name = profile.name.clone();
                     let refresh_id = profile.id.clone();
                     let remove_id = profile.id.clone();
                     let rename_id = profile.id.clone();
@@ -1374,6 +1455,24 @@ impl Render for PageView {
                                         }
                                     })
                                     .detach();
+                                }),
+                        )
+                        .child(
+                            Button::new(("reset-overrides", index))
+                                .ghost()
+                                .small()
+                                .icon(IconName::RotateCw)
+                                .label(t(locale, Text::ResetOverrides))
+                                .disabled(state.busy)
+                                .on_click(move |_, window, cx| {
+                                    confirm_reset_overrides(
+                                        reset_id.clone(),
+                                        reset_name.clone(),
+                                        reset_stores.clone(),
+                                        Some(reset_editor.clone()),
+                                        window,
+                                        cx,
+                                    );
                                 }),
                         );
                     if profile.refreshable {

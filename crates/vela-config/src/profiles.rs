@@ -584,6 +584,38 @@ impl ProfileRepository {
             &mut Vec::new(),
         )?)
     }
+    pub fn export_effective(&self, id: &str) -> Result<String, VelaError> {
+        let name = self.profile_name(id)?;
+        let documents = self.documents(id, None)?;
+        let value = compose_documents(&name, &documents, serde_json::json!({}), &mut Vec::new())?;
+        crate::effective_preview(value)
+    }
+    pub fn effective_without_profile_overrides(
+        &self,
+        id: &str,
+        injections: Value,
+    ) -> Result<String, VelaError> {
+        let name = self.profile_name(id)?;
+        let mut documents = self.documents(id, None)?;
+        documents.profile_merge.clear();
+        documents.profile_script.clear();
+        encode_yaml(&compose_documents(
+            &name,
+            &documents,
+            injections,
+            &mut Vec::new(),
+        )?)
+    }
+    pub fn reset_profile_overrides(&self, id: &str) -> Result<(), VelaError> {
+        self.profile_name(id)?;
+        for document in [
+            ProfileDocument::ProfileMerge,
+            ProfileDocument::ProfileScript,
+        ] {
+            write_atomic(&self.document_path(id, document)?, b"")?;
+        }
+        Ok(())
+    }
     pub fn effective_with_base(
         &self,
         id: &str,

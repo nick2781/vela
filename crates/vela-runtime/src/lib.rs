@@ -87,6 +87,13 @@ enum RuntimeCommand {
         path: PathBuf,
         reply: oneshot::Sender<Result<usize, VelaError>>,
     },
+    ClearImportedRules {
+        reply: oneshot::Sender<Result<(), VelaError>>,
+    },
+    ResetProfileOverrides {
+        id: String,
+        reply: oneshot::Sender<Result<(), VelaError>>,
+    },
 }
 
 #[derive(Clone)]
@@ -252,6 +259,20 @@ impl RuntimeHandle {
         let (reply, result) = oneshot::channel();
         self.commands
             .try_send(RuntimeCommand::ImportRules { path, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn clear_imported_rules(&self) -> Result<(), VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ClearImportedRules { reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn reset_profile_overrides(&self, id: String) -> Result<(), VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ResetProfileOverrides { id, reply })
             .map_err(|_| VelaError::CommandUnavailable)?;
         result.await.map_err(|_| VelaError::CommandUnavailable)?
     }
@@ -600,21 +621,23 @@ async fn run_mock(
         }],
         selected: Some("demo".into()),
     }));
+    let demo_rules = vec![
+        Rule {
+            kind: "DOMAIN-SUFFIX".into(),
+            payload: "github.com".into(),
+            policy: "Proxy".into(),
+            disabled: false,
+        },
+        Rule {
+            kind: "MATCH".into(),
+            payload: String::new(),
+            policy: "DIRECT".into(),
+            disabled: false,
+        },
+    ];
     tx.rules.send_replace(Arc::new(RuleSnapshot {
-        rules: vec![
-            Rule {
-                kind: "DOMAIN-SUFFIX".into(),
-                payload: "github.com".into(),
-                policy: "Proxy".into(),
-                disabled: false,
-            },
-            Rule {
-                kind: "MATCH".into(),
-                payload: String::new(),
-                policy: "DIRECT".into(),
-                disabled: false,
-            },
-        ],
+        rules: demo_rules.clone(),
+        imported_count: 0,
     }));
     let mut demo_documents = ProfileDocuments {
         base: vela_config::DIRECT_PROFILE.into(),
@@ -732,7 +755,14 @@ async fn run_mock(
                         continue;
                     }
                     RuntimeCommand::ExportProfile { path, reply, .. } => {
-                        let content = demo_documents.base.clone();
+                        let content = vela_config::compose_documents(
+                            "Vela Demo",
+                            &demo_documents,
+                            serde_json::json!({}),
+                            &mut Vec::new(),
+                        )
+                        .and_then(vela_config::effective_preview)
+                        .unwrap_or_else(|_| demo_documents.base.clone());
                         tokio::spawn(async move {
                             let _ = reply.send(tools::export_text(path, content).await);
                         });
@@ -754,18 +784,37 @@ async fn run_mock(
                         match tools::import_rules_file(path).await {
                             Ok(lines) => {
                                 let count = lines.len();
-                                let mut next = (*tx.rules.borrow()).as_ref().clone();
                                 let mut combined: Vec<Rule> =
                                     lines.iter().map(|line| tools::rule_from_line(line)).collect();
-                                combined.extend(next.rules);
-                                next.rules = combined;
-                                tx.rules.send_replace(Arc::new(next));
+                                combined.extend(demo_rules.clone());
+                                tx.rules.send_replace(Arc::new(RuleSnapshot {
+                                    rules: combined,
+                                    imported_count: count,
+                                }));
                                 let _ = reply.send(Ok(count));
                             }
                             Err(error) => {
                                 let _ = reply.send(Err(error));
                             }
                         }
+                        continue;
+                    }
+                    RuntimeCommand::ClearImportedRules { reply } => {
+                        tx.rules.send_replace(Arc::new(RuleSnapshot {
+                            rules: demo_rules.clone(),
+                            imported_count: 0,
+                        }));
+                        let _ = reply.send(Ok(()));
+                        continue;
+                    }
+                    RuntimeCommand::ResetProfileOverrides { reply, .. } => {
+                        demo_documents.profile_merge.clear();
+                        demo_documents.profile_script.clear();
+                        tx.rules.send_replace(Arc::new(RuleSnapshot {
+                            rules: demo_rules.clone(),
+                            imported_count: 0,
+                        }));
+                        let _ = reply.send(Ok(()));
                         continue;
                     }
                 };

@@ -90,6 +90,30 @@ impl RulesView {
         .detach();
     }
 
+    fn clear_imported(&mut self, cx: &mut Context<Self>) {
+        if self.importing || self.exporting {
+            return;
+        }
+        let locale = self.stores.locale(cx);
+        let runtime = self.stores.runtime.clone();
+        self.importing = true;
+        self.status = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = runtime
+                .clear_imported_rules()
+                .await
+                .map(|()| t(locale, Text::RulesCleared).to_owned())
+                .map_err(|error| error.to_string());
+            let _ = view.update(cx, |view, cx| {
+                view.importing = false;
+                view.status = Some(result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn export(&mut self, rules: Vec<Rule>, cx: &mut Context<Self>) {
         if self.exporting || self.importing || rules.is_empty() {
             return;
@@ -398,6 +422,7 @@ impl Render for RulesView {
             .bg(cx.theme().group_box)
             .rounded(px(8.))
             .overflow_hidden();
+        let imported_count = snapshot.imported_count;
         let export_rules: Vec<Rule> = visible
             .iter()
             .filter_map(|index| snapshot.rules.get(*index).cloned())
@@ -448,44 +473,58 @@ impl Render for RulesView {
                     .size_full(),
                 )
         };
-        let mut content =
-            base.child(self.test_panel(target, locale, cx)).child(
-                row()
-                    .flex_wrap()
-                    .flex_none()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(140.))
-                            .child(Input::new(&search).id("rule-search").small()),
-                    )
-                    .child(filter)
-                    .child(
-                        Button::new("import-rules")
-                            .small()
-                            .ghost()
-                            .icon(IconName::Upload)
-                            .label(t(locale, Text::ImportRules))
-                            .disabled(self.importing || self.exporting)
-                            .on_click(cx.listener(|view, _, _, cx| view.import(cx))),
-                    )
-                    .child(
-                        Button::new("export-rules")
-                            .small()
-                            .ghost()
-                            .icon(IconName::Download)
-                            .label(t(locale, Text::ExportRules))
-                            .disabled(self.exporting || self.importing || export_rules.is_empty())
-                            .on_click(cx.listener(move |view, _, _, cx| {
+        let mut content = base.child(self.test_panel(target, locale, cx)).child(
+            row()
+                .flex_wrap()
+                .flex_none()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(140.))
+                        .child(Input::new(&search).id("rule-search").small()),
+                )
+                .child(filter)
+                .child(
+                    Button::new("import-rules")
+                        .small()
+                        .ghost()
+                        .icon(IconName::Upload)
+                        .label(t(locale, Text::ImportRules))
+                        .disabled(self.importing || self.exporting)
+                        .on_click(cx.listener(|view, _, _, cx| view.import(cx))),
+                )
+                .child(
+                    Button::new("clear-imported-rules")
+                        .small()
+                        .ghost()
+                        .icon(IconName::Trash)
+                        .label(if imported_count > 0 {
+                            format!("{} ({imported_count})", t(locale, Text::ClearImportedRules))
+                        } else {
+                            t(locale, Text::ClearImportedRules).to_owned()
+                        })
+                        .disabled(self.importing || self.exporting || imported_count == 0)
+                        .on_click(cx.listener(|view, _, _, cx| view.clear_imported(cx))),
+                )
+                .child(
+                    Button::new("export-rules")
+                        .small()
+                        .ghost()
+                        .icon(IconName::Download)
+                        .label(t(locale, Text::ExportRules))
+                        .disabled(self.exporting || self.importing || export_rules.is_empty())
+                        .on_click(
+                            cx.listener(move |view, _, _, cx| {
                                 view.export(export_rules.clone(), cx)
-                            })),
-                    )
-                    .child(
-                        data_text(count.to_string(), cx)
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground),
-                    ),
-            );
+                            }),
+                        ),
+                )
+                .child(
+                    data_text(count.to_string(), cx)
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground),
+                ),
+        );
         if let Some(result) = &self.status {
             content = content.child(
                 div()

@@ -1,5 +1,6 @@
 use super::{
-    Locale, Text, card, column, control, data_text, muted, row, rule_management::ProvidersView, t,
+    Locale, Page, Text, card, column, confirm_reset_overrides, control, data_text, muted,
+    palette::NavigatePage, row, rule_management::ProvidersView, t,
 };
 use crate::stores::AppStores;
 use gpui_kit::{
@@ -206,6 +207,17 @@ impl Render for PolicyView {
                 }
                 cx.notify();
             }));
+        let active_profile = {
+            let profiles = &self.stores.profiles.read(cx).0;
+            profiles.selected.as_ref().and_then(|id| {
+                profiles
+                    .profiles
+                    .iter()
+                    .find(|profile| &profile.id == id)
+                    .map(|profile| (profile.id.clone(), profile.name.clone()))
+            })
+        };
+        let reset_stores = self.stores.clone();
         let toolbar = row()
             .flex_wrap()
             .gap_1()
@@ -246,6 +258,36 @@ impl Render for PolicyView {
                         cx.notify();
                     })),
             )
+            .child(
+                Button::new("policy-edit-profiles")
+                    .small()
+                    .ghost()
+                    .icon(IconName::FileSliders)
+                    .label(t(locale, Text::EditPolicies))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(NavigatePage(Page::Profiles)), cx);
+                    }),
+            )
+            .when_some(active_profile, |bar, (id, name)| {
+                bar.child(
+                    Button::new("policy-reset-overrides")
+                        .small()
+                        .ghost()
+                        .icon(IconName::RotateCw)
+                        .label(t(locale, Text::ResetOverrides))
+                        .disabled(!ready)
+                        .on_click(move |_, window, cx| {
+                            confirm_reset_overrides(
+                                id.clone(),
+                                name.clone(),
+                                reset_stores.clone(),
+                                None,
+                                window,
+                                cx,
+                            );
+                        }),
+                )
+            })
             .child(
                 Button::new("test-all")
                     .small()

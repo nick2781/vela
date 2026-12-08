@@ -355,6 +355,14 @@ labels! {
     DocumentImported => ("Imported into editor. Save & Reload to apply.", "已导入，点击保存并重载生效"),
     ImportRules => ("Import Rules", "导入规则"),
     RulesImported => ("Rules imported and applied", "规则已导入并生效"),
+    ClearImportedRules => ("Clear Imported", "清空导入"),
+    RulesCleared => ("Imported rules cleared", "已清空导入规则"),
+    ClearTab => ("Clear this override tab", "清空当前覆写标签"),
+    TabCleared => ("Tab cleared. Save & Reload to apply.", "已清空，点击保存并重载生效"),
+    EditPolicies => ("Edit Policy", "编辑策略"),
+    ResetOverrides => ("Reset Overrides", "重置覆写"),
+    ResetOverridesTitle => ("Reset Profile Overrides?", "重置配置覆写？"),
+    ResetOverridesDetail => ("This clears this profile’s Merge rules and Script overrides, then reloads Mihomo. Base nodes remain intact.", "将清空该配置的 Merge 规则与 Script 覆写并重载 Mihomo，原始订阅节点保持不变。"),
 }
 
 #[cfg(test)]

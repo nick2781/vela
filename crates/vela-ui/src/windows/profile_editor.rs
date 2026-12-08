@@ -415,6 +415,31 @@ impl ProfileEditorView {
         .detach();
     }
 
+    fn clear_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self
+            .current_document()
+            .filter(|doc| *doc != ProfileDocument::Base)
+        else {
+            return;
+        };
+        if let Some(editor) = self.buffer(document, window, cx) {
+            editor.update(cx, |editor, cx| editor.set_value(String::new(), window, cx));
+        }
+        if let Some(buffer) = self
+            .buffers
+            .iter_mut()
+            .find(|buffer| buffer.document == document)
+        {
+            buffer.dirty = true;
+            buffer.decorations.clear(cx);
+        }
+        self.diagnostics
+            .retain(|entry| entry.document != Some(document));
+        self.notice = Some(Text::TabCleared);
+        self.error = None;
+        cx.notify();
+    }
+
     fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(document) = self.current_document() else {
             return;
@@ -645,6 +670,7 @@ impl Render for ProfileEditorView {
                     .child(t(locale, notice)),
             );
         }
+        let can_clear = document.is_some_and(|doc| doc != ProfileDocument::Base);
         toolbar = toolbar
             .child(
                 Button::new("editor-import-document")
@@ -665,6 +691,16 @@ impl Render for ProfileEditorView {
                     .accessibility_label(t(locale, Text::ExportDocument))
                     .disabled(self.busy || (document.is_none() && workspace.effective.is_none()))
                     .on_click(cx.listener(|view, _, _, cx| view.export_current(cx))),
+            )
+            .child(
+                Button::new("editor-clear-document")
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::Trash)
+                    .tooltip(t(locale, Text::ClearTab))
+                    .accessibility_label(t(locale, Text::ClearTab))
+                    .disabled(self.busy || !can_clear)
+                    .on_click(cx.listener(|view, _, window, cx| view.clear_current(window, cx))),
             )
             .child(
                 Button::new("editor-reload-source")

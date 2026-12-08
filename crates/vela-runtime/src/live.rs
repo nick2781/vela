@@ -254,8 +254,8 @@ pub(super) async fn run(
                         let repo = live.repo.clone();
                         tokio::spawn(async move {
                             let result = async {
-                                let workspace = disk(move || repo.editor_workspace(&id)).await?;
-                                tools::export_text(path, workspace.documents.base).await
+                                let content = disk(move || repo.export_effective(&id)).await?;
+                                tools::export_text(path, content).await
                             }
                             .await;
                             let _ = reply.send(result);
@@ -276,6 +276,14 @@ pub(super) async fn run(
                     }
                     RuntimeCommand::ImportRules { path, reply } => {
                         let _ = reply.send(live.import_rules(path).await);
+                        continue;
+                    }
+                    RuntimeCommand::ClearImportedRules { reply } => {
+                        let _ = reply.send(live.clear_imported_rules().await);
+                        continue;
+                    }
+                    RuntimeCommand::ResetProfileOverrides { id, reply } => {
+                        let _ = reply.send(live.reset_profile_overrides(id).await);
                         continue;
                     }
                 };
@@ -772,7 +780,7 @@ impl Live {
             Ok((id, workspace.documents.profile_merge))
         })
         .await?;
-        let source = tools::merge_imported_rules(&existing_merge, &imported)?;
+        let source = tools::replace_imported_rules(&existing_merge, &imported)?;
         let saved = self
             .save_edit(ProfileEdit {
                 id,
@@ -786,11 +794,95 @@ impl Live {
                 .diagnostics
                 .into_iter()
                 .find(|entry| entry.level == DiagnosticLevel::Error)
-                .map(|entry| entry.message)
+                .map(|entry| {
+                    entry
+                        .message
+                        .strip_prefix("invalid configuration: ")
+                        .unwrap_or(&entry.message)
+                        .to_owned()
+                })
                 .unwrap_or_else(|| "Imported rules were rejected by Mihomo".into());
             return Err(VelaError::Configuration(message));
         }
         Ok(count)
+    }
+
+    async fn clear_imported_rules(&mut self) -> Result<(), VelaError> {
+        let repo = self.repo.clone();
+        let (id, existing_merge) = disk(move || {
+            let snapshot = repo.snapshot()?;
+            let id = snapshot
+                .selected
+                .ok_or_else(|| VelaError::Configuration("Select an active profile first".into()))?;
+            let workspace = repo.editor_workspace(&id)?;
+            Ok((id, workspace.documents.profile_merge))
+        })
+        .await?;
+        let source = tools::clear_imported_rules(&existing_merge)?;
+        if source == existing_merge {
+            return Ok(());
+        }
+        let saved = self
+            .save_edit(ProfileEdit {
+                id,
+                document: ProfileDocument::ProfileMerge,
+                previous: existing_merge,
+                source,
+            })
+            .await?;
+        if saved.effective.is_none() {
+            let message = saved
+                .diagnostics
+                .into_iter()
+                .find(|entry| entry.level == DiagnosticLevel::Error)
+                .map(|entry| {
+                    entry
+                        .message
+                        .strip_prefix("invalid configuration: ")
+                        .unwrap_or(&entry.message)
+                        .to_owned()
+                })
+                .unwrap_or_else(|| "Mihomo rejected clearing imported rules".into());
+            return Err(VelaError::Configuration(message));
+        }
+        Ok(())
+    }
+
+    async fn reset_profile_overrides(&mut self, id: String) -> Result<(), VelaError> {
+        let repo = self.repo.clone();
+        let injections = self.injections.clone();
+        let target_id = id.clone();
+        let (is_active, payload) = disk(move || {
+            let snapshot = repo.snapshot()?;
+            let is_active = snapshot.selected.as_deref() == Some(target_id.as_str());
+            let payload = repo.effective_without_profile_overrides(&target_id, injections)?;
+            Ok((is_active, payload))
+        })
+        .await?;
+        let mut previous_runtime = None;
+        if is_active {
+            if self.core.is_none() && !self.settings.connected {
+                return Err(VelaError::Unavailable("controller is not connected".into()));
+            }
+            previous_runtime = self.apply_payload(&payload).await?;
+        } else if let Some(core) = &self.core {
+            let repo = self.repo.clone();
+            let candidate_payload = payload.clone();
+            let candidate = disk(move || repo.write_candidate(&candidate_payload)).await?;
+            validate(core.executable(), self.repo.root(), &candidate).await?;
+        }
+        let repo = self.repo.clone();
+        if let Err(error) = disk(move || repo.reset_profile_overrides(&id)).await {
+            if is_active {
+                self.restore_payload(previous_runtime.as_deref(), true)
+                    .await?;
+            }
+            return Err(error);
+        }
+        if is_active && self.settings.connected {
+            let _ = self.refresh().await;
+        }
+        Ok(())
     }
 
     async fn save_edit(&mut self, edit: ProfileEdit) -> Result<ProfileSave, VelaError> {
@@ -1016,7 +1108,18 @@ impl Live {
         self.settings.connected = true;
         self.proxies = proxies?;
         self.publish_proxies();
-        self.tx.rules.send_replace(Arc::new(rules?));
+        let mut rule_snapshot = rules?;
+        let repo = self.repo.clone();
+        rule_snapshot.imported_count = disk(move || {
+            let Some(selected) = repo.snapshot()?.selected else {
+                return Ok(0);
+            };
+            let merge = repo.editor_workspace(&selected)?.documents.profile_merge;
+            Ok(tools::count_imported_rules(&merge))
+        })
+        .await
+        .unwrap_or(0);
+        self.tx.rules.send_replace(Arc::new(rule_snapshot));
         Ok(())
     }
 

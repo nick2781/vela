@@ -995,3 +995,208 @@ async fn verify_macos_system_proxy(
     );
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires VELA_TEST_MIHOMO pointing to a real Mihomo executable"]
+async fn round_trips_profile_and_rule_exports_and_imports_against_real_mihomo()
+-> Result<(), Box<dyn std::error::Error>> {
+    let executable =
+        PathBuf::from(std::env::var_os("VELA_TEST_MIHOMO").ok_or("set VELA_TEST_MIHOMO")?);
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("vela");
+    let repo = ProfileRepository::open(root.clone())?;
+    let id = repo.import(
+        "Scripted Rules".into(),
+        "builtin".into(),
+        DownloadedProfile {
+            yaml: DIRECT_PROFILE.into(),
+            subscription: None,
+        },
+    )?;
+    repo.persist_edit(&ProfileEdit {
+        id: id.clone(),
+        document: ProfileDocument::ProfileScript,
+        previous: String::new(),
+        source: r#"
+function main(config) {
+    return {
+        mode: "rule",
+        "allow-lan": false,
+        "bind-address": "127.0.0.1",
+        "proxy-groups": [
+            { name: "ExportGroup", type: "select", proxies: ["DIRECT", "REJECT"] }
+        ],
+        rules: [
+            "DOMAIN,script-host.vela.test,ExportGroup",
+            "DOMAIN-SUFFIX,script-suffix.vela.test,DIRECT",
+            "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR6,::1/128,DIRECT,no-resolve",
+            "PROCESS-PATH-REGEX,^/Applications/Vela\\.app/.*,DIRECT",
+            "MATCH,DIRECT"
+        ]
+    };
+}
+"#
+        .into(),
+    })?;
+    repo.select(&id)?;
+
+    let engine = RuntimeEngine::start_options(RuntimeOptions {
+        core_path: Some(executable),
+        data_home: Some(root),
+        ..Default::default()
+    })?;
+    let handle = &engine.handle;
+    ready(handle, |settings| settings.connected).await?;
+
+    // 1. Export real Mihomo /rules output (which contains PascalCase types) and verify YAML keywords.
+    let initial_rules = handle.rules.borrow().rules.clone();
+    assert!(
+        initial_rules
+            .iter()
+            .any(|rule| rule.payload == "script-host.vela.test"),
+        "expected scripted rules in live Mihomo snapshot"
+    );
+    let exported_rules_path = directory.path().join("exported-rules.yaml");
+    handle
+        .export_rules(exported_rules_path.clone(), initial_rules)
+        .await?;
+    let exported_yaml = tokio::fs::read_to_string(&exported_rules_path).await?;
+    assert!(exported_yaml.contains("DOMAIN,script-host.vela.test,ExportGroup"));
+    assert!(exported_yaml.contains("DOMAIN-SUFFIX,script-suffix.vela.test,DIRECT"));
+    assert!(exported_yaml.contains("IP-CIDR,127.0.0.0/8,DIRECT"));
+    assert!(exported_yaml.contains("IP-CIDR6,::1/128,DIRECT"));
+    assert!(exported_yaml.contains("PROCESS-PATH-REGEX,"));
+    assert!(exported_yaml.contains("MATCH,DIRECT"));
+
+    // 2. Round-trip import the exported rules file back into the scripted profile.
+    let count = handle.import_rules(exported_rules_path).await?;
+    assert!(count >= 6);
+
+    // 3. Import legacy PascalCase & plain-text rules and verify prepend priority & trailing MATCH.
+    let custom_rules_path = directory.path().join("custom-rules.txt");
+    tokio::fs::write(
+        &custom_rules_path,
+        "# Custom rules\nDomain,imported.vela.test,DIRECT\nDomainSuffix,extra.vela.test,REJECT\nMatch,DIRECT\n",
+    )
+    .await?;
+    let imported_count = handle.import_rules(custom_rules_path).await?;
+    assert_eq!(imported_count, 3);
+    assert_eq!(handle.rules.borrow().imported_count, 3);
+    let live_rules = handle.rules.borrow().rules.clone();
+    assert_eq!(
+        live_rules.first().map(|rule| rule.payload.as_str()),
+        Some("imported.vela.test")
+    );
+    assert!(
+        live_rules
+            .iter()
+            .any(|rule| rule.payload == "extra.vela.test" && rule.policy == "REJECT")
+    );
+    assert!(
+        live_rules
+            .last()
+            .is_some_and(|rule| rule.kind.eq_ignore_ascii_case("match"))
+    );
+
+    // 4. Reject invalid rule referencing a missing policy group, retain live config, and report Mihomo reason cleanly.
+    let bad_rules_path = directory.path().join("bad-rules.yaml");
+    tokio::fs::write(
+        &bad_rules_path,
+        "rules:\n  - DOMAIN,broken.vela.test,NoSuchPolicyGroup\n",
+    )
+    .await?;
+    let Err(err) = handle.import_rules(bad_rules_path).await else {
+        return Err("Mihomo must reject rules referencing a missing proxy group".into());
+    };
+    let err = err.to_string();
+    assert!(
+        !err.contains("invalid configuration: invalid configuration:"),
+        "unexpected duplicate error prefix: {err}"
+    );
+    assert!(
+        err.contains("NoSuchPolicyGroup") || err.contains("not found") || err.contains("rejected"),
+        "expected informative Mihomo diagnostic, got: {err}"
+    );
+    assert_eq!(
+        handle
+            .rules
+            .borrow()
+            .rules
+            .first()
+            .map(|rule| rule.payload.as_str()),
+        Some("imported.vela.test")
+    );
+
+    // 5. Export Profile -> verify full effective rules & policy groups are included, then reimport.
+    let exported_profile_path = directory.path().join("exported-profile.yaml");
+    handle
+        .export_profile(id.clone(), exported_profile_path.clone())
+        .await?;
+    let imported_text = handle.import_text(exported_profile_path.clone()).await?;
+    assert!(imported_text.contains("proxy-groups:"));
+    assert!(imported_text.contains("ExportGroup"));
+    assert!(imported_text.contains("DOMAIN,imported.vela.test,DIRECT"));
+    assert!(imported_text.contains("DOMAIN,script-host.vela.test,ExportGroup"));
+    assert!(!imported_text.contains("external-controller-unix"));
+    assert!(!imported_text.contains("secret:"));
+
+    let before_profiles = handle.profiles.borrow().profiles.len();
+    handle.send(AppCommand::ImportProfile {
+        name: "Reimported Profile".into(),
+        source: exported_profile_path.to_string_lossy().into_owned(),
+    })?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut profiles = handle.profiles.clone();
+        while profiles.borrow_and_update().profiles.len() == before_profiles {
+            profiles.changed().await?;
+        }
+        Ok::<_, tokio::sync::watch::error::RecvError>(())
+    })
+    .await??;
+    assert!(
+        handle
+            .profiles
+            .borrow()
+            .profiles
+            .iter()
+            .any(|profile| profile.name == "Reimported Profile")
+    );
+
+    // 6. Clear imported rules -> imported_count becomes 0, script rules remain active.
+    handle.clear_imported_rules().await?;
+    assert_eq!(handle.rules.borrow().imported_count, 0);
+    assert!(
+        !handle
+            .rules
+            .borrow()
+            .rules
+            .iter()
+            .any(|rule| rule.payload == "imported.vela.test")
+    );
+    assert!(
+        handle
+            .rules
+            .borrow()
+            .rules
+            .iter()
+            .any(|rule| rule.payload == "script-host.vela.test")
+    );
+
+    // 7. Reset profile overrides -> clears both ProfileMerge and ProfileScript and reloads cleanly.
+    handle.reset_profile_overrides(id.clone()).await?;
+    assert!(
+        !handle
+            .rules
+            .borrow()
+            .rules
+            .iter()
+            .any(|rule| rule.payload == "script-host.vela.test")
+    );
+    let workspace = handle.open_profile_editor(id).await?;
+    assert!(workspace.documents.profile_merge.is_empty());
+    assert!(workspace.documents.profile_script.is_empty());
+
+    handle.shutdown().await;
+    Ok(())
+}

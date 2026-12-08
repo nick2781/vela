@@ -161,6 +161,7 @@ pub struct Rule {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RuleSnapshot {
     pub rules: Vec<Rule>,
+    pub imported_count: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

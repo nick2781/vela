@@ -336,7 +336,10 @@ impl MihomoClient {
                 disabled: r["extra"]["disabled"].as_bool().unwrap_or_default(),
             })
             .collect();
-        Ok(RuleSnapshot { rules })
+        Ok(RuleSnapshot {
+            rules,
+            imported_count: 0,
+        })
     }
 
     pub async fn providers(&self, kind: ProviderKind) -> Result<Vec<Provider>, VelaError> {

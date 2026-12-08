@@ -137,14 +137,21 @@ fn apply_rule_overrides(value: &mut Value, prepend: Vec<String>, append: Vec<Str
         })
         .unwrap_or_default();
     let mut combined = Vec::with_capacity(prepend.len() + existing.len() + append.len());
+    let mut imported_match = Vec::new();
     for rule in prepend {
+        if rule.trim_start().to_ascii_uppercase().starts_with("MATCH,") {
+            if !imported_match.iter().any(|seen| seen == &rule) {
+                imported_match.push(rule);
+            }
+            continue;
+        }
         if !combined.iter().any(|seen| seen == &rule) {
             combined.push(rule);
         }
     }
     let mut trailing_match = Vec::new();
     for rule in existing {
-        if !append.is_empty() && rule.trim_start().to_ascii_uppercase().starts_with("MATCH,") {
+        if rule.trim_start().to_ascii_uppercase().starts_with("MATCH,") {
             if !trailing_match.iter().any(|seen| seen == &rule) {
                 trailing_match.push(rule);
             }
@@ -155,11 +162,22 @@ fn apply_rule_overrides(value: &mut Value, prepend: Vec<String>, append: Vec<Str
         }
     }
     for rule in append {
+        if rule.trim_start().to_ascii_uppercase().starts_with("MATCH,") {
+            if !imported_match.iter().any(|seen| seen == &rule) {
+                imported_match.push(rule);
+            }
+            continue;
+        }
         if !combined.iter().any(|seen| seen == &rule) {
             combined.push(rule);
         }
     }
-    for rule in trailing_match {
+    let final_matches = if imported_match.is_empty() {
+        trailing_match
+    } else {
+        imported_match
+    };
+    for rule in final_matches {
         if !combined.iter().any(|seen| seen == &rule) {
             combined.push(rule);
         }

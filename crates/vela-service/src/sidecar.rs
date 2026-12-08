@@ -74,7 +74,7 @@ pub async fn core_version(executable: &Path) -> Result<String, VelaError> {
 }
 
 pub async fn validate(executable: &Path, root: &Path, candidate: &Path) -> Result<(), VelaError> {
-    let status = tokio::time::timeout(
+    let output = tokio::time::timeout(
         Duration::from_secs(15),
         core_command(executable)
             .arg("-t")
@@ -83,20 +83,60 @@ pub async fn validate(executable: &Path, root: &Path, candidate: &Path) -> Resul
             .arg("-f")
             .arg(candidate)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
-            .status(),
+            .output(),
     )
     .await
     .map_err(|_| VelaError::Configuration("Mihomo validation timed out".into()))?
     .map_err(|_| VelaError::Unavailable("cannot run Mihomo validation".into()))?;
-    if status.success() {
+    if output.status.success() {
         Ok(())
     } else {
-        Err(VelaError::Configuration(
-            "Mihomo rejected the candidate; running configuration retained".into(),
-        ))
+        let detail = extract_validation_reason(&output.stderr, &output.stdout);
+        Err(VelaError::Configuration(match detail {
+            Some(reason) => {
+                format!("Mihomo rejected the candidate ({reason}); running configuration retained")
+            }
+            None => "Mihomo rejected the candidate; running configuration retained".into(),
+        }))
+    }
+}
+
+fn extract_validation_reason(stderr: &[u8], stdout: &[u8]) -> Option<String> {
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(stderr),
+        String::from_utf8_lossy(stdout)
+    );
+    let line = combined
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| {
+            !line.is_empty()
+                && (line.contains("level=error")
+                    || line.contains("level=fatal")
+                    || line.contains("test failed")
+                    || line.contains("error:"))
+        })
+        .or_else(|| {
+            combined
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+        })?;
+    let cleaned = line
+        .split_once("msg=\"")
+        .and_then(|(_, rest)| rest.rsplit_once('"').map(|(msg, _)| msg))
+        .unwrap_or(line)
+        .trim();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.chars().take(240).collect())
     }
 }
 
