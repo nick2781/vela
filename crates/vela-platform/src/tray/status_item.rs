@@ -40,6 +40,7 @@ pub(super) struct Appearance {
 struct RenderedStatus {
     mode: OutboundMode,
     rates: Option<(String, String)>,
+    width: f64,
     image: Retained<NSImage>,
 }
 
@@ -62,13 +63,20 @@ impl Appearance {
             return;
         }
         if let Some(button) = button(tray) {
-            let image = status_image(self.base.clone(), mode, rates);
+            let (image, width) = status_image(self.base.clone(), mode, rates);
+            let width_changed = self
+                .displayed
+                .as_ref()
+                .is_none_or(|shown| (shown.width - width).abs() > f64::EPSILON);
             button.setImage(Some(&image));
-            // Refresh the native hit area after the button's image changes width.
-            tray.set_title(Some(""));
+            if width_changed {
+                // Refresh the native hit area only when switching between icon-only and rates.
+                tray.set_title(Some(""));
+            }
             self.displayed = Some(RenderedStatus {
                 mode,
                 rates: rates.map(|(upload, download)| (upload.to_owned(), download.to_owned())),
+                width,
                 image,
             });
         }
@@ -98,7 +106,7 @@ fn status_image(
     base: Retained<NSImage>,
     mode: OutboundMode,
     rates: Option<(&str, &str)>,
-) -> Retained<NSImage> {
+) -> (Retained<NSImage>, f64) {
     let base_size = base.size();
     let height = base_size.height + 4.;
     let logo_size = NSSize::new(base_size.width * 1.25, base_size.height * 1.25);
@@ -107,11 +115,16 @@ fn status_image(
     let rate_x = badge_end + 7.5;
     let lines = rates.map(|(upload, download)| {
         let font = NSFont::monospacedDigitSystemFontOfSize_weight(9., 0.15);
-        [with_font(upload, &font), with_font(download, &font)]
+        // Reserve a fixed slot matching the widest rate string so menu bar width never jitters.
+        let fixed_slot = with_font("888.8 MiB/s", &font).size().width.ceil();
+        let rendered = [with_font(upload, &font), with_font(download, &font)];
+        let slot = fixed_slot
+            .max(rendered[0].size().width)
+            .max(rendered[1].size().width)
+            .ceil();
+        (rendered, slot)
     });
-    let rate_end = lines.as_ref().map_or(badge_end, |lines| {
-        rate_x + lines[0].size().width.max(lines[1].size().width).ceil()
-    });
+    let rate_end = lines.as_ref().map_or(badge_end, |(_, slot)| rate_x + *slot);
     let width = rate_end + 1.;
     let glyph = with_font(
         match mode {
@@ -146,7 +159,7 @@ fn status_image(
             tile.origin.y + (tile.size.height - text.height) * 0.5,
         ));
         context.restoreGraphicsState();
-        if let Some(lines) = &lines {
+        if let Some((lines, _)) = &lines {
             for (line, y) in lines.iter().zip([height * 0.76, height * 0.24]) {
                 let size = line.size();
                 line.drawAtPoint(NSPoint::new(rate_end - size.width, y - size.height * 0.5));
@@ -157,7 +170,7 @@ fn status_image(
     let image =
         NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(width, height), false, &handler);
     image.setTemplate(true);
-    image
+    (image, width)
 }
 
 fn with_font(text: &str, font: &NSFont) -> Retained<NSAttributedString> {

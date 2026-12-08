@@ -1196,9 +1196,10 @@ impl Render for PageView {
                                     Button::new("browse-profile")
                                         .small()
                                         .ghost()
-                                        .icon(IconName::FolderOpen)
+                                        .icon(IconName::Upload)
+                                        .label(t(locale, Text::ImportFile))
                                         .tooltip(t(locale, Text::BrowseFile))
-                                        .accessibility_label(t(locale, Text::BrowseFile))
+                                        .accessibility_label(t(locale, Text::ImportFile))
                                         .disabled(state.mock || state.busy)
                                         .on_click(move |_, _, cx| {
                                             let path = migration::choose_path(

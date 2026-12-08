@@ -118,13 +118,21 @@ fn open_dashboard_with_process(process: Option<String>, cx: &mut App) {
         return;
     }
     let pinned = state.pinned;
-    if let Some(handle) = state.handle
+    let handle = state.handle;
+    cx.activate(true);
+    if let Some(handle) = handle
+        && cx.windows().contains(&handle)
         && handle
             .update(cx, |_, window, _| window.activate_window())
             .is_ok()
     {
         select_pending_process(cx);
         return;
+    }
+    if handle.is_some() {
+        let state = cx.global_mut::<DashboardState>();
+        state.handle = None;
+        state.view = None;
     }
     create_dashboard(pinned, None, cx);
 }
@@ -213,6 +221,8 @@ fn create_dashboard(pinned: bool, replace: Option<AnyWindowHandle>, cx: &mut App
                         let _ = previous.update(cx, |_, window, _| window.remove_window());
                         save_dashboard_placement(cx);
                     }
+                    cx.activate(true);
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
                 }
                 Err(error) => {
                     let stores = cx.global::<AppStores>().clone();

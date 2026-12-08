@@ -268,6 +268,16 @@ pub(super) async fn run(
                         });
                         continue;
                     }
+                    RuntimeCommand::ImportText { path, reply } => {
+                        tokio::spawn(async move {
+                            let _ = reply.send(tools::import_text(path).await);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::ImportRules { path, reply } => {
+                        let _ = reply.send(live.import_rules(path).await);
+                        continue;
+                    }
                 };
                 if let AppCommand::RememberDashboard(placement) = command {
                     if let Err(error) = live.remember_dashboard(placement).await {
@@ -747,6 +757,40 @@ impl Live {
             ))
         })
         .await
+    }
+
+    async fn import_rules(&mut self, path: PathBuf) -> Result<usize, VelaError> {
+        let imported = tools::import_rules_file(path).await?;
+        let count = imported.len();
+        let repo = self.repo.clone();
+        let (id, existing_merge) = disk(move || {
+            let snapshot = repo.snapshot()?;
+            let id = snapshot
+                .selected
+                .ok_or_else(|| VelaError::Configuration("Select an active profile first".into()))?;
+            let workspace = repo.editor_workspace(&id)?;
+            Ok((id, workspace.documents.profile_merge))
+        })
+        .await?;
+        let source = tools::merge_imported_rules(&existing_merge, &imported)?;
+        let saved = self
+            .save_edit(ProfileEdit {
+                id,
+                document: ProfileDocument::ProfileMerge,
+                previous: existing_merge,
+                source,
+            })
+            .await?;
+        if saved.effective.is_none() {
+            let message = saved
+                .diagnostics
+                .into_iter()
+                .find(|entry| entry.level == DiagnosticLevel::Error)
+                .map(|entry| entry.message)
+                .unwrap_or_else(|| "Imported rules were rejected by Mihomo".into());
+            return Err(VelaError::Configuration(message));
+        }
+        Ok(count)
     }
 
     async fn save_edit(&mut self, edit: ProfileEdit) -> Result<ProfileSave, VelaError> {

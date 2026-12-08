@@ -350,6 +350,11 @@ labels! {
     RuleDraft => ("Rule draft", "规则草稿"),
     CopyDirectRule => ("Copy DIRECT rule draft", "复制直连规则草稿"),
     CopyPolicyRule => ("Copy policy rule draft", "复制当前策略规则草稿"),
+    ImportFile => ("Import File", "导入文件"),
+    ImportDocument => ("Import file into this tab", "从文件导入到当前标签"),
+    DocumentImported => ("Imported into editor. Save & Reload to apply.", "已导入，点击保存并重载生效"),
+    ImportRules => ("Import Rules", "导入规则"),
+    RulesImported => ("Rules imported and applied", "规则已导入并生效"),
 }
 
 #[cfg(test)]

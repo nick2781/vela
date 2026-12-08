@@ -79,6 +79,14 @@ enum RuntimeCommand {
         content: String,
         reply: oneshot::Sender<Result<(), VelaError>>,
     },
+    ImportText {
+        path: PathBuf,
+        reply: oneshot::Sender<Result<String, VelaError>>,
+    },
+    ImportRules {
+        path: PathBuf,
+        reply: oneshot::Sender<Result<usize, VelaError>>,
+    },
 }
 
 #[derive(Clone)]
@@ -230,6 +238,20 @@ impl RuntimeHandle {
                 content,
                 reply,
             })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn import_text(&self, path: PathBuf) -> Result<String, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ImportText { path, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn import_rules(&self, path: PathBuf) -> Result<usize, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ImportRules { path, reply })
             .map_err(|_| VelaError::CommandUnavailable)?;
         result.await.map_err(|_| VelaError::CommandUnavailable)?
     }
@@ -720,6 +742,30 @@ async fn run_mock(
                         tokio::spawn(async move {
                             let _ = reply.send(tools::export_text(path, content).await);
                         });
+                        continue;
+                    }
+                    RuntimeCommand::ImportText { path, reply } => {
+                        tokio::spawn(async move {
+                            let _ = reply.send(tools::import_text(path).await);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::ImportRules { path, reply } => {
+                        match tools::import_rules_file(path).await {
+                            Ok(lines) => {
+                                let count = lines.len();
+                                let mut next = (*tx.rules.borrow()).as_ref().clone();
+                                let mut combined: Vec<Rule> =
+                                    lines.iter().map(|line| tools::rule_from_line(line)).collect();
+                                combined.extend(next.rules);
+                                next.rules = combined;
+                                tx.rules.send_replace(Arc::new(next));
+                                let _ = reply.send(Ok(count));
+                            }
+                            Err(error) => {
+                                let _ = reply.send(Err(error));
+                            }
+                        }
                         continue;
                     }
                 };

@@ -1,6 +1,9 @@
 use crate::live::disk;
-use std::{fmt::Write as _, path::PathBuf, sync::Arc};
+use serde_json::{Value, json};
+use std::{fmt::Write as _, fs::File, io::Read as _, path::PathBuf, sync::Arc};
 use vela_domain::{DnsAnswer, DnsRecordType, DnsResponse, LogFilter, LogSnapshot, Rule, VelaError};
+
+const MAX_IMPORT_BYTES: usize = 4 * 1024 * 1024;
 
 pub(super) fn mock_query(name: &str, kind: DnsRecordType) -> Result<DnsResponse, VelaError> {
     let name = vela_mihomo::query_name(name, kind)?;
@@ -52,6 +55,166 @@ pub(super) async fn export_logs(
 
 pub(super) async fn export_text(path: PathBuf, content: String) -> Result<(), VelaError> {
     disk(move || vela_config::write_atomic(&path, content.as_bytes())).await
+}
+
+pub(super) async fn import_text(path: PathBuf) -> Result<String, VelaError> {
+    disk(move || read_bounded_utf8(&path)).await
+}
+
+fn read_bounded_utf8(path: &std::path::Path) -> Result<String, VelaError> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(|error| VelaError::Io(error.kind().to_string()))?
+        .take(MAX_IMPORT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| VelaError::Io(error.kind().to_string()))?;
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err(VelaError::Configuration(
+            "Imported file is too large (max 4 MiB)".into(),
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| VelaError::Configuration("Imported file must be UTF-8 text".into()))
+}
+
+pub(super) async fn import_rules_file(path: PathBuf) -> Result<Vec<String>, VelaError> {
+    disk(move || {
+        let source = read_bounded_utf8(&path)?;
+        parse_rules_source(&source)
+    })
+    .await
+}
+
+pub(super) fn parse_rules_source(source: &str) -> Result<Vec<String>, VelaError> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return Err(VelaError::Configuration("Rules file is empty".into()));
+    }
+    let mut extracted = Vec::new();
+    if let Ok(value) = vela_config::decode_yaml_any(trimmed) {
+        if let Some(items) = value.as_array() {
+            for item in items {
+                if let Some(line) = item.as_str() {
+                    extracted.push(line.to_owned());
+                }
+            }
+        } else if let Some(map) = value.as_object() {
+            for key in ["rules", "prepend-rules", "payload"] {
+                if let Some(items) = map.get(key).and_then(Value::as_array) {
+                    for item in items {
+                        if let Some(line) = item.as_str() {
+                            extracted.push(line.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if extracted.is_empty() {
+        for line in trimmed.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let line = line
+                .strip_prefix("- ")
+                .map(str::trim)
+                .unwrap_or(line)
+                .trim_matches('"')
+                .trim_matches('\'');
+            if !line.is_empty() {
+                extracted.push(line.to_owned());
+            }
+        }
+    }
+    let mut rules = Vec::new();
+    for raw in extracted {
+        let rule = raw.trim();
+        if rule.is_empty() {
+            continue;
+        }
+        let mut parts = rule.split(',');
+        let kind = parts.next().map(str::trim).unwrap_or_default();
+        let second = parts.next().map(str::trim).unwrap_or_default();
+        if kind.is_empty()
+            || second.is_empty()
+            || !kind
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        {
+            return Err(VelaError::Configuration(format!(
+                "Invalid rule entry: {rule}"
+            )));
+        }
+        if !rules.iter().any(|seen: &String| seen == rule) {
+            rules.push(rule.to_owned());
+        }
+    }
+    if rules.is_empty() {
+        return Err(VelaError::Configuration(
+            "No valid rules found in the selected file".into(),
+        ));
+    }
+    Ok(rules)
+}
+
+pub(super) fn merge_imported_rules(
+    existing_merge_yaml: &str,
+    imported: &[String],
+) -> Result<String, VelaError> {
+    let mut root = if existing_merge_yaml.trim().is_empty() {
+        json!({})
+    } else {
+        vela_config::decode_yaml(existing_merge_yaml)?
+    };
+    let map = root
+        .as_object_mut()
+        .ok_or_else(|| VelaError::Configuration("Profile merge must be a YAML mapping".into()))?;
+    let mut combined: Vec<String> = Vec::with_capacity(imported.len());
+    for rule in imported {
+        if !combined.iter().any(|seen| seen == rule) {
+            combined.push(rule.clone());
+        }
+    }
+    if let Some(existing) = map.get("prepend-rules").and_then(Value::as_array) {
+        for item in existing {
+            if let Some(rule) = item.as_str().map(str::trim)
+                && !rule.is_empty()
+                && !combined.iter().any(|seen| seen == rule)
+            {
+                combined.push(rule.to_owned());
+            }
+        }
+    }
+    map.insert(
+        "prepend-rules".into(),
+        Value::Array(combined.into_iter().map(Value::String).collect()),
+    );
+    vela_config::encode_yaml(&root)
+}
+
+pub(super) fn rule_from_line(line: &str) -> Rule {
+    let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+    match parts.as_slice() {
+        [kind, policy] => Rule {
+            kind: (*kind).into(),
+            payload: String::new(),
+            policy: (*policy).into(),
+            disabled: false,
+        },
+        [kind, payload, policy, ..] => Rule {
+            kind: (*kind).into(),
+            payload: (*payload).into(),
+            policy: (*policy).into(),
+            disabled: false,
+        },
+        _ => Rule {
+            kind: "RULE".into(),
+            payload: line.into(),
+            policy: "DIRECT".into(),
+            disabled: false,
+        },
+    }
 }
 
 pub(super) async fn export_rules(path: PathBuf, rules: Vec<Rule>) -> Result<(), VelaError> {
@@ -175,10 +338,29 @@ mod tests {
             ],
         )
         .await?;
-        let text = tokio::fs::read_to_string(path).await?;
+        let text = tokio::fs::read_to_string(&path).await?;
         assert!(text.contains("rules:\n"));
         assert!(text.contains("DOMAIN-SUFFIX,github.com,Proxy"));
         assert!(text.contains("MATCH,DIRECT"));
+        let imported = import_rules_file(path).await?;
+        assert_eq!(
+            imported,
+            vec!["DOMAIN-SUFFIX,github.com,Proxy", "MATCH,DIRECT"]
+        );
+        let merged = merge_imported_rules("profile:\n  store-selected: true\n", &imported)?;
+        assert!(merged.contains("store-selected"));
+        assert!(merged.contains("prepend-rules"));
+        assert!(merged.contains("DOMAIN-SUFFIX,github.com,Proxy"));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_plain_text_rules_and_rejects_invalid_entries() -> Result<(), VelaError> {
+        let parsed = parse_rules_source(
+            "# comment\nDOMAIN-SUFFIX,example.com,DIRECT\nIP-CIDR,10.0.0.0/8,DIRECT,no-resolve\n",
+        )?;
+        assert_eq!(parsed.len(), 2);
+        assert!(parse_rules_source("not a valid rule line").is_err());
         Ok(())
     }
 }

@@ -314,6 +314,47 @@ impl ProfileEditorView {
         self.mark_diagnostics(cx);
     }
 
+    fn import_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self.current_document() else {
+            return;
+        };
+        let locale = self.stores.locale(cx);
+        let chosen = super::migration::choose_path(false, Text::ImportDocument, locale, cx);
+        let runtime = self.stores.runtime.clone();
+        self.notice = None;
+        self.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |view, cx| {
+            let result = match chosen.await {
+                Ok(Some(path)) => Some(runtime.import_text(path).await),
+                Ok(None) => None,
+                Err(error) => Some(Err(error)),
+            };
+            let _ = view.update_in(cx, |view, window, cx| {
+                match result {
+                    Some(Ok(text)) => {
+                        if let Some(editor) = view.buffer(document, window, cx) {
+                            editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+                        }
+                        if let Some(buffer) = view
+                            .buffers
+                            .iter_mut()
+                            .find(|buffer| buffer.document == document)
+                        {
+                            buffer.dirty = true;
+                        }
+                        view.notice = Some(Text::DocumentImported);
+                        view.error = None;
+                    }
+                    Some(Err(error)) => view.error = Some(error.to_string()),
+                    None => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn export_current(&mut self, cx: &mut Context<Self>) {
         let Some(workspace) = &self.workspace else {
             return;
@@ -605,6 +646,16 @@ impl Render for ProfileEditorView {
             );
         }
         toolbar = toolbar
+            .child(
+                Button::new("editor-import-document")
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::Upload)
+                    .tooltip(t(locale, Text::ImportDocument))
+                    .accessibility_label(t(locale, Text::ImportDocument))
+                    .disabled(self.busy || document.is_none())
+                    .on_click(cx.listener(|view, _, window, cx| view.import_current(window, cx))),
+            )
             .child(
                 Button::new("editor-export-document")
                     .xsmall()

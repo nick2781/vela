@@ -24,7 +24,8 @@ pub(super) struct RulesView {
     testing: bool,
     preview: Option<Result<RulePreview, VelaError>>,
     exporting: bool,
-    export: Option<Result<(), String>>,
+    importing: bool,
+    status: Option<Result<String, String>>,
     cached_snapshot_ptr: usize,
     cached_types: BTreeSet<String>,
     cached_filter_key: (usize, Option<String>, String),
@@ -48,7 +49,8 @@ impl RulesView {
             testing: false,
             preview: None,
             exporting: false,
-            export: None,
+            importing: false,
+            status: None,
             cached_snapshot_ptr: 0,
             cached_types: BTreeSet::new(),
             cached_filter_key: (0, None, String::new()),
@@ -57,15 +59,47 @@ impl RulesView {
         }
     }
 
-    fn export(&mut self, rules: Vec<Rule>, cx: &mut Context<Self>) {
-        if self.exporting || rules.is_empty() {
+    fn import(&mut self, cx: &mut Context<Self>) {
+        if self.importing || self.exporting {
             return;
         }
+        let locale = self.stores.locale(cx);
+        let chosen = super::migration::choose_path(false, Text::ImportRules, locale, cx);
+        let runtime = self.stores.runtime.clone();
+        self.importing = true;
+        self.status = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = match chosen.await {
+                Ok(Some(path)) => Some(
+                    runtime
+                        .import_rules(path)
+                        .await
+                        .map(|count| format!("{} ({count})", t(locale, Text::RulesImported)))
+                        .map_err(|error| error.to_string()),
+                ),
+                Ok(None) => None,
+                Err(error) => Some(Err(error.to_string())),
+            };
+            let _ = view.update(cx, |view, cx| {
+                view.importing = false;
+                view.status = result;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn export(&mut self, rules: Vec<Rule>, cx: &mut Context<Self>) {
+        if self.exporting || self.importing || rules.is_empty() {
+            return;
+        }
+        let locale = self.stores.locale(cx);
         let destination =
             cx.prompt_for_new_path(std::path::Path::new("."), Some("vela-rules.yaml"));
         let runtime = self.stores.runtime.clone();
         self.exporting = true;
-        self.export = None;
+        self.status = None;
         cx.notify();
         cx.spawn(async move |view, cx| {
             let result = match destination.await {
@@ -73,6 +107,7 @@ impl RulesView {
                     runtime
                         .export_rules(path, rules)
                         .await
+                        .map(|()| t(locale, Text::RulesExported).to_owned())
                         .map_err(|error| error.to_string()),
                 ),
                 Ok(Ok(None)) => None,
@@ -81,7 +116,7 @@ impl RulesView {
             };
             let _ = view.update(cx, |view, cx| {
                 view.exporting = false;
-                view.export = result;
+                view.status = result;
                 cx.notify();
             });
         })
@@ -426,12 +461,21 @@ impl Render for RulesView {
                     )
                     .child(filter)
                     .child(
+                        Button::new("import-rules")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Upload)
+                            .label(t(locale, Text::ImportRules))
+                            .disabled(self.importing || self.exporting)
+                            .on_click(cx.listener(|view, _, _, cx| view.import(cx))),
+                    )
+                    .child(
                         Button::new("export-rules")
                             .small()
                             .ghost()
                             .icon(IconName::Download)
                             .label(t(locale, Text::ExportRules))
-                            .disabled(self.exporting || export_rules.is_empty())
+                            .disabled(self.exporting || self.importing || export_rules.is_empty())
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.export(export_rules.clone(), cx)
                             })),
@@ -442,7 +486,7 @@ impl Render for RulesView {
                             .text_color(cx.theme().muted_foreground),
                     ),
             );
-        if let Some(result) = &self.export {
+        if let Some(result) = &self.status {
             content = content.child(
                 div()
                     .flex_none()
@@ -452,13 +496,9 @@ impl Render for RulesView {
                     } else {
                         cx.theme().danger
                     })
-                    .child(
-                        result
-                            .as_ref()
-                            .map(|_| t(locale, Text::RulesExported))
-                            .unwrap_or_else(|err| err)
-                            .to_owned(),
-                    ),
+                    .child(match result {
+                        Ok(message) | Err(message) => message.clone(),
+                    }),
             );
         }
         content.child(table)

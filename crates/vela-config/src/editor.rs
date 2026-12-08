@@ -34,13 +34,29 @@ pub fn compose_documents(
     diagnostics: &mut Vec<ProfileDiagnostic>,
 ) -> Result<Value, VelaError> {
     let mut value = json!({});
+    let mut prepend_rules = Vec::new();
+    let mut append_rules = Vec::new();
     for document in [
         ProfileDocument::Base,
         ProfileDocument::GlobalMerge,
         ProfileDocument::ProfileMerge,
     ] {
         match parse_yaml(&documents[document]) {
-            Ok(yaml) => merge(&mut value, yaml),
+            Ok(mut yaml) => {
+                if matches!(
+                    document,
+                    ProfileDocument::GlobalMerge | ProfileDocument::ProfileMerge
+                ) && let Some(map) = yaml.as_object_mut()
+                {
+                    if let Some(rules) = take_rule_list(map, "prepend-rules") {
+                        prepend_rules.extend(rules);
+                    }
+                    if let Some(rules) = take_rule_list(map, "append-rules") {
+                        append_rules.extend(rules);
+                    }
+                }
+                merge(&mut value, yaml);
+            }
             Err((message, position)) => {
                 diagnostics.push(ProfileDiagnostic {
                     document: Some(document),
@@ -63,6 +79,9 @@ pub fn compose_documents(
             document,
             diagnostics,
         )?;
+    }
+    if !prepend_rules.is_empty() || !append_rules.is_empty() {
+        apply_rule_overrides(&mut value, prepend_rules, append_rules);
     }
     let document = ProfileDocument::LocalHosts;
     match parse_yaml(&documents[document]).and_then(|hosts| {
@@ -88,6 +107,67 @@ pub fn compose_documents(
     merge(&mut value, injections);
     validate_port(&value)?;
     Ok(value)
+}
+
+fn take_rule_list(map: &mut serde_json::Map<String, Value>, key: &str) -> Option<Vec<String>> {
+    let entries = map.remove(key)?;
+    let array = entries.as_array()?;
+    Some(
+        array
+            .iter()
+            .filter_map(|item| item.as_str().map(str::trim))
+            .filter(|item| !item.is_empty())
+            .map(ToOwned::to_owned)
+            .collect(),
+    )
+}
+
+fn apply_rule_overrides(value: &mut Value, prepend: Vec<String>, append: Vec<String>) {
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    let existing: Vec<String> = map
+        .get("rules")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(ToOwned::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut combined = Vec::with_capacity(prepend.len() + existing.len() + append.len());
+    for rule in prepend {
+        if !combined.iter().any(|seen| seen == &rule) {
+            combined.push(rule);
+        }
+    }
+    let mut trailing_match = Vec::new();
+    for rule in existing {
+        if !append.is_empty() && rule.trim_start().to_ascii_uppercase().starts_with("MATCH,") {
+            if !trailing_match.iter().any(|seen| seen == &rule) {
+                trailing_match.push(rule);
+            }
+            continue;
+        }
+        if !combined.iter().any(|seen| seen == &rule) {
+            combined.push(rule);
+        }
+    }
+    for rule in append {
+        if !combined.iter().any(|seen| seen == &rule) {
+            combined.push(rule);
+        }
+    }
+    for rule in trailing_match {
+        if !combined.iter().any(|seen| seen == &rule) {
+            combined.push(rule);
+        }
+    }
+    map.insert(
+        "rules".into(),
+        Value::Array(combined.into_iter().map(Value::String).collect()),
+    );
 }
 
 fn validate_hosts(hosts: &Value) -> Result<(), String> {
@@ -218,5 +298,37 @@ mod tests {
             entry.document == Some(ProfileDocument::ProfileScript)
                 && (entry.message.contains("limit") || entry.message.contains("budget"))
         }));
+    }
+
+    #[test]
+    fn prepend_and_append_rules_survive_profile_script() -> Result<(), VelaError> {
+        let mut diagnostics = Vec::new();
+        let documents = ProfileDocuments {
+            base: "mode: rule\nrules:\n  - MATCH,DIRECT\n".into(),
+            profile_merge: "prepend-rules:\n  - DOMAIN-SUFFIX,custom.example,Proxy\nappend-rules:\n  - DOMAIN-SUFFIX,tail.example,DIRECT\n".into(),
+            profile_script: r#"
+                function main(config) {
+                    return {
+                        mode: "rule",
+                        rules: ["DOMAIN,script.example,Proxy", "MATCH,DIRECT"],
+                    };
+                }
+            "#
+            .into(),
+            ..Default::default()
+        };
+        let value = compose_documents("Scripted", &documents, json!({}), &mut diagnostics)?;
+        assert!(value.get("prepend-rules").is_none());
+        assert!(value.get("append-rules").is_none());
+        assert_eq!(
+            value["rules"],
+            json!([
+                "DOMAIN-SUFFIX,custom.example,Proxy",
+                "DOMAIN,script.example,Proxy",
+                "DOMAIN-SUFFIX,tail.example,DIRECT",
+                "MATCH,DIRECT"
+            ])
+        );
+        Ok(())
     }
 }
