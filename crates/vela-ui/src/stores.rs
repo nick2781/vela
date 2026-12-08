@@ -147,9 +147,9 @@ impl AppStores {
                             store.locale = preferred_locale(value.desktop.language, locale);
                         }
                         store.snapshot = value;
-                        if views_visible(cx) {
-                            cx.notify();
-                        }
+                        // Tray actions can change settings while windows are occluded.
+                        // The header and native menu need the latest state on return.
+                        cx.notify();
                     })
                     .is_err()
                 {
