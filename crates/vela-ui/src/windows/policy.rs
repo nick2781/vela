@@ -181,17 +181,24 @@ impl Render for PolicyView {
                 .iter()
                 .all(|group| self.collapsed.contains(&group.name));
         let query = search.read(cx).value().trim().to_lowercase();
+        let toggle_label = t(
+            locale,
+            if all_collapsed {
+                Text::ExpandGroups
+            } else {
+                Text::CollapseGroups
+            },
+        );
         let toggle = Button::new("policy-collapse-all")
             .small()
             .ghost()
-            .label(t(
-                locale,
-                if all_collapsed {
-                    Text::ExpandGroups
-                } else {
-                    Text::CollapseGroups
-                },
-            ))
+            .icon(if all_collapsed {
+                IconName::ChevronsUpDown
+            } else {
+                IconName::ChevronsDownUp
+            })
+            .tooltip(toggle_label)
+            .accessibility_label(toggle_label)
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.collapsed.clear();
                 if !all_collapsed {
@@ -235,7 +242,9 @@ impl Render for PolicyView {
             .child(
                 Button::new("policy-sort-latency")
                     .small()
-                    .label(t(locale, Text::SortByDelay))
+                    .icon(IconName::ArrowUpDown)
+                    .tooltip(t(locale, Text::SortByDelay))
+                    .accessibility_label(t(locale, Text::SortByDelay))
                     .selected(self.sort_by_delay)
                     .custom(control(
                         cx,
@@ -250,7 +259,9 @@ impl Render for PolicyView {
             .child(
                 Button::new("policy-density")
                     .small()
-                    .label(t(locale, Text::CompactPolicies))
+                    .icon(IconName::LayoutGrid)
+                    .tooltip(t(locale, Text::CompactPolicies))
+                    .accessibility_label(t(locale, Text::CompactPolicies))
                     .selected(self.compact)
                     .custom(control(cx, self.compact, cx.theme().accent_foreground))
                     .on_click(cx.listener(|view, _, _, cx| {
@@ -263,7 +274,8 @@ impl Render for PolicyView {
                     .small()
                     .ghost()
                     .icon(IconName::FileSliders)
-                    .label(t(locale, Text::EditPolicies))
+                    .tooltip(t(locale, Text::EditPolicies))
+                    .accessibility_label(t(locale, Text::EditPolicies))
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(NavigatePage(Page::Profiles)), cx);
                     }),
@@ -274,7 +286,8 @@ impl Render for PolicyView {
                         .small()
                         .ghost()
                         .icon(IconName::RotateCw)
-                        .label(t(locale, Text::ResetOverrides))
+                        .tooltip(t(locale, Text::ResetOverrides))
+                        .accessibility_label(t(locale, Text::ResetOverrides))
                         .disabled(!ready)
                         .on_click(move |_, window, cx| {
                             confirm_reset_overrides(
@@ -292,7 +305,8 @@ impl Render for PolicyView {
                 Button::new("test-all")
                     .small()
                     .icon(IconName::Zap)
-                    .label(t(locale, Text::TestAll))
+                    .tooltip(t(locale, Text::TestAll))
+                    .accessibility_label(t(locale, Text::TestAll))
                     .disabled(!ready)
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.stores.send(AppCommand::TestAllDelays, cx)

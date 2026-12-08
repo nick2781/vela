@@ -121,7 +121,7 @@ pub(super) fn facets(
     column()
         .id("request-facets")
         .gap_1()
-        .w(px(174.))
+        .w_full()
         .h_full()
         .flex_none()
         .p_2()

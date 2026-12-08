@@ -724,9 +724,11 @@ impl Render for ProfileEditorView {
             )
             .child(
                 Button::new("editor-save")
-                    .small()
+                    .xsmall()
                     .primary()
-                    .label(t(locale, Text::Save))
+                    .icon(IconName::Save)
+                    .tooltip(t(locale, Text::Save))
+                    .accessibility_label(t(locale, Text::Save))
                     .disabled(self.busy || !dirty)
                     .on_click(cx.listener(|view, _, _, cx| view.save(cx))),
             );

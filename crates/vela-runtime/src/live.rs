@@ -607,14 +607,17 @@ async fn initialize(
     if auto_start {
         live.settings.busy = true;
         live.publish_settings();
+        let mut restored = false;
         if let Err(error) = live.start_core().await {
             tracing::warn!(%error, "managed core startup failed");
             live.settings.error = Some(error.to_string());
         } else {
-            live.restore_restart_state().await;
+            restored = live.restore_restart_state().await;
         }
         live.settings.busy = false;
-        live.apply_network_automation_if_matched().await;
+        if !restored {
+            live.apply_network_automation_if_matched().await;
+        }
         live.publish_settings();
     }
     Ok(live)
@@ -714,7 +717,7 @@ fn parse_restart_state(raw: &str) -> Option<RestartState> {
 }
 
 impl Live {
-    async fn restore_restart_state(&mut self) {
+    async fn restore_restart_state(&mut self) -> bool {
         let path = self.repo.root().join("restart-state.json");
         let raw = disk(move || match std::fs::read_to_string(&path) {
             Ok(content) => {
@@ -727,12 +730,14 @@ impl Live {
         .ok()
         .flatten();
         let Some(state) = raw.as_deref().and_then(parse_restart_state) else {
-            return;
+            return false;
         };
         if state.dashboard_open {
             self.tx.reopen_dashboard.send_replace(true);
         }
-        if state.tun && self.settings.can_toggle_tun() {
+        let tun_supported = self.settings.connected
+            && (!self.settings.managed_core || self.settings.managed_tun_available);
+        if state.tun && tun_supported {
             #[cfg(target_os = "macos")]
             let tun_result = if self.core.is_some() {
                 self.set_enhanced(true).await
@@ -773,6 +778,7 @@ impl Live {
             tracing::warn!(%error, "could not restore System Proxy after update");
         }
         let _ = self.refresh().await;
+        true
     }
 
     fn start_streams(&self) -> Vec<tokio::task::JoinHandle<()>> {

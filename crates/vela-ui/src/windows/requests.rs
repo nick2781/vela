@@ -492,6 +492,26 @@ impl Render for RequestsView {
                 .into_any_element(),
             None => list.into_any_element(),
         };
+        let content = match rail {
+            Some(rail) => {
+                let max_rail = (window.viewport_size().width * 0.34).clamp(px(180.), px(420.));
+                h_resizable("requests-facets-divider")
+                    .child(
+                        resizable_panel()
+                            .size(px(180.))
+                            .fixed()
+                            .size_range(px(136.)..max_rail)
+                            .child(rail),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size_range(px(320.)..Pixels::MAX)
+                            .child(body),
+                    )
+                    .into_any_element()
+            }
+            None => body,
+        };
         column()
             .gap_0()
             .w_full()
@@ -507,16 +527,13 @@ impl Render for RequestsView {
             .overflow_hidden()
             .child(header)
             .child(
-                row()
-                    .items_start()
-                    .gap_0()
+                div()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .children(rail)
-                    .child(div().flex_1().min_w_0().h_full().child(body)),
+                    .child(content),
             )
     }
 }
