@@ -4,12 +4,16 @@ use gpui_kit::{
     component::{
         ActiveTheme, Icon, Selectable, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
+        menu::ContextMenuExt as _,
     },
     prelude::FluentBuilder as _,
     *,
 };
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use vela_domain::{Connection, ConnectionFacet, ConnectionRow, ConnectionSnapshot};
+use vela_domain::{
+    Connection, ConnectionFacet, ConnectionProtocol, ConnectionRow, ConnectionSnapshot,
+    DashboardColumn, DashboardColumns,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scope {
@@ -284,43 +288,176 @@ fn facet_button(
 }
 
 #[derive(Clone, Copy)]
+struct DragColumn(DashboardColumn);
+
+struct DragColumnGhost {
+    label: SharedString,
+}
+
+impl Render for DragColumnGhost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .px_2p5()
+            .py_1()
+            .rounded(px(6.))
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.primary.opacity(0.6))
+            .shadow_md()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.foreground)
+            .child(self.label.clone())
+    }
+}
+
+pub(super) fn column_label(column: DashboardColumn, locale: Locale) -> &'static str {
+    t(
+        locale,
+        match column {
+            DashboardColumn::Started => Text::Started,
+            DashboardColumn::Process => Text::Process,
+            DashboardColumn::Rule => Text::Rule,
+            DashboardColumn::RulePayload => Text::Payload,
+            DashboardColumn::Policy => Text::Policy,
+            DashboardColumn::Outbound => Text::OutboundNode,
+            DashboardColumn::Upload => Text::Upload,
+            DashboardColumn::Download => Text::Download,
+            DashboardColumn::Total => Text::TotalColumn,
+            DashboardColumn::Elapsed => Text::Elapsed,
+            DashboardColumn::Protocol => Text::Protocol,
+            DashboardColumn::Inbound => Text::Inbound,
+            DashboardColumn::DestinationIp => Text::DestIpColumn,
+            DashboardColumn::Source => Text::SourceColumn,
+            DashboardColumn::Host => Text::Host,
+        },
+    )
+}
+
+fn column_width(column: DashboardColumn) -> f32 {
+    match column {
+        DashboardColumn::Started => 66.0,
+        DashboardColumn::Process => 122.0,
+        DashboardColumn::Rule => 92.0,
+        DashboardColumn::RulePayload => 124.0,
+        DashboardColumn::Policy => 88.0,
+        DashboardColumn::Outbound => 98.0,
+        DashboardColumn::Upload => 70.0,
+        DashboardColumn::Download => 70.0,
+        DashboardColumn::Total => 74.0,
+        DashboardColumn::Elapsed => 54.0,
+        DashboardColumn::Protocol => 58.0,
+        DashboardColumn::Inbound => 68.0,
+        DashboardColumn::DestinationIp => 118.0,
+        DashboardColumn::Source => 128.0,
+        DashboardColumn::Host => 190.0,
+    }
+}
+
+fn column_right_aligned(column: DashboardColumn) -> bool {
+    matches!(
+        column,
+        DashboardColumn::Upload
+            | DashboardColumn::Download
+            | DashboardColumn::Total
+            | DashboardColumn::Elapsed
+    )
+}
+
+#[derive(Clone)]
 pub(super) struct DetailedColumns {
-    process: bool,
-    protocol: bool,
-    policy: bool,
-    traffic: bool,
-    rule: bool,
+    visible: Arc<[DashboardColumn]>,
 }
 
 impl DetailedColumns {
-    pub(super) fn new(width: Pixels) -> Self {
+    pub(super) fn new(columns: &DashboardColumns) -> Self {
         Self {
-            process: width >= px(390.),
-            protocol: width >= px(465.),
-            policy: width >= px(545.),
-            traffic: width >= px(620.),
-            rule: width >= px(760.),
+            visible: columns.visible_columns().into(),
         }
     }
 
-    pub(super) fn header(self, locale: Locale, cx: &App) -> Div {
-        self.grid(
-            div().w(px(20.)).flex_none(),
-            |text| div().child(t(locale, text)),
-            cx,
-        )
-        .h(px(30.))
-        .px_4()
-        .text_size(px(12.))
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().list_head)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(cx.theme().muted_foreground)
+    pub(super) fn min_width(&self) -> Pixels {
+        // Horizontal padding (16 + 16) + status dot (20) + gap (8 per column) + column widths.
+        let columns_sum: f32 = self.visible.iter().copied().map(column_width).sum();
+        let gaps = self.visible.len() as f32 * 8.0;
+        px(32.0 + 20.0 + gaps + columns_sum)
+    }
+
+    pub(super) fn header(
+        &self,
+        owner: WeakEntity<RequestsView>,
+        locale: Locale,
+        cx: &App,
+    ) -> AnyElement {
+        let mut line = row()
+            .id("dashboard-table-header")
+            .h(px(30.))
+            .w_full()
+            .flex_none()
+            .px_4()
+            .gap_2()
+            .text_size(px(12.))
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().list_head)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(cx.theme().muted_foreground)
+            .child(div().w(px(20.)).flex_none());
+
+        for &col in self.visible.iter() {
+            let label = SharedString::from(column_label(col, locale));
+            let drag_label = label.clone();
+            let drop_owner = owner.clone();
+            let mut cell = div()
+                .id(("dashboard-col-header", col as usize))
+                .h_full()
+                .flex()
+                .items_center()
+                .rounded(px(4.))
+                .cursor_grab()
+                .truncate()
+                .hover(|s| s.text_color(cx.theme().foreground))
+                .on_drag(DragColumn(col), move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| DragColumnGhost {
+                        label: drag_label.clone(),
+                    })
+                })
+                .drag_over::<DragColumn>(move |style, _, _, cx| {
+                    style
+                        .bg(cx.theme().accent)
+                        .border_l_2()
+                        .border_color(cx.theme().primary)
+                })
+                .on_drop(move |drag: &DragColumn, _, cx| {
+                    let _ = drop_owner.update(cx, |view, cx| view.move_column(drag.0, col, cx));
+                })
+                .child(label);
+            cell = if col == DashboardColumn::Host {
+                cell.flex_1().min_w(px(column_width(col)))
+            } else {
+                cell.w(px(column_width(col))).flex_none()
+            };
+            if column_right_aligned(col) {
+                cell = cell.justify_end().text_right();
+            }
+            line = line.child(cell);
+        }
+
+        let menu_owner = owner.clone();
+        line.context_menu(move |menu, _, cx| {
+            if let Some(view) = menu_owner.upgrade() {
+                RequestsView::columns_menu(view, locale, menu, cx)
+            } else {
+                menu
+            }
+        })
+        .into_any_element()
     }
 
     pub(super) fn request(
-        self,
+        &self,
         connection: &Connection,
         closed: bool,
         index: usize,
@@ -355,75 +492,167 @@ impl DetailedColumns {
             theme.transparent
         };
         let hover_bg = theme.list_hover;
-        let inner = self
-            .grid(
-                status_cell,
-                |text| match text {
-                    Text::Started => data_text(
-                        connection
-                            .started
-                            .as_ref()
-                            .map_or("—", |start| &start.local_time)
-                            .to_owned(),
+        let mut inner = row()
+            .h(px(32.))
+            .w_full()
+            .flex_none()
+            .px_2()
+            .gap_2()
+            .text_size(px(13.5))
+            .rounded(px(6.))
+            .bg(row_bg)
+            .hover(move |row| if selected { row } else { row.bg(hover_bg) })
+            .child(status_cell);
+
+        for &col in self.visible.iter() {
+            let mut cell = match col {
+                DashboardColumn::Started => data_text(
+                    connection
+                        .started
+                        .as_ref()
+                        .map_or("—", |start| &start.local_time)
+                        .to_owned(),
+                    cx,
+                ),
+                DashboardColumn::Process => row()
+                    .min_w_0()
+                    .gap_1p5()
+                    .child(process_icon(
+                        &connection.process,
+                        &connection.process_path,
+                        px(18.),
                         cx,
-                    ),
-                    Text::Process => row()
+                    ))
+                    .child(div().min_w_0().truncate().child(connection.process.clone())),
+                DashboardColumn::Rule => row().min_w_0().child(
+                    div()
                         .min_w_0()
-                        .gap_1p5()
-                        .child(process_icon(
-                            &connection.process,
-                            &connection.process_path,
-                            px(18.),
-                            cx,
-                        ))
-                        .child(div().min_w_0().truncate().child(connection.process.clone())),
-                    Text::Host => data_text(connection.address(), cx).min_w_0().truncate(),
-                    Text::Protocol => row().child(
+                        .truncate()
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .text_size(px(11.5))
+                        .bg(theme.muted.opacity(0.75))
+                        .text_color(theme.muted_foreground)
+                        .child(connection.rule.clone()),
+                ),
+                DashboardColumn::RulePayload => data_text(
+                    if connection.rule_payload.is_empty() {
+                        "—".into()
+                    } else {
+                        connection.rule_payload.clone()
+                    },
+                    cx,
+                )
+                .text_color(theme.muted_foreground)
+                .truncate(),
+                DashboardColumn::Policy => div()
+                    .text_color(theme.foreground)
+                    .truncate()
+                    .child(connection.chains.first().cloned().unwrap_or_default()),
+                DashboardColumn::Outbound => {
+                    let outbound = connection
+                        .chains
+                        .last()
+                        .cloned()
+                        .unwrap_or_else(|| "—".into());
+                    div()
+                        .text_color(theme.accent_foreground)
+                        .truncate()
+                        .child(outbound)
+                }
+                DashboardColumn::Upload => data_text(bytes(connection.upload), cx),
+                DashboardColumn::Download => data_text(bytes(connection.download), cx),
+                DashboardColumn::Total => data_text(
+                    bytes(connection.upload.saturating_add(connection.download)),
+                    cx,
+                ),
+                DashboardColumn::Elapsed => data_text(
+                    connection
+                        .duration_at(observed_ms)
+                        .map_or_else(|| "—".into(), elapsed),
+                    cx,
+                ),
+                DashboardColumn::Protocol => {
+                    let protocol = connection.protocol();
+                    let dark = theme.mode.is_dark();
+                    let (bg, fg) = match protocol {
+                        ConnectionProtocol::Https => (
+                            theme.warning.opacity(if dark { 0.88 } else { 0.92 }),
+                            theme.warning_foreground,
+                        ),
+                        ConnectionProtocol::Http => (
+                            theme.info.opacity(if dark { 0.24 } else { 0.14 }),
+                            theme.info,
+                        ),
+                        ConnectionProtocol::Quic => (
+                            theme.chart_1.opacity(if dark { 0.24 } else { 0.16 }),
+                            theme.chart_1,
+                        ),
+                        ConnectionProtocol::Dns => (
+                            theme.success.opacity(if dark { 0.24 } else { 0.15 }),
+                            theme.success,
+                        ),
+                        ConnectionProtocol::Udp => (
+                            theme.chart_2.opacity(if dark { 0.24 } else { 0.15 }),
+                            theme.chart_2,
+                        ),
+                        ConnectionProtocol::Tcp => (
+                            theme.muted.opacity(if dark { 0.9 } else { 0.95 }),
+                            theme.muted_foreground,
+                        ),
+                    };
+                    row().child(
                         div()
                             .px_1p5()
                             .py(px(1.))
                             .rounded(px(4.))
                             .text_size(px(11.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .bg(theme.warning.opacity(if theme.mode.is_dark() {
-                                0.88
-                            } else {
-                                0.92
-                            }))
-                            .text_color(theme.warning_foreground)
-                            .child(connection.network.to_uppercase()),
-                    ),
-                    Text::Policy => div()
-                        .text_color(theme.foreground)
-                        .child(connection.chains.first().cloned().unwrap_or_default()),
-                    Text::Rule => row().min_w_0().child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .px_1p5()
-                            .py(px(1.))
-                            .rounded(px(4.))
-                            .text_size(px(11.5))
-                            .bg(theme.muted.opacity(0.75))
-                            .text_color(theme.muted_foreground)
-                            .child(connection.rule.clone()),
-                    ),
-                    Text::Download => data_text(bytes(connection.download), cx),
-                    Text::Upload => data_text(bytes(connection.upload), cx),
-                    Text::Elapsed => data_text(
-                        connection
-                            .duration_at(observed_ms)
-                            .map_or_else(|| "—".into(), elapsed),
-                        cx,
-                    ),
-                    _ => div(),
-                },
-                cx,
-            )
-            .h(px(32.))
-            .rounded(px(6.))
-            .bg(row_bg)
-            .hover(move |row| if selected { row } else { row.bg(hover_bg) });
+                            .bg(bg)
+                            .text_color(fg)
+                            .child(protocol.label()),
+                    )
+                }
+                DashboardColumn::Inbound => data_text(
+                    if connection.inbound.is_empty() {
+                        "—".into()
+                    } else {
+                        connection.inbound.clone()
+                    },
+                    cx,
+                )
+                .text_color(theme.muted_foreground)
+                .truncate(),
+                DashboardColumn::DestinationIp => data_text(
+                    connection
+                        .destination_ip
+                        .map_or_else(|| "—".into(), |ip| ip.to_string()),
+                    cx,
+                )
+                .text_color(theme.muted_foreground)
+                .truncate(),
+                DashboardColumn::Source => data_text(
+                    connection
+                        .source
+                        .map_or_else(|| "—".into(), |addr| addr.to_string()),
+                    cx,
+                )
+                .text_color(theme.muted_foreground)
+                .truncate(),
+                DashboardColumn::Host => data_text(connection.address(), cx).min_w_0().truncate(),
+            };
+            cell = if col == DashboardColumn::Host {
+                cell.flex_1().min_w(px(column_width(col)))
+            } else {
+                cell.w(px(column_width(col))).flex_none()
+            };
+            if column_right_aligned(col) {
+                cell = cell.text_right();
+            }
+            inner = inner.child(cell);
+        }
+
         div()
             .id(SharedString::from(connection.id.clone()))
             .w_full()
@@ -431,36 +660,6 @@ impl DetailedColumns {
             .py(px(1.))
             .bg(theme.colors.list)
             .child(inner)
-    }
-
-    fn grid(self, status_cell: Div, cell: impl Fn(Text) -> Div, _cx: &App) -> Div {
-        row()
-            .h(px(32.))
-            .w_full()
-            .flex_none()
-            .px_2()
-            .gap_2()
-            .text_size(px(13.5))
-            .child(status_cell)
-            .child(cell(Text::Started).w(px(66.)).flex_none())
-            .when(self.process, |row| {
-                row.child(cell(Text::Process).w(px(118.)).flex_none().truncate())
-            })
-            .when(self.rule, |row| {
-                row.child(cell(Text::Rule).w(px(86.)).flex_none().truncate())
-            })
-            .when(self.policy, |row| {
-                row.child(cell(Text::Policy).w(px(86.)).flex_none().truncate())
-            })
-            .when(self.traffic, |row| {
-                row.child(cell(Text::Upload).w(px(72.)).flex_none().text_right())
-            })
-            .child(cell(Text::Download).w(px(72.)).flex_none().text_right())
-            .child(cell(Text::Elapsed).w(px(56.)).flex_none().text_right())
-            .when(self.protocol, |row| {
-                row.child(cell(Text::Protocol).w(px(56.)).flex_none())
-            })
-            .child(cell(Text::Host).flex_1().min_w_0().truncate())
     }
 }
 

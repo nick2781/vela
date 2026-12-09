@@ -1,6 +1,6 @@
 use super::{
-    Locale, Text, card, column, control, data_text, error_text, muted, row, segment_control,
-    segment_group, t,
+    Locale, Text, card, column, data_text, error_text, muted, row, segment_control, segment_group,
+    t,
 };
 use crate::stores::AppStores;
 use gpui_kit::{
@@ -9,6 +9,7 @@ use gpui_kit::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
+        switch::Switch,
     },
     prelude::FluentBuilder as _,
     *,
@@ -261,16 +262,14 @@ impl Render for NetworkSettingsView {
                     .child({
                         let stores = self.stores.clone();
                         let current = state.proxy_bypass.clone();
-                        Button::new("bypass-use-default")
-                            .small()
-                            .label(t(locale, if use_default { Text::On } else { Text::Off }))
-                            .selected(use_default)
-                            .custom(control(cx, use_default, cx.theme().accent_foreground))
+                        Switch::new("bypass-use-default")
+                            .checked(use_default)
+                            .accessibility_label(t(locale, Text::UseDefaultBypass))
                             .disabled(state.busy)
-                            .on_click(move |_, _, cx| {
-                                let mut next = current.clone();
-                                next.use_default = !use_default;
-                                stores.send(AppCommand::UpdateProxyBypass(next), cx);
+                            .on_click(move |next, _, cx| {
+                                let mut updated = current.clone();
+                                updated.use_default = *next;
+                                stores.send(AppCommand::UpdateProxyBypass(updated), cx);
                             })
                     }),
             )
@@ -411,14 +410,13 @@ impl Render for NetworkSettingsView {
                             ),
                     )
                     .child(
-                        Button::new("toggle-network-automation")
-                            .small()
-                            .label(t(locale, if auto_enabled { Text::On } else { Text::Off }))
-                            .selected(auto_enabled)
-                            .custom(control(cx, auto_enabled, cx.theme().accent_foreground))
+                        Switch::new("toggle-network-automation")
+                            .checked(auto_enabled)
+                            .accessibility_label(t(locale, Text::NetworkAutomation))
                             .disabled(state.busy)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.update_automation(|s| s.enabled = !auto_enabled, cx);
+                            .on_click(cx.listener(move |view, next: &bool, _, cx| {
+                                let enabled = *next;
+                                view.update_automation(|s| s.enabled = enabled, cx);
                             })),
                     ),
             )
@@ -597,20 +595,20 @@ impl Render for NetworkSettingsView {
                                 .child(actions_summary.join(" · ")),
                         )
                         .child(
-                            Button::new(("auto-rule-toggle", index))
-                                .xsmall()
-                                .label(t(locale, if is_enabled { Text::On } else { Text::Off }))
-                                .selected(is_enabled)
-                                .custom(control(cx, is_enabled, cx.theme().accent_foreground))
+                            Switch::new(("auto-rule-toggle", index))
+                                .small()
+                                .checked(is_enabled)
+                                .accessibility_label(rule.pattern.clone())
                                 .disabled(state.busy)
-                                .on_click(cx.listener(move |view, _, _, cx| {
+                                .on_click(cx.listener(move |view, next: &bool, _, cx| {
                                     let id = id_toggle.clone();
+                                    let enabled = *next;
                                     view.update_automation(
                                         |s| {
                                             if let Some(item) =
                                                 s.rules.iter_mut().find(|r| r.id == id)
                                             {
-                                                item.enabled = !item.enabled;
+                                                item.enabled = enabled;
                                             }
                                         },
                                         cx,

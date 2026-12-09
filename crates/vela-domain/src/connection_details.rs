@@ -33,7 +33,58 @@ pub struct ConnectionFacet {
     pub closed: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionProtocol {
+    Http,
+    Https,
+    Quic,
+    Dns,
+    Tcp,
+    Udp,
+}
+
+impl ConnectionProtocol {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Http => "HTTP",
+            Self::Https => "HTTPS",
+            Self::Quic => "QUIC",
+            Self::Dns => "DNS",
+            Self::Tcp => "TCP",
+            Self::Udp => "UDP",
+        }
+    }
+}
+
 impl Connection {
+    pub fn protocol(&self) -> ConnectionProtocol {
+        let network = self.network.trim();
+        let inbound = self.inbound.trim();
+        if network.eq_ignore_ascii_case("udp") {
+            return match self.port {
+                53 => ConnectionProtocol::Dns,
+                443 => ConnectionProtocol::Quic,
+                _ => ConnectionProtocol::Udp,
+            };
+        }
+        if inbound.eq_ignore_ascii_case("http") {
+            return ConnectionProtocol::Http;
+        }
+        if inbound.eq_ignore_ascii_case("https") {
+            return match self.port {
+                80 => ConnectionProtocol::Http,
+                443 | 8443 | 9443 | 0 => ConnectionProtocol::Https,
+                _ => ConnectionProtocol::Tcp,
+            };
+        }
+        match self.port {
+            443 => ConnectionProtocol::Https,
+            80 => ConnectionProtocol::Http,
+            53 | 853 => ConnectionProtocol::Dns,
+            _ => ConnectionProtocol::Tcp,
+        }
+    }
+
     pub fn duration_at(&self, observed_ms: i64) -> Option<Duration> {
         let start = self.started.as_ref()?.unix_ms;
         let milliseconds = self
@@ -92,5 +143,55 @@ mod tests {
             Some("IP-CIDR6,2001:db8::7/128,DIRECT,no-resolve")
         );
         assert_eq!(connection.rule_draft("DIRECT\nMATCH"), None);
+    }
+
+    #[test]
+    fn classifies_application_protocol_from_inbound_transport_and_port() {
+        let case = |network: &str, inbound: &str, port: u16| {
+            Connection {
+                network: network.into(),
+                inbound: inbound.into(),
+                port,
+                ..Default::default()
+            }
+            .protocol()
+        };
+        assert_eq!(case("tcp", "HTTP", 8080), ConnectionProtocol::Http);
+        assert_eq!(case("tcp", "HTTPS", 443), ConnectionProtocol::Https);
+        assert_eq!(case("tcp", "HTTPS", 80), ConnectionProtocol::Http);
+        assert_eq!(case("tcp", "HTTPS", 22), ConnectionProtocol::Tcp);
+        assert_eq!(case("tcp", "Tun", 443), ConnectionProtocol::Https);
+        assert_eq!(case("tcp", "Tun", 80), ConnectionProtocol::Http);
+        assert_eq!(case("tcp", "Tun", 5223), ConnectionProtocol::Tcp);
+        assert_eq!(case("udp", "Tun", 443), ConnectionProtocol::Quic);
+        assert_eq!(case("udp", "Tun", 53), ConnectionProtocol::Dns);
+        assert_eq!(case("udp", "Tun", 3478), ConnectionProtocol::Udp);
+    }
+
+    #[test]
+    fn reorders_toggles_and_normalizes_dashboard_columns() {
+        let mut columns = crate::DashboardColumns::default();
+        assert!(columns.is_visible(crate::DashboardColumn::Host));
+        assert!(!columns.is_visible(crate::DashboardColumn::Outbound));
+
+        columns.toggle(crate::DashboardColumn::Outbound);
+        assert!(columns.is_visible(crate::DashboardColumn::Outbound));
+        columns.toggle(crate::DashboardColumn::Host);
+        assert!(columns.is_visible(crate::DashboardColumn::Host));
+
+        columns.move_column(
+            crate::DashboardColumn::Host,
+            crate::DashboardColumn::Started,
+        );
+        assert_eq!(columns.order.first(), Some(&crate::DashboardColumn::Host));
+
+        let repaired = crate::DashboardColumns {
+            order: vec![crate::DashboardColumn::Host, crate::DashboardColumn::Host],
+            hidden: vec![crate::DashboardColumn::Host, crate::DashboardColumn::Rule],
+        }
+        .normalized();
+        assert_eq!(repaired.order.len(), crate::DashboardColumn::ALL.len());
+        assert!(repaired.is_visible(crate::DashboardColumn::Host));
+        assert!(!repaired.is_visible(crate::DashboardColumn::Rule));
     }
 }

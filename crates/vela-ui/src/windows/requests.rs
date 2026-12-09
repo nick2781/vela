@@ -5,26 +5,30 @@ use super::{
     sidebar_control, t,
 };
 use crate::stores::AppStores;
-use browser::{DetailedColumns, Facet, Scope, elapsed};
+use browser::{DetailedColumns, Facet, Scope, column_label, elapsed};
 use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
         resizable::{h_resizable, resizable_panel, v_resizable},
     },
     prelude::FluentBuilder as _,
     *,
 };
 use std::{ops::Range, sync::Arc};
-use vela_domain::{AppCommand, Connection, ConnectionQuery, ConnectionRow, ConnectionSnapshot};
+use vela_domain::{
+    AppCommand, Connection, ConnectionQuery, ConnectionRow, ConnectionSnapshot, DashboardColumn,
+    DashboardColumns,
+};
 
 pub(super) struct RequestsView {
     stores: AppStores,
     selected: Option<String>,
     dashboard: bool,
+    columns: DashboardColumns,
     scope: Scope,
     facet: Facet,
     group: Option<String>,
@@ -51,6 +55,7 @@ impl RequestsView {
             stores,
             selected: None,
             dashboard: false,
+            columns: DashboardColumns::default(),
             scope: Scope::Active,
             facet: Facet::default(),
             group: None,
@@ -65,12 +70,81 @@ impl RequestsView {
     }
 
     pub(super) fn dashboard(stores: AppStores, cx: &mut Context<Self>) -> Self {
+        let columns = super::dashboard::current_dashboard_columns(cx).unwrap_or_else(|| {
+            stores
+                .settings
+                .read(cx)
+                .snapshot
+                .dashboard
+                .as_ref()
+                .map(|placement| placement.columns.clone().normalized())
+                .unwrap_or_default()
+        });
         Self {
             dashboard: true,
+            columns,
             scope: Scope::Recent,
             show_facets: true,
             ..Self::new(stores, cx)
         }
+    }
+
+    pub(super) fn toggle_column(&mut self, column: DashboardColumn, cx: &mut Context<Self>) {
+        self.columns.toggle(column);
+        super::dashboard::remember_dashboard_columns(self.columns.clone(), cx);
+        cx.notify();
+    }
+
+    pub(super) fn move_column(
+        &mut self,
+        from: DashboardColumn,
+        to: DashboardColumn,
+        cx: &mut Context<Self>,
+    ) {
+        if from == to {
+            return;
+        }
+        self.columns.move_column(from, to);
+        super::dashboard::remember_dashboard_columns(self.columns.clone(), cx);
+        cx.notify();
+    }
+
+    pub(super) fn reset_columns(&mut self, cx: &mut Context<Self>) {
+        self.columns = DashboardColumns::default();
+        super::dashboard::remember_dashboard_columns(self.columns.clone(), cx);
+        cx.notify();
+    }
+
+    pub(super) fn columns_menu(
+        view: Entity<Self>,
+        locale: Locale,
+        mut menu: PopupMenu,
+        cx: &App,
+    ) -> PopupMenu {
+        let columns = view.read(cx).columns.clone().normalized();
+        let owner = view.downgrade();
+        for &col in &columns.order {
+            let checked = columns.is_visible(col);
+            let toggle_owner = owner.clone();
+            menu = menu.item(
+                PopupMenuItem::new(column_label(col, locale))
+                    .checked(checked)
+                    .disabled(col.pinned())
+                    .on_click(move |_, _, cx| {
+                        let _ = toggle_owner.update(cx, |view, cx| view.toggle_column(col, cx));
+                    }),
+            );
+        }
+        let reset_owner = owner;
+        let is_default = columns == DashboardColumns::default();
+        menu.item(PopupMenuItem::separator()).item(
+            PopupMenuItem::new(t(locale, Text::ResetColumns))
+                .icon(IconName::RotateCw)
+                .disabled(is_default)
+                .on_click(move |_, _, cx| {
+                    let _ = reset_owner.update(cx, |view, cx| view.reset_columns(cx));
+                }),
+        )
     }
 
     pub(super) fn set_recent(&mut self, recent: bool, cx: &mut Context<Self>) {
@@ -389,82 +463,104 @@ impl Render for RequestsView {
             .then(|| browser::facets(self, snapshot.clone(), total, locale, cx));
         let owner = cx.entity().downgrade();
         let dashboard = self.dashboard;
+        let detailed_columns = DetailedColumns::new(&self.columns);
         let list = container_query(move |size, _, cx| {
             let columns = Columns::new(size.width);
-            let detailed = DetailedColumns::new(size.width);
-            column()
-                .gap_0()
-                .size_full()
-                .child(if dashboard {
-                    detailed.header(locale, cx)
-                } else {
-                    columns.header(locale, cx)
-                })
-                .child(if count == 0 {
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(muted(
-                            t(
-                                locale,
-                                if total == 0 {
-                                    Text::NoRequests
-                                } else {
-                                    Text::NoRequestMatches
-                                },
-                            ),
-                            cx,
-                        ))
-                        .into_any_element()
-                } else {
-                    uniform_list("requests", count, move |range: Range<usize>, _, cx| {
-                        range
-                            .filter_map(|index| {
-                                let item = *rows.get(index)?;
-                                Some((index, item.get(&snapshot)?, item.is_closed()))
-                            })
-                            .map(|(index, connection, closed)| {
-                                let id = connection.id.clone();
-                                let view = owner.clone();
-                                let selected = selected_id.as_ref() == Some(&id);
-                                let hover = cx.theme().list_hover;
-                                let item = if dashboard {
-                                    detailed.request(
-                                        connection,
-                                        closed,
-                                        index,
-                                        selected,
-                                        snapshot.observed_at_ms,
-                                        cx,
-                                    )
-                                } else {
-                                    columns.connection(connection, index, selected, closed, cx)
-                                };
-                                item.cursor_pointer()
-                                    .when(!dashboard, |item| {
-                                        item.hover(
-                                            move |row| {
-                                                if selected { row } else { row.bg(hover) }
-                                            },
-                                        )
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        let _ = view.update(cx, |view, cx| {
-                                            view.selected = Some(id.clone());
-                                            cx.notify();
-                                        });
-                                    })
-                                    .test_support()
-                            })
-                            .collect::<Vec<_>>()
-                    })
+            let detailed = detailed_columns.clone();
+            let header_el = if dashboard {
+                detailed.header(owner.clone(), locale, cx)
+            } else {
+                columns.header(locale, cx).into_any_element()
+            };
+            let body_el = if count == 0 {
+                div()
                     .flex_1()
-                    .min_h_0()
-                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(muted(
+                        t(
+                            locale,
+                            if total == 0 {
+                                Text::NoRequests
+                            } else {
+                                Text::NoRequestMatches
+                            },
+                        ),
+                        cx,
+                    ))
                     .into_any_element()
+            } else {
+                let detailed_rows = detailed.clone();
+                uniform_list("requests", count, move |range: Range<usize>, _, cx| {
+                    range
+                        .filter_map(|index| {
+                            let item = *rows.get(index)?;
+                            Some((index, item.get(&snapshot)?, item.is_closed()))
+                        })
+                        .map(|(index, connection, closed)| {
+                            let id = connection.id.clone();
+                            let view = owner.clone();
+                            let selected = selected_id.as_ref() == Some(&id);
+                            let hover = cx.theme().list_hover;
+                            let item = if dashboard {
+                                detailed_rows.request(
+                                    connection,
+                                    closed,
+                                    index,
+                                    selected,
+                                    snapshot.observed_at_ms,
+                                    cx,
+                                )
+                            } else {
+                                columns.connection(connection, index, selected, closed, cx)
+                            };
+                            item.cursor_pointer()
+                                .when(!dashboard, |item| {
+                                    item.hover(
+                                        move |row| {
+                                            if selected { row } else { row.bg(hover) }
+                                        },
+                                    )
+                                })
+                                .on_click(move |_, _, cx| {
+                                    let _ = view.update(cx, |view, cx| {
+                                        view.selected = Some(id.clone());
+                                        cx.notify();
+                                    });
+                                })
+                                .test_support()
+                        })
+                        .collect::<Vec<_>>()
                 })
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .into_any_element()
+            };
+            if dashboard {
+                let table_width = detailed.min_width().max(size.width);
+                div()
+                    .id("dashboard-requests-xscroll")
+                    .size_full()
+                    .overflow_x_scroll()
+                    .child(
+                        column()
+                            .gap_0()
+                            .w(table_width)
+                            .h_full()
+                            .child(header_el)
+                            .child(body_el),
+                    )
+                    .into_any_element()
+            } else {
+                column()
+                    .gap_0()
+                    .size_full()
+                    .child(header_el)
+                    .child(body_el)
+                    .into_any_element()
+            }
         });
         let body = match inspector {
             Some(inspector) if dashboard && window.viewport_size().width < px(880.) => {
@@ -802,7 +898,16 @@ fn inspector(
                                 },
                             )),
                     )
-                    .child(muted(connection.network.to_uppercase(), cx).text_size(px(13.))),
+                    .child({
+                        let protocol = connection.protocol().label();
+                        let transport = connection.network.trim().to_uppercase();
+                        let label = if transport.is_empty() || transport == protocol {
+                            protocol.to_owned()
+                        } else {
+                            format!("{protocol} · {transport}")
+                        };
+                        muted(label, cx).text_size(px(13.))
+                    }),
             )
             .child(
                 row()

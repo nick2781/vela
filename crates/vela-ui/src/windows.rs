@@ -1045,7 +1045,7 @@ impl Render for PageView {
                     let focus_editor = editor.clone();
                     let edit_id = profile.id.clone();
                     let mut profile_card = card(cx)
-                        .p_2()
+                        .p_3()
                         .gap_2()
                         .when(editing, |card| card.border_color(cx.theme().primary))
                         .child(
@@ -1053,7 +1053,8 @@ impl Render for PageView {
                                 .child(
                                     Button::new(("profile-edit", index))
                                         .ghost()
-                                        .small()
+                                        .text_size(px(15.))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .overflow_hidden()
                                         .icon(IconName::FileText)
                                         .label(profile.name.clone())
@@ -1070,7 +1071,7 @@ impl Render for PageView {
                                 )
                                 .child(
                                     Button::new(("activate", index))
-                                        .xsmall()
+                                        .small()
                                         .ghost()
                                         .icon(if selected {
                                             IconName::CircleCheck
@@ -1103,19 +1104,26 @@ impl Render for PageView {
                                         }),
                                 ),
                         );
-                    profile_card = profile_card.child(muted(profile.source.clone(), cx).truncate());
+                    profile_card = profile_card.child(
+                        muted(profile.source.clone(), cx)
+                            .text_size(px(13.5))
+                            .truncate(),
+                    );
                     if let Some(usage) = &profile.subscription {
                         profile_card = profile_card.child(
                             row()
-                                .child(muted(t(locale, Text::Usage), cx))
-                                .child(data_text(
-                                    format!(
-                                        "{} / {}",
-                                        bytes(usage.upload.saturating_add(usage.download)),
-                                        usage.total.map_or("—".into(), bytes)
-                                    ),
-                                    cx,
-                                )),
+                                .child(muted(t(locale, Text::Usage), cx).text_size(px(13.5)))
+                                .child(
+                                    data_text(
+                                        format!(
+                                            "{} / {}",
+                                            bytes(usage.upload.saturating_add(usage.download)),
+                                            usage.total.map_or("—".into(), bytes)
+                                        ),
+                                        cx,
+                                    )
+                                    .text_size(px(14.)),
+                                ),
                         );
                     }
                     let stores = self.stores.clone();
@@ -1135,7 +1143,7 @@ impl Render for PageView {
                         .child(
                             Button::new(("rename", index))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(IconName::Pencil)
                                 .tooltip(t(locale, Text::Rename))
                                 .accessibility_label(t(locale, Text::Rename))
@@ -1152,7 +1160,7 @@ impl Render for PageView {
                         .child(
                             Button::new(("export-profile", index))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(IconName::Upload)
                                 .tooltip(t(locale, Text::ExportProfile))
                                 .accessibility_label(t(locale, Text::ExportProfile))
@@ -1197,7 +1205,7 @@ impl Render for PageView {
                         .child(
                             Button::new(("reset-overrides", index))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(IconName::RotateCw)
                                 .tooltip(t(locale, Text::ResetOverrides))
                                 .accessibility_label(t(locale, Text::ResetOverrides))
@@ -1218,7 +1226,7 @@ impl Render for PageView {
                         actions = actions.child(
                             Button::new(("refresh-profile", index))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(IconName::RefreshCw)
                                 .tooltip(t(locale, Text::Refresh))
                                 .accessibility_label(t(locale, Text::Refresh))
@@ -1237,7 +1245,7 @@ impl Render for PageView {
                         actions = actions.child(
                             Button::new(("remove-profile", index))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(IconName::Trash)
                                 .tooltip(t(locale, Text::Remove))
                                 .accessibility_label(t(locale, Text::Remove))

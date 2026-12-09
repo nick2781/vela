@@ -236,7 +236,7 @@ impl RulesView {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_sm()
+                    .text_size(px(15.))
                     .child(t(locale, Text::RuleTester)),
             )
             .child(
@@ -301,7 +301,7 @@ fn result_line(label: Text, rule: &Rule, locale: Locale, cx: &App) -> Div {
             row()
                 .flex_wrap()
                 .min_w_0()
-                .text_sm()
+                .text_size(px(14.5))
                 .child(
                     div()
                         .text_color(cx.theme().accent_foreground)
@@ -325,6 +325,7 @@ impl Render for RulesView {
             tabs = tabs.child(
                 Button::new(("rules-tab", i))
                     .small()
+                    .text_size(px(14.))
                     .label(t(locale, label))
                     .selected(selected)
                     .custom(control(cx, selected, cx.theme().accent_foreground))
@@ -647,16 +648,16 @@ fn rule_row(kind: String, target: String, policy: String, header: bool, cx: &App
         data_text(target, cx).flex_1().min_w_0().truncate()
     };
     row()
-        .h(px(33.))
+        .h(px(38.))
         .w_full()
         .px_3()
-        .text_size(px(13.5))
+        .text_size(px(if header { 13.5 } else { 14.5 }))
         .flex_none()
-        .child(div().w(px(148.)).truncate().child(kind))
+        .child(div().w(px(154.)).truncate().child(kind))
         .child(destination)
         .child(
             div()
-                .w(px(148.))
+                .w(px(154.))
                 .truncate()
                 .text_color(policy_color)
                 .when(!header, |cell| cell.font_weight(FontWeight::MEDIUM))
@@ -805,7 +806,7 @@ impl Render for ProvidersView {
                                             ),
                                             cx,
                                         )
-                                        .text_size(px(12.))
+                                        .text_size(px(13.))
                                         .text_color(cx.theme().muted_foreground)
                                         .truncate(),
                                     );
@@ -860,9 +861,9 @@ impl Render for ProvidersView {
 
 fn provider_row() -> Div {
     row()
-        .h(px(46.))
+        .h(px(52.))
         .w_full()
         .px_3()
-        .text_size(px(13.5))
+        .text_size(px(14.5))
         .flex_none()
 }

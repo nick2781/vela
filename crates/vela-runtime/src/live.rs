@@ -1164,11 +1164,13 @@ impl Live {
     }
 
     async fn remember_dashboard(&mut self, placement: DashboardPlacement) -> Result<(), VelaError> {
-        if self.settings.dashboard == Some(placement) {
+        let placement = placement.normalized();
+        if self.settings.dashboard.as_ref() == Some(&placement) {
             return Ok(());
         }
+        let to_write = placement.clone();
         let repo = self.repo.clone();
-        disk(move || repo.remember_dashboard(placement)).await?;
+        disk(move || repo.remember_dashboard(to_write)).await?;
         self.settings.dashboard = Some(placement);
         self.publish_settings();
         Ok(())
@@ -2046,8 +2048,9 @@ mod tests {
             origin: [98.0, 112.5],
             size: [980.0, 720.0],
             pinned: true,
+            columns: Default::default(),
         };
-        handle.send(AppCommand::RememberDashboard(placement))?;
+        handle.send(AppCommand::RememberDashboard(placement.clone()))?;
         tokio::time::timeout(Duration::from_secs(3), handle.shutdown()).await?;
         assert_eq!(
             ProfileRepository::open(root)?.dashboard_placement(),

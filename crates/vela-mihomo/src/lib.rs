@@ -67,12 +67,20 @@ impl MockSource {
                 )
                 .ok()
                 .map(client::connection_start);
+                let (port, network, inbound) = match i {
+                    1 | 10 => (80, "TCP", "HTTP"),
+                    4 | 13 => (5223, "TCP", "Tun"),
+                    8 => (443, "UDP", "Tun"),
+                    12 => (53, "UDP", "Tun"),
+                    15 => (3478, "UDP", "Tun"),
+                    _ => (443, "TCP", "HTTPS"),
+                };
                 let mut connection = Connection {
                     id,
                     host: host.into(),
-                    port: 443,
-                    network: if matches!(i, 8 | 15) { "UDP" } else { "TCP" }.into(),
-                    inbound: "SOCKS5".into(),
+                    port,
+                    network: network.into(),
+                    inbound: inbound.into(),
                     process: process.into(),
                     rule: "DomainSuffix".into(),
                     rule_payload: host.into(),

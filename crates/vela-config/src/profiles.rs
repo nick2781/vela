@@ -306,12 +306,14 @@ impl ProfileRepository {
         serde_json::from_slice::<DashboardPlacement>(&bytes)
             .ok()
             .filter(|placement| placement.valid())
+            .map(DashboardPlacement::normalized)
     }
 
     pub fn remember_dashboard(&self, placement: DashboardPlacement) -> Result<(), VelaError> {
         if !placement.valid() {
             return Err(invalid("invalid dashboard placement"));
         }
+        let placement = placement.normalized();
         let data = serde_json::to_vec(&placement)
             .map_err(|_| invalid("cannot save dashboard placement"))?;
         write_atomic(&self.root.join("dashboard.json"), &data)

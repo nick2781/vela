@@ -14,13 +14,16 @@ use gpui_kit::{
     component::{
         ActiveTheme, Selectable, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
+        menu::DropdownMenu,
         resizable::{h_resizable, resizable_panel},
     },
     prelude::FluentBuilder as _,
     *,
 };
 use std::sync::Arc;
-use vela_domain::{AppCommand, ConnectionSnapshot, DashboardPlacement, TrafficRank};
+use vela_domain::{
+    AppCommand, ConnectionSnapshot, DashboardColumns, DashboardPlacement, TrafficRank,
+};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum DashboardTab {
@@ -74,12 +77,26 @@ struct DashboardState {
     bounds: Option<WindowBounds>,
     opening: bool,
     pinned: bool,
+    columns: DashboardColumns,
     tab: DashboardTab,
     traffic_dimension: TrafficDimension,
     external_launcher: Option<Arc<dyn Fn(Option<String>) -> bool + Send + Sync>>,
     external_open_check: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 impl Global for DashboardState {}
+
+pub(super) fn current_dashboard_columns(cx: &App) -> Option<DashboardColumns> {
+    cx.try_global::<DashboardState>()
+        .map(|state| state.columns.clone().normalized())
+}
+
+pub(super) fn remember_dashboard_columns(columns: DashboardColumns, cx: &mut App) {
+    let columns = columns.normalized();
+    if cx.has_global::<DashboardState>() {
+        cx.global_mut::<DashboardState>().columns = columns;
+    }
+    save_dashboard_placement(cx);
+}
 
 pub fn set_dashboard_external_hooks(
     launcher: Arc<dyn Fn(Option<String>) -> bool + Send + Sync>,
@@ -124,26 +141,32 @@ fn open_dashboard_with_process(process: Option<String>, cx: &mut App) {
     }
     if !cx.has_global::<DashboardState>() {
         let stores = cx.global::<AppStores>();
-        let placement = stores.settings.read(cx).snapshot.dashboard;
-        let (bounds, pinned) = placement.map_or((None, false), |placement| {
-            let position = point(px(placement.origin[0]), px(placement.origin[1]));
-            let rectangle = Bounds {
-                origin: position,
-                size: size(px(placement.size[0]), px(placement.size[1])),
-            };
-            let title_center = point(position.x + rectangle.size.width / 2., position.y + px(20.));
-            let visible = cx
-                .displays()
-                .iter()
-                .any(|display| display.bounds().contains(&title_center));
-            (
-                visible.then_some(WindowBounds::Windowed(rectangle)),
-                placement.pinned,
-            )
-        });
+        let placement = stores.settings.read(cx).snapshot.dashboard.clone();
+        let (bounds, pinned, columns) = placement.map_or_else(
+            || (None, false, DashboardColumns::default()),
+            |placement| {
+                let position = point(px(placement.origin[0]), px(placement.origin[1]));
+                let rectangle = Bounds {
+                    origin: position,
+                    size: size(px(placement.size[0]), px(placement.size[1])),
+                };
+                let title_center =
+                    point(position.x + rectangle.size.width / 2., position.y + px(20.));
+                let visible = cx
+                    .displays()
+                    .iter()
+                    .any(|display| display.bounds().contains(&title_center));
+                (
+                    visible.then_some(WindowBounds::Windowed(rectangle)),
+                    placement.pinned,
+                    placement.columns.normalized(),
+                )
+            },
+        );
         cx.set_global(DashboardState {
             bounds,
             pinned,
+            columns,
             ..Default::default()
         });
     }
@@ -209,6 +232,7 @@ fn remember_window(window: &mut Window, cx: &mut App) {
         origin: [bounds.origin.x.into(), bounds.origin.y.into()],
         size: [bounds.size.width.into(), bounds.size.height.into()],
         pinned: state.pinned,
+        columns: state.columns.clone().normalized(),
     };
     if placement.valid() {
         let stores = cx.global::<AppStores>();
@@ -645,6 +669,7 @@ impl Render for DashboardWindow {
             )
             .child(sidebar_content);
 
+        let requests_for_columns = self.requests.clone();
         let requests_for_inspector = self.requests.clone();
         let requests_for_pause = self.requests.clone();
         let requests_for_clear = self.requests.clone();
@@ -677,15 +702,32 @@ impl Render for DashboardWindow {
                 )
             })
             .when(on_requests, |bar| {
-                let label = t(locale, Text::ToggleInspector);
+                let columns_label = t(locale, Text::Columns);
+                let inspector_label = t(locale, Text::ToggleInspector);
                 bar.child(
+                    Button::new("dashboard-columns-menu")
+                        .small()
+                        .ghost()
+                        .icon(IconName::Columns3Cog)
+                        .tooltip(columns_label)
+                        .accessibility_label(columns_label)
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                            RequestsView::columns_menu(
+                                requests_for_columns.clone(),
+                                locale,
+                                menu,
+                                cx,
+                            )
+                        }),
+                )
+                .child(
                     Button::new("dashboard-inspector-toggle")
                         .small()
                         .ghost()
                         .selected(inspector_open)
                         .icon(IconName::PanelRight)
-                        .tooltip(label)
-                        .accessibility_label(label)
+                        .tooltip(inspector_label)
+                        .accessibility_label(inspector_label)
                         .on_click(move |_, _, cx| {
                             requests_for_inspector
                                 .update(cx, |requests, cx| requests.toggle_inspector(cx));

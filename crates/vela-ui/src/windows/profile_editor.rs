@@ -647,7 +647,7 @@ impl Render for ProfileEditorView {
         let mut toolbar = row()
             .min_w_0()
             .px_3()
-            .py_1p5()
+            .py_2()
             .gap_1p5()
             .bg(cx.theme().tab_bar)
             .child(
@@ -655,17 +655,17 @@ impl Render for ProfileEditorView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_sm()
+                    .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(workspace.name.clone()),
             );
         if let Some(notice) = self.notice {
             toolbar = toolbar.child(
                 div()
-                    .max_w(px(180.))
+                    .max_w(px(200.))
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.))
+                    .text_size(px(13.))
                     .text_color(cx.theme().muted_foreground)
                     .child(t(locale, notice)),
             );
@@ -674,7 +674,7 @@ impl Render for ProfileEditorView {
         toolbar = toolbar
             .child(
                 Button::new("editor-import-document")
-                    .xsmall()
+                    .small()
                     .ghost()
                     .icon(IconName::Download)
                     .tooltip(t(locale, Text::ImportDocument))
@@ -684,7 +684,7 @@ impl Render for ProfileEditorView {
             )
             .child(
                 Button::new("editor-export-document")
-                    .xsmall()
+                    .small()
                     .ghost()
                     .icon(IconName::Upload)
                     .tooltip(t(locale, Text::ExportDocument))
@@ -694,7 +694,7 @@ impl Render for ProfileEditorView {
             )
             .child(
                 Button::new("editor-clear-document")
-                    .xsmall()
+                    .small()
                     .ghost()
                     .icon(IconName::Trash)
                     .tooltip(t(locale, Text::ClearTab))
@@ -704,7 +704,7 @@ impl Render for ProfileEditorView {
             )
             .child(
                 Button::new("editor-reload-source")
-                    .xsmall()
+                    .small()
                     .ghost()
                     .icon(IconName::RefreshCw)
                     .tooltip(t(locale, Text::ReloadSource))
@@ -715,7 +715,7 @@ impl Render for ProfileEditorView {
             )
             .child(
                 Button::new("editor-revert")
-                    .xsmall()
+                    .small()
                     .ghost()
                     .icon(IconName::Undo)
                     .tooltip(t(locale, Text::RevertDocument))
@@ -724,7 +724,7 @@ impl Render for ProfileEditorView {
             )
             .child(
                 Button::new("editor-save")
-                    .xsmall()
+                    .small()
                     .primary()
                     .icon(IconName::Save)
                     .tooltip(t(locale, Text::Save))
@@ -762,7 +762,8 @@ impl Render for ProfileEditorView {
             };
             tabs = tabs.child(
                 Button::new(("profile-editor-tab", index))
-                    .xsmall()
+                    .small()
+                    .text_size(px(13.5))
                     .label(label)
                     .selected(selected)
                     .custom(control(cx, selected, cx.theme().accent_foreground))
@@ -782,7 +783,8 @@ impl Render for ProfileEditorView {
                 let selected = self.global == global;
                 scopes = scopes.child(
                     Button::new(id)
-                        .xsmall()
+                        .small()
+                        .text_size(px(13.))
                         .label(t(locale, label))
                         .selected(selected)
                         .custom(control(cx, selected, cx.theme().accent_foreground))
@@ -818,7 +820,6 @@ impl Render for ProfileEditorView {
                 .child(if let Some(editor) = editor {
                     Editor::new(&editor)
                         .h(relative(1.))
-                        .small()
                         .font_features(tabular_figures())
                         .bordered(false)
                         .readonly(document.is_none() || self.busy)

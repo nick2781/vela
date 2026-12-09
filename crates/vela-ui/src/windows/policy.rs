@@ -92,8 +92,9 @@ impl PolicyView {
             .gap_2()
             .child(
                 Button::new(SharedString::from(format!("policy-group-{}", group.name)))
-                    .small()
                     .ghost()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .icon(if collapsed {
                         IconName::ChevronRight
                     } else {
@@ -107,18 +108,14 @@ impl PolicyView {
                         cx.notify();
                     })),
             )
-            .child(
-                muted(group.kind.clone(), cx)
-                    .text_size(px(12.5))
-                    .flex_none(),
-            )
+            .child(muted(group.kind.clone(), cx).text_size(px(13.)).flex_none())
             .child(div().flex_1().min_w(px(8.)))
             .child(
                 div()
                     .min_w_0()
-                    .max_w(px(280.))
+                    .max_w(px(300.))
                     .truncate()
-                    .text_size(px(13.))
+                    .text_size(px(14.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(cx.theme().accent_foreground)
                     .child(chain),
@@ -153,6 +150,7 @@ impl Render for PolicyView {
             tabs = tabs.child(
                 Button::new(("policy-tab", index))
                     .small()
+                    .text_size(px(14.))
                     .label(t(locale, label))
                     .selected(selected)
                     .custom(control(cx, selected, cx.theme().accent_foreground))
@@ -395,12 +393,12 @@ fn node_card(
         .delay_ms
         .map_or("—".into(), |delay| format!("{delay} ms"));
     row()
-        .gap_1()
-        .w(px(if compact { 196. } else { 244. }))
+        .gap_1p5()
+        .w(px(if compact { 212. } else { 264. }))
         .max_w_full()
         .overflow_hidden()
-        .p_1()
-        .rounded(px(6.))
+        .p_1p5()
+        .rounded(px(7.))
         .border_1()
         .border_color(if selected {
             cx.theme().primary
@@ -420,8 +418,9 @@ fn node_card(
                 .overflow_hidden()
                 .child(
                     Button::new(SharedString::from(format!("policy-node-{key}")))
-                        .small()
                         .ghost()
+                        .text_size(px(14.5))
+                        .font_weight(FontWeight::MEDIUM)
                         .w_full()
                         .overflow_hidden()
                         .disabled(!ready && !selected)
@@ -433,7 +432,7 @@ fn node_card(
                 .when(!compact, |body| {
                     body.child(
                         muted(node.protocol.clone(), cx)
-                            .text_size(px(12.))
+                            .text_size(px(13.))
                             .px_2()
                             .truncate(),
                     )
@@ -442,19 +441,19 @@ fn node_card(
         .child(
             data_text(delay, cx)
                 .flex_none()
-                .min_w(px(58.))
+                .min_w(px(62.))
                 .px_2()
                 .py_0p5()
                 .rounded(px(5.))
                 .bg(delay_style.opacity(0.13))
                 .text_right()
-                .text_size(px(12.5))
+                .text_size(px(13.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(delay_style),
         )
         .child(
             Button::new(SharedString::from(format!("policy-delay-{key}")))
-                .xsmall()
+                .small()
                 .ghost()
                 .icon(IconName::Zap)
                 .tooltip(t(locale, Text::TestDelay))

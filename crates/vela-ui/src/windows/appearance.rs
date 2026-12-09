@@ -5,6 +5,7 @@ use gpui_kit::{
     component::{
         ActiveTheme, Disableable, Icon, InteractiveElementExt as _, Selectable, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
+        switch::Switch,
         theme::{Theme, ThemeMode, ThemeRegistry},
     },
     prelude::FluentBuilder as _,
@@ -119,54 +120,30 @@ pub(super) fn desktop_controls(
             column()
                 .gap_0()
                 .child(
-                    setting_row(t(locale, Text::KeepRunning), cx).child(setting_button(
+                    setting_row(t(locale, Text::KeepRunning), cx).child(setting_switch(
                         "desktop-background",
-                        t(
-                            locale,
-                            if settings.keep_running {
-                                Text::On
-                            } else {
-                                Text::Off
-                            },
-                        ),
+                        t(locale, Text::KeepRunning),
                         settings.keep_running,
-                        DesktopSetting::KeepRunning(!settings.keep_running),
+                        DesktopSetting::KeepRunning,
                         stores,
-                        cx,
                     )),
                 )
                 .child(
-                    setting_row(t(locale, Text::MenuBarRates), cx).child(setting_button(
+                    setting_row(t(locale, Text::MenuBarRates), cx).child(setting_switch(
                         "desktop-menu-rates",
-                        t(
-                            locale,
-                            if settings.menu_bar_rates {
-                                Text::On
-                            } else {
-                                Text::Off
-                            },
-                        ),
+                        t(locale, Text::MenuBarRates),
                         settings.menu_bar_rates,
-                        DesktopSetting::MenuBarRates(!settings.menu_bar_rates),
+                        DesktopSetting::MenuBarRates,
                         stores,
-                        cx,
                     )),
                 )
                 .child(
-                    setting_row(t(locale, Text::HideDock), cx).child(setting_button(
+                    setting_row(t(locale, Text::HideDock), cx).child(setting_switch(
                         "desktop-hide-dock",
-                        t(
-                            locale,
-                            if settings.hide_dock {
-                                Text::On
-                            } else {
-                                Text::Off
-                            },
-                        ),
+                        t(locale, Text::HideDock),
                         settings.hide_dock,
-                        DesktopSetting::HideDock(!settings.hide_dock),
+                        DesktopSetting::HideDock,
                         stores,
-                        cx,
                     )),
                 ),
         );
@@ -174,14 +151,28 @@ pub(super) fn desktop_controls(
     panel
 }
 
+fn setting_switch(
+    id: impl Into<ElementId>,
+    aria_label: &'static str,
+    checked: bool,
+    setting: fn(bool) -> DesktopSetting,
+    stores: &AppStores,
+) -> Switch {
+    let stores = stores.clone();
+    Switch::new(id)
+        .checked(checked)
+        .accessibility_label(aria_label)
+        .on_click(move |next, _, cx| stores.send(AppCommand::UpdateDesktop(setting(*next)), cx))
+}
+
 fn setting_row(label: &str, cx: &App) -> Div {
     row()
         .flex_wrap()
         .justify_between()
         .gap_3()
-        .min_h(px(40.))
+        .min_h(px(42.))
         .py_1p5()
-        .text_sm()
+        .text_size(px(14.))
         .border_t_1()
         .border_color(cx.theme().border)
         .child(div().min_w_0().child(label.to_owned()))
@@ -234,14 +225,12 @@ pub(super) fn login_controls(
             )
             .child(
                 controls.child(
-                    Button::new("login-item")
-                        .small()
-                        .label(t(locale, if enabled { Text::On } else { Text::Off }))
-                        .selected(enabled)
-                        .custom(control(cx, enabled, cx.theme().accent_foreground))
+                    Switch::new("login-item")
+                        .checked(enabled)
+                        .accessibility_label(t(locale, Text::LoginItem))
                         .disabled(busy || status == LoginItemStatus::Unavailable)
-                        .on_click(move |_, _, cx| {
-                            toggle.send(AppCommand::SetLoginItem(!enabled), cx)
+                        .on_click(move |next, _, cx| {
+                            toggle.send(AppCommand::SetLoginItem(*next), cx)
                         }),
                 ),
             ),
@@ -266,13 +255,12 @@ pub(super) fn proxy_guard_controls(
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(t(locale, Text::SystemProxyGuard)),
                 )
-                .child(setting_button(
+                .child(setting_switch(
                     "desktop-proxy-guard",
-                    t(locale, if enabled { Text::On } else { Text::Off }),
+                    t(locale, Text::SystemProxyGuard),
                     enabled,
-                    DesktopSetting::SystemProxyGuard(!enabled),
+                    DesktopSetting::SystemProxyGuard,
                     stores,
-                    cx,
                 )),
         )
         .child(super::muted(

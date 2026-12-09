@@ -548,6 +548,7 @@ pub fn decode_connections(value: &Value) -> Result<Vec<Connection>, VelaError> {
             let host = m["host"]
                 .as_str()
                 .filter(|s| !s.is_empty())
+                .or_else(|| m["sniffHost"].as_str().filter(|s| !s.is_empty()))
                 .or_else(|| m["destinationIP"].as_str())
                 .unwrap_or_default()
                 .to_owned();

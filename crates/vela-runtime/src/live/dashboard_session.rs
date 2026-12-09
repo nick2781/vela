@@ -286,9 +286,11 @@ pub(crate) async fn run_dashboard_client(
                     }
                     RuntimeCommand::Action(AppCommand::RememberDashboard(placement)) => {
                         if placement.valid() {
+                            let saved = placement.normalized();
+                            let to_write = saved.clone();
                             let repo = repo.clone();
-                            let _ = disk(move || repo.remember_dashboard(placement)).await;
-                            settings.dashboard = Some(placement);
+                            let _ = disk(move || repo.remember_dashboard(to_write)).await;
+                            settings.dashboard = Some(saved);
                         }
                     }
                     RuntimeCommand::QueryDns { name, kind, reply } => {

@@ -6,7 +6,7 @@ mod desktop;
 mod network;
 mod network_tools;
 mod profile_editor;
-pub use connection_details::{ConnectionFacet, ConnectionRow, ConnectionStart};
+pub use connection_details::{ConnectionFacet, ConnectionProtocol, ConnectionRow, ConnectionStart};
 pub use connection_search::{ConnectionQuery, ConnectionSearch};
 pub use core::*;
 pub use desktop::*;
@@ -298,20 +298,163 @@ impl Default for SettingsSnapshot {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DashboardColumn {
+    Started,
+    Process,
+    Rule,
+    RulePayload,
+    Policy,
+    Outbound,
+    Upload,
+    Download,
+    Total,
+    Elapsed,
+    Protocol,
+    Inbound,
+    DestinationIp,
+    Source,
+    Host,
+}
+
+impl DashboardColumn {
+    pub const ALL: [Self; 15] = [
+        Self::Started,
+        Self::Process,
+        Self::Rule,
+        Self::RulePayload,
+        Self::Policy,
+        Self::Outbound,
+        Self::Upload,
+        Self::Download,
+        Self::Total,
+        Self::Elapsed,
+        Self::Protocol,
+        Self::Inbound,
+        Self::DestinationIp,
+        Self::Source,
+        Self::Host,
+    ];
+
+    pub const fn pinned(self) -> bool {
+        matches!(self, Self::Host)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DashboardColumns {
+    pub order: Vec<DashboardColumn>,
+    pub hidden: Vec<DashboardColumn>,
+}
+
+impl Default for DashboardColumns {
+    fn default() -> Self {
+        Self {
+            order: DashboardColumn::ALL.to_vec(),
+            hidden: vec![
+                DashboardColumn::RulePayload,
+                DashboardColumn::Outbound,
+                DashboardColumn::Total,
+                DashboardColumn::Inbound,
+                DashboardColumn::DestinationIp,
+                DashboardColumn::Source,
+            ],
+        }
+    }
+}
+
+impl DashboardColumns {
+    pub fn normalized(self) -> Self {
+        let mut order = Vec::with_capacity(DashboardColumn::ALL.len());
+        for column in self.order {
+            if !order.contains(&column) {
+                order.push(column);
+            }
+        }
+        for column in DashboardColumn::ALL {
+            if !order.contains(&column) {
+                order.push(column);
+            }
+        }
+        let mut hidden = Vec::new();
+        for column in self.hidden {
+            if !column.pinned() && !hidden.contains(&column) {
+                hidden.push(column);
+            }
+        }
+        Self { order, hidden }
+    }
+
+    pub fn is_visible(&self, column: DashboardColumn) -> bool {
+        column.pinned() || !self.hidden.contains(&column)
+    }
+
+    pub fn visible_columns(&self) -> Vec<DashboardColumn> {
+        let mut columns = Vec::with_capacity(DashboardColumn::ALL.len());
+        for &column in &self.order {
+            if !columns.contains(&column) && self.is_visible(column) {
+                columns.push(column);
+            }
+        }
+        for column in DashboardColumn::ALL {
+            if !columns.contains(&column) && self.is_visible(column) {
+                columns.push(column);
+            }
+        }
+        columns
+    }
+
+    pub fn toggle(&mut self, column: DashboardColumn) {
+        if column.pinned() {
+            return;
+        }
+        if let Some(index) = self.hidden.iter().position(|item| *item == column) {
+            self.hidden.remove(index);
+        } else {
+            self.hidden.push(column);
+        }
+    }
+
+    pub fn move_column(&mut self, from: DashboardColumn, to: DashboardColumn) {
+        if from == to {
+            return;
+        }
+        let normalized = std::mem::take(self).normalized();
+        *self = normalized;
+        let Some(from_index) = self.order.iter().position(|item| *item == from) else {
+            return;
+        };
+        let Some(to_index) = self.order.iter().position(|item| *item == to) else {
+            return;
+        };
+        let item = self.order.remove(from_index);
+        self.order.insert(to_index, item);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DashboardPlacement {
     pub origin: [f32; 2],
     pub size: [f32; 2],
     pub pinned: bool,
+    #[serde(default)]
+    pub columns: DashboardColumns,
 }
 
 impl DashboardPlacement {
-    pub fn valid(self) -> bool {
+    pub fn valid(&self) -> bool {
         self.origin
             .iter()
             .all(|value| value.is_finite() && value.abs() <= 32_768.0)
             && (760.0..=8192.0).contains(&self.size[0])
             && (620.0..=8192.0).contains(&self.size[1])
+    }
+
+    pub fn normalized(mut self) -> Self {
+        self.columns = self.columns.normalized();
+        self
     }
 }
 
