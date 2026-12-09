@@ -1,7 +1,9 @@
 use super::{
-    RequestsView, TelemetryPanel, bytes, column, control, data_text, muted,
+    DragBar, RequestsView, bytes, column, data_text, muted,
     network_tools::{DnsTools, Logs},
-    rate, row, segment_control, segment_group, status_dot, window_options,
+    rate, row, segment_control, segment_group, status_dot,
+    telemetry::TelemetryPanel,
+    window_options,
 };
 use crate::{
     i18n::{Locale, Text, t},
@@ -10,9 +12,11 @@ use crate::{
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Icon, Selectable, Sizable, TitleBar,
-        button::{Button, ButtonVariants},
+        ActiveTheme, Selectable, Sizable,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
+        resizable::{h_resizable, resizable_panel},
     },
+    prelude::FluentBuilder as _,
     *,
 };
 use vela_domain::{AppCommand, ConnectionSnapshot, DashboardPlacement, TrafficRank};
@@ -20,22 +24,20 @@ use vela_domain::{AppCommand, ConnectionSnapshot, DashboardPlacement, TrafficRan
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum DashboardTab {
     #[default]
-    Requests,
+    RecentRequests,
+    ActiveConnections,
     Traffic,
     Dns,
     Logs,
 }
 
 impl DashboardTab {
-    const ALL: [(Self, Text, IconName); 4] = [
-        (Self::Requests, Text::Requests, IconName::ArrowLeftRight),
-        (
-            Self::Traffic,
-            Text::TrafficStatistics,
-            IconName::ChartSpline,
-        ),
-        (Self::Dns, Text::DnsTools, IconName::Globe),
-        (Self::Logs, Text::Logs, IconName::SquareTerminal),
+    const ALL: [(Self, Text); 5] = [
+        (Self::RecentRequests, Text::RecentRequests),
+        (Self::ActiveConnections, Text::Active),
+        (Self::Traffic, Text::TrafficStatistics),
+        (Self::Dns, Text::DnsTools),
+        (Self::Logs, Text::Logs),
     ];
 }
 
@@ -148,9 +150,9 @@ fn select_pending_process(cx: &mut App) {
     if let Some(view) = state.view.as_ref().and_then(WeakEntity::upgrade)
         && let Some(process) = state.process_to_open.take()
     {
-        state.tab = DashboardTab::Requests;
+        state.tab = DashboardTab::ActiveConnections;
         view.update(cx, |view, cx| {
-            view.tab = DashboardTab::Requests;
+            view.tab = DashboardTab::ActiveConnections;
             view.requests
                 .update(cx, |requests, cx| requests.select_process(process, cx));
             cx.notify();
@@ -266,13 +268,11 @@ impl DashboardWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let requests = cx.new(|cx| RequestsView::dashboard(stores.clone(), cx));
         let subscriptions = vec![
             cx.observe(&stores.settings, |_, _, cx| cx.notify()),
-            cx.observe(&stores.connections, |this, _, cx| {
-                if this.tab == DashboardTab::Traffic {
-                    cx.notify();
-                }
-            }),
+            cx.observe(&stores.connections, |_, _, cx| cx.notify()),
+            cx.observe(&requests, |_, _, cx| cx.notify()),
             cx.observe_window_activation(window, |_, window, cx| {
                 crate::stores::record_window_activation(window, cx);
             }),
@@ -288,7 +288,7 @@ impl DashboardWindow {
         ];
         Self {
             telemetry: cx.new(|cx| TelemetryPanel::new(stores.clone(), true, cx)),
-            requests: cx.new(|cx| RequestsView::dashboard(stores.clone(), cx)),
+            requests,
             dns: cx.new(|cx| DnsTools::new(stores.clone(), cx)),
             logs: None,
             status: cx.new(|cx| DashboardStatus::new(stores.clone(), cx)),
@@ -443,15 +443,12 @@ impl Render for DashboardStatus {
         let telemetry = &self.stores.telemetry.read(cx).0;
         let theme = cx.theme();
         row()
-            .h(px(36.))
-            .flex_none()
-            .px_3p5()
+            .flex_1()
+            .min_w_0()
             .gap_3()
-            .border_t_1()
-            .border_color(theme.status_bar_border)
-            .bg(theme.status_bar)
-            .text_size(px(13.5))
+            .text_size(px(13.))
             .text_color(theme.muted_foreground)
+            .child(div().flex_1())
             .child(status_dot(state.connected, cx))
             .child(div().min_w_0().truncate().child(t(
                 locale,
@@ -463,7 +460,7 @@ impl Render for DashboardStatus {
                     Text::Disconnected
                 },
             )))
-            .child(div().flex_1())
+            .child(div().h(px(12.)).w(px(1.)).bg(theme.border))
             .child(
                 data_text(format!("↓ {}", rate(telemetry.traffic.download)), cx)
                     .text_color(theme.chart_1),
@@ -482,35 +479,203 @@ impl Render for DashboardStatus {
 }
 
 impl Render for DashboardWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.stores.locale(cx);
         let pinned = self.pinned;
-        let mut tabs = row()
-            .h(px(46.))
-            .flex_none()
-            .gap_2()
-            .px_3p5()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().title_bar);
-        for (index, (tab, label, icon)) in DashboardTab::ALL.into_iter().enumerate() {
+        let on_requests = matches!(
+            self.tab,
+            DashboardTab::RecentRequests | DashboardTab::ActiveConnections
+        );
+        let filter_input = on_requests.then(|| {
+            self.requests.update(cx, |requests, cx| {
+                requests.dashboard_filter_input(locale, window, cx)
+            })
+        });
+        let inspector_open = self.requests.read(cx).inspector_open();
+        let paused = self.requests.read(cx).is_paused();
+        let requests_for_sidebar = self.requests.clone();
+        let sidebar_content =
+            requests_for_sidebar.update(cx, |requests, cx| requests.dashboard_sidebar(locale, cx));
+        let logs_entity = (self.tab == DashboardTab::Logs).then(|| {
+            self.logs
+                .get_or_insert_with(|| cx.new(|cx| Logs::new(self.stores.clone(), cx)))
+                .clone()
+        });
+        let theme = cx.theme().clone();
+        let is_dark = theme.mode.is_dark();
+        let (strip_bg, strip_border, active_pill_bg, hover_pill_bg, divider_color) = if is_dark {
+            (
+                hsla(248. / 360., 0.06, 0.25, 1.),
+                hsla(248. / 360., 0.06, 0.34, 1.),
+                hsla(248. / 360., 0.06, 0.39, 1.),
+                hsla(248. / 360., 0.06, 0.31, 1.),
+                hsla(248. / 360., 0.06, 0.35, 1.),
+            )
+        } else {
+            (
+                theme.group_box,
+                theme.border,
+                hsla(0., 0., 0.91, 1.),
+                hsla(0., 0., 0.955, 1.),
+                theme.border,
+            )
+        };
+        let mut pill_tabs = row()
+            .h(px(34.))
+            .gap_0()
+            .px(px(3.))
+            .rounded_full()
+            .bg(strip_bg)
+            .border_1()
+            .border_color(strip_border)
+            .shadow_xs();
+        let selected_index = DashboardTab::ALL
+            .iter()
+            .position(|(tab, _)| *tab == self.tab);
+        for (index, (tab, label)) in DashboardTab::ALL.into_iter().enumerate() {
+            if index > 0 {
+                let adjacent_selected = selected_index == Some(index)
+                    || selected_index == Some(index.saturating_sub(1));
+                pill_tabs = pill_tabs.child(div().w(px(1.)).h(px(14.)).mx(px(1.)).flex_none().bg(
+                    if adjacent_selected {
+                        theme.transparent
+                    } else {
+                        divider_color
+                    },
+                ));
+            }
             let selected = self.tab == tab;
-            tabs = tabs.child(
+            let tab_variant = ButtonCustomVariant::new(cx)
+                .color(if selected {
+                    active_pill_bg
+                } else {
+                    theme.transparent
+                })
+                .foreground(if selected {
+                    theme.foreground
+                } else if is_dark {
+                    theme.foreground.opacity(0.88)
+                } else {
+                    theme.foreground
+                })
+                .hover_foreground(theme.foreground)
+                .hover(if selected {
+                    active_pill_bg
+                } else {
+                    hover_pill_bg
+                })
+                .active(active_pill_bg);
+            pill_tabs = pill_tabs.child(
                 Button::new(("dashboard-tab", index))
-                    .icon(icon)
-                    .text_size(px(14.))
-                    .custom(control(cx, selected, cx.theme().accent_foreground))
+                    .small()
+                    .h(px(28.))
+                    .px_3()
+                    .rounded_full()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .custom(tab_variant)
                     .label(t(locale, label))
                     .selected(selected)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.tab = tab;
                         cx.global_mut::<DashboardState>().tab = tab;
+                        if matches!(
+                            tab,
+                            DashboardTab::RecentRequests | DashboardTab::ActiveConnections
+                        ) {
+                            let recent = tab == DashboardTab::RecentRequests;
+                            view.requests
+                                .update(cx, |requests, cx| requests.set_recent(recent, cx));
+                        }
                         cx.notify();
                     })),
             );
         }
+
+        let left_sidebar = column()
+            .size_full()
+            .gap_0()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                DragBar::new("dashboard-sidebar-drag")
+                    .w_full()
+                    .h(px(46.))
+                    .flex_none(),
+            )
+            .child(sidebar_content);
+
+        let requests_for_inspector = self.requests.clone();
+        let requests_for_pause = self.requests.clone();
+        let requests_for_clear = self.requests.clone();
+
+        let top_toolbar = DragBar::new("dashboard-toolbar-drag")
+            .w_full()
+            .h(px(48.))
+            .flex_none()
+            .px_3p5()
+            .gap_2p5()
+            .border_b_1()
+            .border_color(theme.title_bar_border)
+            .bg(theme.title_bar)
+            .child(pill_tabs)
+            .child(div().flex_1().min_w(px(12.)))
+            .when_some(filter_input, |bar, input| {
+                bar.child(
+                    div()
+                        .w(px(176.))
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(px(7.))
+                        .hover(|s| s.bg(theme.list_hover.opacity(0.65)))
+                        .child(input),
+                )
+            })
+            .when(on_requests, |bar| {
+                let label = t(locale, Text::ToggleInspector);
+                bar.child(
+                    Button::new("dashboard-inspector-toggle")
+                        .small()
+                        .ghost()
+                        .selected(inspector_open)
+                        .icon(IconName::PanelRight)
+                        .tooltip(label)
+                        .accessibility_label(label)
+                        .on_click(move |_, _, cx| {
+                            requests_for_inspector
+                                .update(cx, |requests, cx| requests.toggle_inspector(cx));
+                        }),
+                )
+            })
+            .child(
+                Button::new("dashboard-pin")
+                    .small()
+                    .ghost()
+                    .selected(pinned)
+                    .icon(if pinned {
+                        IconName::PinOff
+                    } else {
+                        IconName::Pin
+                    })
+                    .tooltip(t(
+                        locale,
+                        if pinned {
+                            Text::UnpinDashboard
+                        } else {
+                            Text::PinDashboard
+                        },
+                    ))
+                    .on_click(move |_, window, cx| {
+                        cx.global_mut::<DashboardState>().bounds = Some(window.window_bounds());
+                        create_dashboard(!pinned, Some(window.window_handle()), cx);
+                    }),
+            );
+
         let content = match self.tab {
-            DashboardTab::Requests => self.requests.clone().into_any_element(),
+            DashboardTab::RecentRequests | DashboardTab::ActiveConnections => {
+                self.requests.clone().into_any_element()
+            }
             DashboardTab::Traffic => {
                 let mut dimensions = segment_group(cx);
                 for (index, (dimension, label)) in TrafficDimension::ALL.into_iter().enumerate() {
@@ -544,73 +709,74 @@ impl Render for DashboardWindow {
                 .p_3()
                 .child(self.dns.clone())
                 .into_any_element(),
-            DashboardTab::Logs => {
-                let logs = self
-                    .logs
-                    .get_or_insert_with(|| cx.new(|cx| Logs::new(self.stores.clone(), cx)));
-                column()
-                    .size_full()
-                    .min_h_0()
-                    .p_3()
-                    .child(logs.clone())
-                    .into_any_element()
-            }
+            DashboardTab::Logs => column()
+                .size_full()
+                .min_h_0()
+                .p_3()
+                .children(logs_entity)
+                .into_any_element(),
         };
-        column()
+
+        let bottom_bar = row()
+            .w_full()
+            .h(px(38.))
+            .flex_none()
+            .px_3()
+            .gap_2()
+            .border_t_1()
+            .border_color(theme.status_bar_border)
+            .bg(theme.status_bar)
+            .when(on_requests, |bar| {
+                bar.child(
+                    Button::new("dashboard-clear")
+                        .small()
+                        .label(t(locale, Text::Clear))
+                        .on_click(move |_, _, cx| {
+                            requests_for_clear
+                                .update(cx, |requests, cx| requests.clear_requests(cx));
+                        }),
+                )
+                .child(
+                    Button::new("dashboard-pause")
+                        .small()
+                        .selected(paused)
+                        .label(t(locale, if paused { Text::Resume } else { Text::Pause }))
+                        .on_click(move |_, _, cx| {
+                            requests_for_pause.update(cx, |requests, cx| requests.toggle_pause(cx));
+                        }),
+                )
+            })
+            .child(self.status.clone());
+
+        let right_pane = column()
             .size_full()
+            .min_w_0()
             .gap_0()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
+            .bg(theme.colors.list)
+            .text_color(theme.foreground)
+            .child(top_toolbar)
+            .child(column().gap_0().flex_1().min_h_0().child(content))
+            .child(bottom_bar);
+
+        let max_sidebar = (window.viewport_size().width * 0.34).clamp(px(190.), px(380.));
+        div()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
             .child(
-                TitleBar::new()
-                    .h(px(40.))
-                    .border_b_1()
-                    .border_color(cx.theme().title_bar_border)
+                h_resizable("dashboard-split")
                     .child(
-                        row()
-                            .w_full()
-                            .gap_2()
-                            .pr_2()
-                            .child(
-                                Icon::new(IconName::Gauge)
-                                    .small()
-                                    .text_color(cx.theme().chart_1),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(t(locale, Text::Dashboard)),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                Button::new("dashboard-pin")
-                                    .small()
-                                    .ghost()
-                                    .selected(pinned)
-                                    .icon(if pinned {
-                                        IconName::PinOff
-                                    } else {
-                                        IconName::Pin
-                                    })
-                                    .tooltip(t(
-                                        locale,
-                                        if pinned {
-                                            Text::UnpinDashboard
-                                        } else {
-                                            Text::PinDashboard
-                                        },
-                                    ))
-                                    .on_click(move |_, window, cx| {
-                                        cx.global_mut::<DashboardState>().bounds =
-                                            Some(window.window_bounds());
-                                        create_dashboard(!pinned, Some(window.window_handle()), cx);
-                                    }),
-                            ),
+                        resizable_panel()
+                            .size(px(214.))
+                            .fixed()
+                            .size_range(px(172.)..max_sidebar)
+                            .child(left_sidebar),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size_range(px(480.)..Pixels::MAX)
+                            .child(right_pane),
                     ),
             )
-            .child(tabs)
-            .child(column().gap_0().flex_1().min_h_0().child(content))
-            .child(self.status.clone())
     }
 }

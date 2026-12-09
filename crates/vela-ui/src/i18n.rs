@@ -292,6 +292,7 @@ labels! {
     OneMinute => ("1 min", "1 分钟"),
     FiveMinutes => ("5 min", "5 分钟"),
     FilterRequests => ("Search · host: process: rule: policy:", "筛选 · host: process: rule: policy:"),
+    FilterPlaceholder => ("Filter", "筛选"),
     ClearHistory => ("Clear history", "清空历史"),
     NoRequests => ("No requests", "暂无请求"),
     NoRequestMatches => ("No requests match the filter", "没有匹配的请求"),

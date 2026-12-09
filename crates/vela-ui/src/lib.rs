@@ -6,7 +6,7 @@ pub mod stores;
 mod windows;
 
 pub use windows::{
-    MainWindow, Page, RestartForAppUpdate, install_appearance, install_shortcuts, open_about,
-    open_dashboard, open_process_dashboard, open_update_check, save_dashboard_placement,
-    window_options,
+    MainWindow, Page, RestartForAppUpdate, dashboard_open, install_appearance, install_shortcuts,
+    open_about, open_dashboard, open_process_dashboard, open_update_check,
+    save_dashboard_placement, window_options,
 };

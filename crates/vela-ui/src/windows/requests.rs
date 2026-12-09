@@ -1,8 +1,8 @@
 mod browser;
 
 use super::{
-    Locale, Page, Text, bytes, column, control, data_text, muted, palette::NavigatePage, row,
-    segment_control, segment_group, t,
+    Locale, Text, bytes, column, control, data_text, muted, row, segment_control, segment_group,
+    sidebar_control, t,
 };
 use crate::stores::AppStores;
 use browser::{DetailedColumns, Facet, Scope, elapsed};
@@ -20,86 +20,6 @@ use gpui_kit::{
 };
 use std::{ops::Range, sync::Arc};
 use vela_domain::{AppCommand, Connection, ConnectionQuery, ConnectionRow, ConnectionSnapshot};
-
-pub(super) struct OverviewActivity {
-    stores: AppStores,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl OverviewActivity {
-    pub(super) fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
-        let subscriptions = vec![
-            cx.observe(&stores.connections, |_, _, cx| cx.notify()),
-            cx.observe(&stores.settings, |_, _, cx| cx.notify()),
-        ];
-        Self {
-            stores,
-            _subscriptions: subscriptions,
-        }
-    }
-}
-
-impl Render for OverviewActivity {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let locale = self.stores.locale(cx);
-        let snapshot = &self.stores.connections.read(cx).0;
-        column()
-            .gap_0()
-            .flex_shrink_0()
-            .rounded(px(9.))
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().group_box)
-            .overflow_hidden()
-            .child(
-                row()
-                    .h(px(40.))
-                    .px_4()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(t(locale, Text::LiveRequests)),
-                    )
-                    .child(
-                        Button::new("overview-requests")
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::ArrowUpRight)
-                            .tooltip(t(locale, Text::Requests))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(NavigatePage(Page::Requests)), cx);
-                            }),
-                    ),
-            )
-            .child(if snapshot.active.is_empty() {
-                muted(t(locale, Text::NoRequests), cx)
-                    .px_3()
-                    .pb_3()
-                    .into_any_element()
-            } else {
-                let columns = Columns {
-                    policy: true,
-                    upload: true,
-                };
-                column()
-                    .gap_0()
-                    .child(columns.header(locale, cx))
-                    .children(
-                        snapshot
-                            .active
-                            .iter()
-                            .take(4)
-                            .enumerate()
-                            .map(|(i, connection)| {
-                                columns.connection(connection, i, false, false, cx)
-                            }),
-                    )
-                    .into_any_element()
-            })
-    }
-}
 
 pub(super) struct RequestsView {
     stores: AppStores,
@@ -153,6 +73,69 @@ impl RequestsView {
         }
     }
 
+    pub(super) fn set_recent(&mut self, recent: bool, cx: &mut Context<Self>) {
+        let target = if recent { Scope::Recent } else { Scope::Active };
+        if self.scope != target {
+            self.scope = target;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn is_paused(&self) -> bool {
+        self.paused.is_some()
+    }
+
+    pub(super) fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        if self.paused.is_some() {
+            self.paused = None;
+        } else {
+            self.paused = Some(self.stores.connections.read(cx).0.clone());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn clear_requests(&mut self, cx: &mut Context<Self>) {
+        self.paused = None;
+        let command = match self.scope {
+            Scope::Active => AppCommand::DisconnectAll,
+            Scope::Recent | Scope::Closed => AppCommand::ClearHistory,
+        };
+        self.stores.send(command, cx);
+        cx.notify();
+    }
+
+    pub(super) fn inspector_open(&self) -> bool {
+        self.show_inspector
+    }
+
+    pub(super) fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        self.show_inspector = !self.show_inspector;
+        cx.notify();
+    }
+
+    pub(super) fn dashboard_filter_input(
+        &mut self,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Input {
+        self.filter_input(locale, window, cx)
+    }
+
+    pub(super) fn dashboard_sidebar(&self, locale: Locale, cx: &mut Context<Self>) -> AnyElement {
+        let snapshot = self
+            .paused
+            .as_ref()
+            .unwrap_or(&self.stores.connections.read(cx).0)
+            .clone();
+        let total = snapshot
+            .recent
+            .iter()
+            .filter(|&&row| self.scope.contains(row))
+            .count();
+        browser::facets(self, snapshot, total, locale, cx)
+    }
+
     pub(super) fn select_process(&mut self, process: String, cx: &mut Context<Self>) {
         self.facet = Facet::Process;
         self.group = Some(process);
@@ -182,16 +165,33 @@ impl RequestsView {
             (input, subscription)
         });
         if self.input_locale != Some(locale) {
+            let placeholder = t(
+                locale,
+                if self.dashboard {
+                    Text::FilterPlaceholder
+                } else {
+                    Text::FilterRequests
+                },
+            );
             input.update(cx, |input, cx| {
-                input.set_placeholder(t(locale, Text::FilterRequests), window, cx)
+                input.set_placeholder(placeholder, window, cx)
             });
             self.input_locale = Some(locale);
         }
-        Input::new(input)
+        let field = Input::new(input)
             .id("request-filter")
             .small()
             .cleanable(true)
-            .prefix(Icon::new(IconName::Search).xsmall())
+            .prefix(
+                Icon::new(IconName::Search)
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+            );
+        if self.dashboard {
+            field.appearance(false)
+        } else {
+            field
+        }
     }
 
     fn toolbar(
@@ -242,8 +242,10 @@ impl RequestsView {
                     })),
             );
         }
+        if !self.dashboard {
+            tools = tools.child(tabs);
+        }
         tools = tools
-            .child(tabs)
             .child(div().flex_1().min_w(px(82.)).child(input))
             .child(
                 data_text(
@@ -381,10 +383,9 @@ impl Render for RequestsView {
                 cx,
             )
         });
-        let input = self.filter_input(locale, window, cx);
-        let header = self.toolbar(input, count, total, locale, cx);
-        let rail = self
-            .show_facets
+        let input = (!self.dashboard).then(|| self.filter_input(locale, window, cx));
+        let header = input.map(|input| self.toolbar(input, count, total, locale, cx));
+        let rail = (!self.dashboard && self.show_facets)
             .then(|| browser::facets(self, snapshot.clone(), total, locale, cx));
         let owner = cx.entity().downgrade();
         let dashboard = self.dashboard;
@@ -442,7 +443,13 @@ impl Render for RequestsView {
                                     columns.connection(connection, index, selected, closed, cx)
                                 };
                                 item.cursor_pointer()
-                                    .hover(move |row| if selected { row } else { row.bg(hover) })
+                                    .when(!dashboard, |item| {
+                                        item.hover(
+                                            move |row| {
+                                                if selected { row } else { row.bg(hover) }
+                                            },
+                                        )
+                                    })
                                     .on_click(move |_, _, cx| {
                                         let _ = view.update(cx, |view, cx| {
                                             view.selected = Some(id.clone());
@@ -517,7 +524,11 @@ impl Render for RequestsView {
             .w_full()
             .flex_1()
             .min_h_0()
-            .bg(cx.theme().group_box)
+            .bg(if dashboard {
+                cx.theme().colors.list
+            } else {
+                cx.theme().group_box
+            })
             .when(!dashboard, |panel| {
                 panel
                     .rounded(px(9.))
@@ -525,14 +536,15 @@ impl Render for RequestsView {
                     .border_color(cx.theme().border)
             })
             .overflow_hidden()
-            .child(header)
+            .children(header)
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
+                    .when(!dashboard, |container| {
+                        container.border_t_1().border_color(cx.theme().border)
+                    })
                     .child(content),
             )
     }

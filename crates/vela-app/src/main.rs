@@ -129,10 +129,12 @@ fn update_dock_visibility(cx: &mut App) {
         || main
             .handle
             .is_some_and(|handle| cx.windows().contains(&handle));
+    let any_visible = main_visible || vela_ui::dashboard_open(cx);
     let state = cx.global::<AppStores>().settings.read(cx);
-    // Keep Regular policy whenever the main window is open so macOS always shows the
-    // top-left Vela application menu; hide the Dock icon when the main window closes.
-    let hidden = !main_visible && state.snapshot.desktop.hide_dock && may_keep_running(cx);
+    // Keep Regular policy while either the main window or the independent Dashboard window
+    // is open so macOS always shows the top-left Vela menu bar and Cmd+Tab entry; hide the
+    // Dock icon once all windows are closed.
+    let hidden = !any_visible && state.snapshot.desktop.hide_dock && may_keep_running(cx);
     if cx.global::<TrayReady>().dock_hidden != hidden {
         cx.global_mut::<TrayReady>().dock_hidden = hidden;
         cx.set_activation_policy(if hidden {
@@ -142,7 +144,7 @@ fn update_dock_visibility(cx: &mut App) {
         });
         if !hidden {
             vela_platform::refresh_dock_artwork();
-            if main_visible {
+            if any_visible {
                 cx.activate(true);
             }
         }
@@ -383,7 +385,14 @@ fn main() -> Result<()> {
     let smoke_ok = Arc::new(AtomicBool::new(false));
     let result = smoke_ok.clone();
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
-    app.on_reopen(show_main);
+    app.on_reopen(|cx| {
+        if let Some(window) = frontmost_window(cx) {
+            cx.activate(true);
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        } else {
+            show_main(cx);
+        }
+    });
     let (links, mut incoming) = tokio::sync::mpsc::channel(8);
     app.on_open_urls(move |urls| {
         if let Some(link) = urls.iter().find_map(|url| SubscriptionLink::parse(url)) {
@@ -493,8 +502,8 @@ fn main() -> Result<()> {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let previous_main = cx.update(|cx| {
                     let handle = cx.global::<MainHandle>().handle;
-                    if let Some(handle) = handle {
-                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    for window in cx.windows() {
+                        let _ = window.update(cx, |_, window, _| window.remove_window());
                     }
                     handle
                 });
@@ -503,7 +512,10 @@ fn main() -> Result<()> {
                 let dock_hidden_when_closed = cx.update(|_| !vela_platform::dock_visible());
                 #[cfg(not(target_os = "macos"))]
                 let dock_hidden_when_closed = true;
-                cx.update(|cx| cx.dispatch_action(&Settings));
+                cx.update(|cx| {
+                    open_dashboard(cx);
+                    cx.dispatch_action(&Settings);
+                });
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 let (revision, windows, connected, reopened, settings_open, stress_ok, status_item_ok, dock_ok, theme_ok) = cx.update(|cx| {
                     let stores = cx.global::<AppStores>();

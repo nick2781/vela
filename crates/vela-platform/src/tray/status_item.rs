@@ -133,7 +133,7 @@ fn status_image(mode: OutboundMode, rates: Option<(&str, &str)>) -> (Retained<NS
     let lines = rates.map(|(upload, download)| {
         let font = NSFont::monospacedDigitSystemFontOfSize_weight(9.0, 0.15);
         // Reserve a fixed slot matching the widest rate string so menu bar width never jitters.
-        let fixed_slot = with_font("888.8 MiB/s", &font).size().width.ceil();
+        let fixed_slot = with_font("888.8 MB/s", &font).size().width.ceil();
         let rendered = [with_font(upload, &font), with_font(download, &font)];
         let slot = fixed_slot
             .max(rendered[0].size().width)

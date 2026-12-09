@@ -19,6 +19,7 @@ use std::{
 use tokio::sync::{mpsc, oneshot, watch};
 use vela_domain::*;
 use vela_mihomo::MockSource;
+pub use vela_platform::process_icon_png;
 
 enum RuntimeCommand {
     Action(AppCommand),

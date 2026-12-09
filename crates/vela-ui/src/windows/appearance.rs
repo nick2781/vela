@@ -3,12 +3,16 @@ use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Icon, Selectable, Sizable,
+        ActiveTheme, Disableable, Icon, InteractiveElementExt as _, Selectable, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         theme::{Theme, ThemeMode, ThemeRegistry},
     },
     prelude::FluentBuilder as _,
     *,
+};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock},
 };
 use vela_domain::{
     AppCommand, DesktopPreferences, DesktopSetting, EnhancedServiceState, LanguagePreference,
@@ -408,50 +412,34 @@ fn setting_button(
         .on_click(move |_, _, cx| stores.send(AppCommand::UpdateDesktop(setting), cx))
 }
 
-pub(super) fn icon_badge(icon: IconName, color: Hsla) -> Div {
-    div()
-        .size(px(34.))
-        .flex_none()
-        .rounded(px(9.))
-        .bg(color.opacity(0.14))
-        .border_1()
-        .border_color(color.opacity(0.24))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(Icon::new(icon).small().text_color(color))
-}
-
 pub(super) fn segment_group(cx: &App) -> Div {
     row()
         .gap_0p5()
         .p(px(2.))
         .rounded(px(8.))
-        .bg(cx.theme().muted)
-        .border_1()
-        .border_color(cx.theme().border.opacity(0.75))
+        .bg(cx.theme().tab_bar_segmented)
 }
 
 pub(super) fn segment_control(cx: &App, selected: bool) -> ButtonCustomVariant {
     let theme = cx.theme();
     ButtonCustomVariant::new(cx)
         .color(if selected {
-            theme.group_box
+            theme.tab_active
         } else {
             theme.transparent
         })
         .foreground(if selected {
-            theme.foreground
+            theme.tab_active_foreground
         } else {
-            theme.muted_foreground
+            theme.tab_foreground
         })
         .hover_foreground(theme.foreground)
         .hover(if selected {
-            theme.group_box
+            theme.tab_active
         } else {
             theme.list_hover
         })
-        .active(theme.group_box)
+        .active(theme.tab_active)
 }
 
 pub(super) fn sidebar_control(cx: &App, selected: bool) -> ButtonCustomVariant {
@@ -516,4 +504,141 @@ pub(super) fn status_dot(connected: bool, cx: &App) -> Div {
         .items_center()
         .justify_center()
         .child(div().size(px(6.)).rounded_full().bg(color))
+}
+
+pub(super) fn process_icon(
+    process: &str,
+    process_path: &str,
+    size: Pixels,
+    cx: &App,
+) -> AnyElement {
+    type ImageCache = HashMap<String, Option<Arc<Image>>>;
+    static CACHE: OnceLock<Mutex<ImageCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = if !process_path.is_empty() {
+        process_path.to_owned()
+    } else {
+        process.to_owned()
+    };
+    let cached = if key.is_empty() {
+        None
+    } else if let Ok(guard) = cache.lock()
+        && let Some(hit) = guard.get(&key)
+    {
+        hit.clone()
+    } else {
+        let image = vela_runtime::process_icon_png(process, process_path)
+            .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec())));
+        if let Ok(mut guard) = cache.lock() {
+            if guard.len() > 256 {
+                guard.clear();
+            }
+            guard.insert(key, image.clone());
+        }
+        image
+    };
+    if let Some(image) = cached {
+        img(image)
+            .size(size)
+            .rounded(size * 0.22)
+            .flex_none()
+            .into_any_element()
+    } else {
+        let cli = !process.is_empty()
+            && process
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+        Icon::new(if cli {
+            IconName::SquareTerminal
+        } else {
+            IconName::AppWindow
+        })
+        .size(size - px(2.))
+        .text_color(cx.theme().muted_foreground)
+        .flex_none()
+        .into_any_element()
+    }
+}
+
+struct DragBarState {
+    should_move: bool,
+}
+
+/// Draggable titlebar strip compatible with `TitleBar::window_options()` (`app_owns_titlebar_drag`).
+#[derive(IntoElement)]
+pub(super) struct DragBar {
+    id: ElementId,
+    style: StyleRefinement,
+    children: Vec<AnyElement>,
+}
+
+impl DragBar {
+    pub(super) fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            style: StyleRefinement::default(),
+            children: Vec::new(),
+        }
+    }
+}
+
+impl Styled for DragBar {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl ParentElement for DragBar {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for DragBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_state(cx, |_, _| DragBarState { should_move: false });
+        let mut bar = div()
+            .id(self.id)
+            .flex()
+            .items_center()
+            .window_control_area(WindowControlArea::Drag)
+            .when(cfg!(target_os = "macos"), |this| {
+                this.on_double_click(|_, window, _| window.titlebar_double_click())
+            })
+            .when(cfg!(target_os = "linux"), |this| {
+                this.on_double_click(|_, window, _| window.zoom_window())
+            })
+            .on_mouse_down_out(window.listener_for(&state, |state, _, _, _| {
+                state.should_move = false;
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                window.listener_for(&state, |state, _, window, _| {
+                    state.should_move = !window.default_prevented();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                window.listener_for(&state, |state, _, _, _| {
+                    state.should_move = false;
+                }),
+            )
+            .on_mouse_move(window.listener_for(
+                &state,
+                |state, event: &MouseMoveEvent, window, cx| {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        state.should_move = false;
+                        return;
+                    }
+                    if state.should_move {
+                        state.should_move = false;
+                        cx.stop_active_drag(window);
+                        window.start_window_move();
+                    }
+                },
+            ))
+            .children(self.children);
+        bar.style().refine(&self.style);
+        bar
+    }
 }

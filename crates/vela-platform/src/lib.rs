@@ -12,9 +12,18 @@ mod macos;
 #[allow(unsafe_code)]
 mod macos_application;
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos_icons;
+#[cfg(target_os = "macos")]
 pub use login_item::{login_item_status, open_login_items_settings, set_login_item};
 #[cfg(target_os = "macos")]
 pub use macos_application::{dock_visible, refresh_dock_artwork};
+#[cfg(target_os = "macos")]
+pub use macos_icons::process_icon_png;
+#[cfg(not(target_os = "macos"))]
+pub fn process_icon_png(_: &str, _: &str) -> Option<std::sync::Arc<[u8]>> {
+    None
+}
 #[cfg(not(target_os = "macos"))]
 pub fn login_item_status() -> vela_domain::LoginItemStatus {
     vela_domain::LoginItemStatus::Unavailable
