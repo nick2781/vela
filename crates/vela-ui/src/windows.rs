@@ -18,6 +18,7 @@ pub use appearance::install_appearance;
 pub(crate) use appearance::{apply_theme, apply_theme_preference};
 pub use dashboard::{
     dashboard_open, open_dashboard, open_process_dashboard, save_dashboard_placement,
+    set_dashboard_external_hooks,
 };
 pub use palette::install_shortcuts;
 

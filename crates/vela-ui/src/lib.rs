@@ -8,5 +8,5 @@ mod windows;
 pub use windows::{
     MainWindow, Page, RestartForAppUpdate, dashboard_open, install_appearance, install_shortcuts,
     open_about, open_dashboard, open_process_dashboard, open_update_check,
-    save_dashboard_placement, window_options,
+    save_dashboard_placement, set_dashboard_external_hooks, window_options,
 };

@@ -17,7 +17,20 @@ mod macos_icons;
 #[cfg(target_os = "macos")]
 pub use login_item::{login_item_status, open_login_items_settings, set_login_item};
 #[cfg(target_os = "macos")]
-pub use macos_application::{dock_visible, refresh_dock_artwork};
+pub use macos_application::{
+    dock_visible, helper_dashboard_running, launch_helper_dashboard, refresh_dock_artwork,
+    terminate_helper_dashboard,
+};
+#[cfg(not(target_os = "macos"))]
+pub fn launch_helper_dashboard(_: bool) -> bool {
+    false
+}
+#[cfg(not(target_os = "macos"))]
+pub fn helper_dashboard_running() -> bool {
+    false
+}
+#[cfg(not(target_os = "macos"))]
+pub fn terminate_helper_dashboard() {}
 #[cfg(target_os = "macos")]
 pub use macos_icons::process_icon_png;
 #[cfg(not(target_os = "macos"))]

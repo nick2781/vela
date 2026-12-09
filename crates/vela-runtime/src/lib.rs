@@ -7,6 +7,10 @@ mod releases;
 mod rule_tools;
 mod tools;
 pub use live::RuntimeOptions;
+pub use live::dashboard_session::{
+    request_process_focus as request_dashboard_process_focus,
+    take_process_focus as take_dashboard_process_focus,
+};
 #[cfg(target_os = "macos")]
 pub use releases::finish_app_update;
 pub use releases::{AppUpdateState, ReleaseInfo};
@@ -313,6 +317,10 @@ impl RuntimeEngine {
         let (senders, handle, commands, stop) = channels();
         if options.mock {
             runtime.spawn(run_mock(options.mock_stress, senders, commands, stop));
+        } else if options.dashboard_client {
+            runtime.spawn(live::dashboard_session::run_dashboard_client(
+                options, senders, commands, stop,
+            ));
         } else {
             runtime.spawn(live::run(options, senders, commands, stop));
         }

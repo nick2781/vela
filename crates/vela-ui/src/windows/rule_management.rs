@@ -3,7 +3,7 @@ use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Selectable, Sizable,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
@@ -242,10 +242,12 @@ impl RulesView {
             .child(
                 row()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&target).id("rule-target").small()),
+                        div().flex_1().min_w_0().child(
+                            Input::new(&target)
+                                .id("rule-target")
+                                .small()
+                                .cleanable(true),
+                        ),
                     )
                     .child(
                         Button::new("test-rule")
@@ -382,7 +384,11 @@ impl Render for RulesView {
         }
         let visible = self.cached_visible.clone();
         let count = visible.len();
+        let total_count = snapshot.rules.len();
+        let filtered = count != total_count;
         let owner = cx.entity().downgrade();
+        let active_type_owned = active_type.map(str::to_owned);
+        let filter_active = active_type.is_some();
         let filter = Button::new("rule-type-filter")
             .small()
             .icon(IconName::ListFilter)
@@ -391,25 +397,36 @@ impl Render for RulesView {
                     .unwrap_or(t(locale, Text::AllRuleTypes))
                     .to_owned(),
             )
+            .child(Icon::new(IconName::ChevronDown).xsmall())
+            .when(filter_active, |button| {
+                button
+                    .selected(true)
+                    .custom(control(cx, true, cx.theme().accent_foreground))
+            })
             .dropdown_menu(move |menu, _, _| {
                 let owner_clear = owner.clone();
                 let mut menu = menu.item(
-                    PopupMenuItem::new(t(locale, Text::AllRuleTypes)).on_click(move |_, _, cx| {
-                        let _ = owner_clear.update(cx, |view, cx| {
-                            view.rule_type = None;
-                            cx.notify();
-                        });
-                    }),
+                    PopupMenuItem::new(t(locale, Text::AllRuleTypes))
+                        .checked(active_type_owned.is_none())
+                        .on_click(move |_, _, cx| {
+                            let _ = owner_clear.update(cx, |view, cx| {
+                                view.rule_type = None;
+                                cx.notify();
+                            });
+                        }),
                 );
                 for kind in &types {
                     let owner = owner.clone();
                     let kind = kind.clone();
-                    menu = menu.item(PopupMenuItem::new(kind.clone()).on_click(move |_, _, cx| {
-                        let _ = owner.update(cx, |view, cx| {
-                            view.rule_type = Some(kind.clone());
-                            cx.notify();
-                        });
-                    }));
+                    let checked = active_type_owned.as_deref() == Some(kind.as_str());
+                    menu = menu.item(PopupMenuItem::new(kind.clone()).checked(checked).on_click(
+                        move |_, _, cx| {
+                            let _ = owner.update(cx, |view, cx| {
+                                view.rule_type = Some(kind.clone());
+                                cx.notify();
+                            });
+                        },
+                    ));
                 }
                 menu
             });
@@ -473,71 +490,141 @@ impl Render for RulesView {
                     .size_full(),
                 )
         };
-        let mut content = base.child(self.test_panel(target, locale, cx)).child(
-            row()
-                .flex_wrap()
-                .flex_none()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(140.))
-                        .child(Input::new(&search).id("rule-search").small()),
-                )
-                .child(filter)
-                .child(
-                    Button::new("import-rules")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Download)
-                        .label(t(locale, Text::ImportRules))
-                        .disabled(self.importing || self.exporting)
-                        .on_click(cx.listener(|view, _, _, cx| view.import(cx))),
-                )
-                .child(
-                    Button::new("clear-imported-rules")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Trash)
-                        .label(if imported_count > 0 {
-                            format!("{} ({imported_count})", t(locale, Text::ClearImportedRules))
-                        } else {
-                            t(locale, Text::ClearImportedRules).to_owned()
-                        })
-                        .disabled(self.importing || self.exporting || imported_count == 0)
-                        .on_click(cx.listener(|view, _, _, cx| view.clear_imported(cx))),
-                )
-                .child(
-                    Button::new("export-rules")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Upload)
-                        .label(t(locale, Text::ExportRules))
-                        .disabled(self.exporting || self.importing || export_rules.is_empty())
-                        .on_click(
-                            cx.listener(move |view, _, _, cx| {
-                                view.export(export_rules.clone(), cx)
+        let busy = self.importing || self.exporting;
+        let actions_owner = cx.entity().downgrade();
+        let export_label = if filtered && !export_rules.is_empty() {
+            format!("{} ({count})", t(locale, Text::ExportRules))
+        } else {
+            t(locale, Text::ExportRules).to_owned()
+        };
+        let actions_menu = Button::new("rules-actions-menu")
+            .small()
+            .icon(IconName::Ellipsis)
+            .tooltip(t(locale, Text::RuleActions))
+            .accessibility_label(t(locale, Text::RuleActions))
+            .disabled(busy)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let import_owner = actions_owner.clone();
+                let export_owner = actions_owner.clone();
+                let clear_owner = actions_owner.clone();
+                let export_payload = export_rules.clone();
+                let export_disabled = busy || export_payload.is_empty();
+                let menu = menu
+                    .item(
+                        PopupMenuItem::new(t(locale, Text::ImportRules))
+                            .icon(IconName::Download)
+                            .disabled(busy)
+                            .on_click(move |_, _, cx| {
+                                let _ = import_owner.update(cx, |view, cx| view.import(cx));
                             }),
-                        ),
-                )
-                .child(
-                    data_text(count.to_string(), cx)
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground),
+                    )
+                    .item(
+                        PopupMenuItem::new(export_label.clone())
+                            .icon(IconName::Upload)
+                            .disabled(export_disabled)
+                            .on_click(move |_, _, cx| {
+                                let rules = export_payload.clone();
+                                let _ = export_owner.update(cx, |view, cx| view.export(rules, cx));
+                            }),
+                    );
+                if imported_count > 0 {
+                    menu.item(PopupMenuItem::separator()).item(
+                        PopupMenuItem::new(format!(
+                            "{} ({imported_count})",
+                            t(locale, Text::ClearImportedRules)
+                        ))
+                        .icon(IconName::Trash)
+                        .danger()
+                        .disabled(busy)
+                        .on_click(move |_, _, cx| {
+                            let _ = clear_owner.update(cx, |view, cx| view.clear_imported(cx));
+                        }),
+                    )
+                } else {
+                    menu
+                }
+            });
+        let count_text = if filtered {
+            format!("{count} / {total_count}")
+        } else {
+            count.to_string()
+        };
+        let mut toolbar = row()
+            .gap_1p5()
+            .flex_none()
+            .child(
+                div().flex_1().min_w(px(180.)).child(
+                    Input::new(&search)
+                        .id("rule-search")
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).xsmall()),
                 ),
-        );
-        if let Some(result) = &self.status {
-            content = content.child(
+            )
+            .child(filter);
+        if imported_count > 0 {
+            toolbar = toolbar.child(
                 div()
                     .flex_none()
-                    .text_sm()
-                    .text_color(if result.is_ok() {
-                        cx.theme().success
-                    } else {
-                        cx.theme().danger
-                    })
-                    .child(match result {
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .bg(cx.theme().accent)
+                    .text_color(cx.theme().accent_foreground)
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(format!(
+                        "{} {imported_count}",
+                        t(locale, Text::ImportedProfiles)
+                    )),
+            );
+        }
+        toolbar = toolbar
+            .child(
+                data_text(count_text, cx)
+                    .flex_none()
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .bg(cx.theme().list_head)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(actions_menu);
+        let mut content = base
+            .child(self.test_panel(target, locale, cx))
+            .child(toolbar);
+        if let Some(result) = &self.status {
+            let tone = if result.is_ok() {
+                cx.theme().success
+            } else {
+                cx.theme().danger
+            };
+            content = content.child(
+                row()
+                    .flex_none()
+                    .justify_between()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded(px(8.))
+                    .bg(tone.opacity(0.10))
+                    .border_1()
+                    .border_color(tone.opacity(0.24))
+                    .child(div().text_sm().text_color(tone).child(match result {
                         Ok(message) | Err(message) => message.clone(),
-                    }),
+                    }))
+                    .child(
+                        Button::new("dismiss-rule-status")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::CircleX)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.status = None;
+                                cx.notify();
+                            })),
+                    ),
             );
         }
         content.child(table)

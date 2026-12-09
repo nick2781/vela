@@ -69,6 +69,17 @@ impl ControllerEndpoint {
             Self::Http(url) => matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
         }
     }
+
+    pub fn to_uri(&self) -> String {
+        match self {
+            Self::Http(url) => url.to_string(),
+            Self::Unix(path) => format!("unix://{}", path.display()),
+            Self::NamedPipe(name) => {
+                let short = name.strip_prefix(r"\\.\pipe\").unwrap_or(name);
+                format!("pipe://{short}")
+            }
+        }
+    }
 }
 
 trait TransportIo: AsyncRead + AsyncWrite + Unpin + Send {}

@@ -11,6 +11,7 @@ use vela_mihomo::{ControllerEndpoint, MihomoClient, StreamKind, decode_connectio
 use vela_platform::{PlatformSystemProxy, ProxyAddress, SystemProxy};
 use vela_service::{Sidecar, resolve_core, validate};
 
+pub(crate) mod dashboard_session;
 #[cfg(target_os = "macos")]
 mod enhanced;
 
@@ -18,6 +19,7 @@ mod enhanced;
 pub struct RuntimeOptions {
     pub mock: bool,
     pub mock_stress: bool,
+    pub dashboard_client: bool,
     pub controller: Option<String>,
     pub secret: Option<String>,
     /// A supplied executable opts into starting an owned sidecar at launch.
@@ -58,6 +60,8 @@ struct Live {
     tx: Publishers,
     events: mpsc::Sender<Event>,
     sensitive: String,
+    controller_secret: String,
+    published_dashboard_session: std::sync::Mutex<Option<dashboard_session::DashboardSession>>,
     _data_lock: std::fs::File,
     #[cfg(unix)]
     _socket_directory: Option<tempfile::TempDir>,
@@ -420,6 +424,13 @@ pub(super) async fn run(
     {
         tracing::error!(%error, "sidecar stop failed");
     }
+    let root = live.repo.root().to_path_buf();
+    let pid = std::process::id();
+    let _ = disk(move || {
+        dashboard_session::clear_session_sync(&root, pid);
+        Ok(())
+    })
+    .await;
     let _ = stop.complete.send(true);
 }
 
@@ -580,6 +591,8 @@ async fn initialize(
         tx,
         events,
         sensitive: controller_secret.unwrap_or_default().to_string(),
+        controller_secret: controller_secret.unwrap_or_default().to_string(),
+        published_dashboard_session: std::sync::Mutex::new(None),
         _data_lock: data_lock,
         #[cfg(unix)]
         _socket_directory: socket_directory,
@@ -1274,6 +1287,40 @@ impl Live {
                 true
             }
         });
+        #[cfg(target_os = "macos")]
+        let enhanced_active = self.enhanced.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let enhanced_active = false;
+        let session = dashboard_session::DashboardSession {
+            pid: std::process::id(),
+            endpoint: self.client.endpoint.to_uri(),
+            secret: if enhanced_active {
+                String::new()
+            } else {
+                self.controller_secret.clone()
+            },
+            connected: self.settings.connected,
+            theme: self.settings.desktop.theme,
+            language: self.settings.desktop.language,
+        };
+        let changed = self
+            .published_dashboard_session
+            .lock()
+            .ok()
+            .is_some_and(|mut guard| {
+                if guard.as_ref() == Some(&session) {
+                    false
+                } else {
+                    *guard = Some(session.clone());
+                    true
+                }
+            });
+        if changed {
+            let root = self.repo.root().to_path_buf();
+            tokio::spawn(async move {
+                let _ = disk(move || dashboard_session::write_session_sync(&root, &session)).await;
+            });
+        }
     }
 
     async fn refresh(&mut self) -> Result<(), VelaError> {

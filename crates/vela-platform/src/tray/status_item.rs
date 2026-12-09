@@ -121,12 +121,12 @@ fn status_image(mode: OutboundMode, rates: Option<(&str, &str)>) -> (Retained<NS
     // Follow Apple macOS Menu Bar HIG: 22pt bar height with a ~16pt optical glyph
     // vertically centered on the same y≈3..19pt baseline as standard system/app icons.
     let height = 22.0;
-    let logo_origin = NSPoint::new(0.5, 4.0);
-    let logo_size = NSSize::new(19.0, 14.0);
-    // Overlay a compact mode badge on the bottom-right corner aligned with the 3pt baseline.
+    let logo_origin = NSPoint::new(0.5, 3.5);
+    let logo_size = NSSize::new(18.0, 15.0);
+    // Overlay a compact mode badge tucked under the lower-right fold flank.
     let tile = NSRect::new(
-        NSPoint::new(logo_origin.x + logo_size.width - 7.5, 2.75),
-        NSSize::new(8.5, 8.5),
+        NSPoint::new(logo_origin.x + logo_size.width - 4.8, 2.5),
+        NSSize::new(8.2, 8.2),
     );
     let badge_end = (logo_origin.x + logo_size.width).max(tile.origin.x + tile.size.width);
     let rate_x = badge_end + 5.5;
@@ -149,23 +149,25 @@ fn status_image(mode: OutboundMode, rates: Option<(&str, &str)>) -> (Retained<NS
             OutboundMode::Rule => "R",
             OutboundMode::Global => "G",
         },
-        &NSFont::systemFontOfSize_weight(6.75, 0.25),
+        &NSFont::systemFontOfSize_weight(6.5, 0.25),
     );
     let handler = RcBlock::new(move |_: NSRect| {
         let Some(context) = NSGraphicsContext::currentContext() else {
             return Bool::NO;
         };
         NSColor::blackColor().setFill();
-        // Twin Vela sails rendered as crisp vector polygons for all Retina scale factors.
+        // Soaring diagonal origami fold rendered as a crisp vector polygon for all Retina scales.
         fill_polygon(
             logo_origin,
             logo_size,
-            &[(0.00, 1.00), (0.57, 0.62), (0.39, 0.00), (0.28, 0.00)],
-        );
-        fill_polygon(
-            logo_origin,
-            logo_size,
-            &[(1.00, 1.00), (0.71, 0.00), (0.45, 0.00), (0.62, 0.60)],
+            &[
+                (0.000, 0.000),
+                (0.238, 0.694),
+                (1.000, 1.000),
+                (0.857, 0.333),
+                (0.500, 0.111),
+                (0.560, 0.472),
+            ],
         );
         context.saveGraphicsState();
         NSColor::blackColor().setFill();

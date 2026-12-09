@@ -363,6 +363,7 @@ labels! {
     ImportFile => ("Import File", "导入文件"),
     ImportDocument => ("Import file into this tab", "从文件导入到当前标签"),
     DocumentImported => ("Imported into editor. Save & Reload to apply.", "已导入，点击保存并重载生效"),
+    RuleActions => ("Rule Actions", "规则操作"),
     ImportRules => ("Import Rules", "导入规则"),
     RulesImported => ("Rules imported and applied", "规则已导入并生效"),
     ClearImportedRules => ("Clear Imported", "清空导入"),

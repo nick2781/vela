@@ -5,8 +5,8 @@ repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo"
 arch="${1:-$(uname -m)}"
 case "$arch" in
-    arm64) target=aarch64-apple-darwin; core=macos-arm64 ;;
-    x86_64) target=x86_64-apple-darwin; core=macos-x64 ;;
+    arm64) target=aarch64-apple-darwin; core=macos-arm64; clang_arch=arm64 ;;
+    x86_64) target=x86_64-apple-darwin; core=macos-x64; clang_arch=x86_64 ;;
     *) echo "Unsupported macOS architecture: $arch" >&2; exit 2 ;;
 esac
 output="${2:-$repo/dist}"
@@ -17,21 +17,63 @@ staging="$(mktemp -d "$output/.vela.XXXXXXXX")"
 trap 'rm -rf -- "$staging"' EXIT
 payload="$staging/payload"
 app="$payload/Vela.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-iconset="$staging/Vela.iconset"
-mkdir -p "$iconset"
-for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" assets/macos/vela-app.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
-    sips -z "$((size * 2))" "$((size * 2))" assets/macos/vela-app.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$iconset" -o "$app/Contents/Resources/Vela.icns"
+dash_app="$app/Contents/Helpers/Vela Dashboard.app"
+mkdir -p \
+    "$app/Contents/MacOS" \
+    "$app/Contents/Resources" \
+    "$app/Contents/Frameworks" \
+    "$dash_app/Contents/MacOS" \
+    "$dash_app/Contents/Resources"
+
+build_icns() {
+    local src="$1"
+    local out_icns="$2"
+    local name="$3"
+    local iconset="$staging/${name}.iconset"
+    mkdir -p "$iconset"
+    for size in 16 32 128 256 512; do
+        sips -z "$size" "$size" "$src" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+        sips -z "$((size * 2))" "$((size * 2))" "$src" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+    done
+    iconutil -c icns "$iconset" -o "$out_icns"
+}
+
+build_icns "assets/macos/vela-app.png" "$app/Contents/Resources/Vela.icns" "Vela"
+build_icns "assets/macos/vela-dashboard.png" "$dash_app/Contents/Resources/VelaDashboard.icns" "VelaDashboard"
+
 python3 scripts/prepare-mihomo.py "$core" "$app/Contents/Resources"
 python3 scripts/prepare-macos-service.py "$arch" "$app/Contents/Resources"
 if [[ "$arch" == "$(uname -m)" ]]; then
     "$app/Contents/Resources/mihomo" -v
 fi
-MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release -p vela-app --target "$target"
-install -m 755 "${CARGO_TARGET_DIR:-target}/$target/release/vela" "$app/Contents/MacOS/vela"
+
+MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release -p vela-app --lib --target "$target"
+dylib_src="${CARGO_TARGET_DIR:-target}/$target/release/libvela_desktop.dylib"
+dylib_dst="$app/Contents/Frameworks/libvela_desktop.dylib"
+install -m 755 "$dylib_src" "$dylib_dst"
+install_name_tool -id "@rpath/libvela_desktop.dylib" "$dylib_dst"
+
+cat > "$staging/launcher.c" <<'EOF'
+#include <stdint.h>
+extern int32_t vela_desktop_main(uint8_t dashboard);
+int main(void) {
+    return (int)vela_desktop_main(VELA_DASHBOARD_MODE);
+}
+EOF
+
+clang -arch "$clang_arch" -mmacosx-version-min=13.0 -O2 \
+    -DVELA_DASHBOARD_MODE=0 \
+    "$staging/launcher.c" \
+    "$dylib_dst" \
+    -Wl,-rpath,@executable_path/../Frameworks \
+    -o "$app/Contents/MacOS/vela"
+
+clang -arch "$clang_arch" -mmacosx-version-min=13.0 -O2 \
+    -DVELA_DASHBOARD_MODE=1 \
+    "$staging/launcher.c" \
+    "$dylib_dst" \
+    -Wl,-rpath,@executable_path/../../../../Frameworks \
+    -o "$dash_app/Contents/MacOS/vela-dashboard"
 
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -56,14 +98,38 @@ cat > "$app/Contents/Info.plist" <<EOF
     <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 EOF
+
+cat > "$dash_app/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>dev.vela.app.dashboard</string>
+    <key>CFBundleName</key><string>Vela Dashboard</string>
+    <key>CFBundleDisplayName</key><string>Vela Dashboard</string>
+    <key>CFBundleIconFile</key><string>VelaDashboard.icns</string>
+    <key>CFBundleExecutable</key><string>vela-dashboard</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>$version</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+EOF
+
 plutil -lint "$app/Contents/Info.plist"
+plutil -lint "$dash_app/Contents/Info.plist"
+
 identity="${VELA_CODESIGN_IDENTITY:--}"
+codesign --force --sign "$identity" "$dylib_dst"
 codesign --force --sign "$identity" "$app/Contents/Resources/mihomo"
 codesign --force --sign "$identity" "$app/Contents/Resources/clash-verge-service"
 codesign --force --sign "$identity" "$app/Contents/Resources/clash-verge-service-install"
 codesign --force --sign "$identity" "$app/Contents/Resources/clash-verge-service-uninstall"
+codesign --force --sign "$identity" "$dash_app/Contents/MacOS/vela-dashboard"
+codesign --force --sign "$identity" "$dash_app"
 codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
+
 ln -s /Applications "$payload/Applications"
 image="$output/Vela-$version-$core.dmg"
 hdiutil create -quiet -format UDZO -volname "Vela" -srcfolder "$payload" "$staging/Vela.dmg"

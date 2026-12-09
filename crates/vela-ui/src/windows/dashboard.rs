@@ -19,6 +19,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
+use std::sync::Arc;
 use vela_domain::{AppCommand, ConnectionSnapshot, DashboardPlacement, TrafficRank};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -75,13 +76,34 @@ struct DashboardState {
     pinned: bool,
     tab: DashboardTab,
     traffic_dimension: TrafficDimension,
+    external_launcher: Option<Arc<dyn Fn(Option<String>) -> bool + Send + Sync>>,
+    external_open_check: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 impl Global for DashboardState {}
 
+pub fn set_dashboard_external_hooks(
+    launcher: Arc<dyn Fn(Option<String>) -> bool + Send + Sync>,
+    open_check: Arc<dyn Fn() -> bool + Send + Sync>,
+    cx: &mut App,
+) {
+    if !cx.has_global::<DashboardState>() {
+        cx.set_global(DashboardState::default());
+    }
+    let state = cx.global_mut::<DashboardState>();
+    state.external_launcher = Some(launcher);
+    state.external_open_check = Some(open_check);
+}
+
 pub fn dashboard_open(cx: &App) -> bool {
-    cx.try_global::<DashboardState>()
-        .and_then(|state| state.handle)
-        .is_some_and(|handle| cx.windows().contains(&handle))
+    cx.try_global::<DashboardState>().is_some_and(|state| {
+        state
+            .handle
+            .is_some_and(|handle| cx.windows().contains(&handle))
+            || state
+                .external_open_check
+                .as_ref()
+                .is_some_and(|check| check())
+    })
 }
 
 pub fn open_dashboard(cx: &mut App) {
@@ -93,6 +115,13 @@ pub fn open_process_dashboard(process: String, cx: &mut App) {
 }
 
 fn open_dashboard_with_process(process: Option<String>, cx: &mut App) {
+    if let Some(launcher) = cx
+        .try_global::<DashboardState>()
+        .and_then(|state| state.external_launcher.clone())
+        && launcher(process.clone())
+    {
+        return;
+    }
     if !cx.has_global::<DashboardState>() {
         let stores = cx.global::<AppStores>();
         let placement = stores.settings.read(cx).snapshot.dashboard;
@@ -273,8 +302,18 @@ impl DashboardWindow {
             cx.observe(&stores.settings, |_, _, cx| cx.notify()),
             cx.observe(&stores.connections, |_, _, cx| cx.notify()),
             cx.observe(&requests, |_, _, cx| cx.notify()),
-            cx.observe_window_activation(window, |_, window, cx| {
+            cx.observe_window_activation(window, |view, window, cx| {
                 crate::stores::record_window_activation(window, cx);
+                if window.is_window_active()
+                    && let Some(process) = vela_runtime::take_dashboard_process_focus()
+                {
+                    view.tab = DashboardTab::ActiveConnections;
+                    cx.global_mut::<DashboardState>().tab = DashboardTab::ActiveConnections;
+                    view.requests.update(cx, |requests, cx| {
+                        requests.select_process(process, cx);
+                    });
+                    cx.notify();
+                }
             }),
             cx.observe_window_bounds(window, |_, window, cx| {
                 let state = cx.global_mut::<DashboardState>();
@@ -624,12 +663,17 @@ impl Render for DashboardWindow {
             .when_some(filter_input, |bar, input| {
                 bar.child(
                     div()
-                        .w(px(176.))
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded(px(7.))
-                        .hover(|s| s.bg(theme.list_hover.opacity(0.65)))
-                        .child(input),
+                        .w(px(186.))
+                        .h(px(34.))
+                        .px_2p5()
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .bg(strip_bg)
+                        .border_1()
+                        .border_color(strip_border)
+                        .shadow_xs()
+                        .child(div().flex_1().min_w_0().child(input)),
                 )
             })
             .when(on_requests, |bar| {
