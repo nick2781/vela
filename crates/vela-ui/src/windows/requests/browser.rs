@@ -169,7 +169,7 @@ pub(super) fn facets(
             .px_2()
             .pt_2()
             .pb_0p5()
-            .text_size(px(11.5))
+            .text_size(px(12.5))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(cx.theme().muted_foreground)
             .child(title.to_owned())
@@ -397,7 +397,7 @@ impl DetailedColumns {
             .flex_none()
             .px_4()
             .gap_2()
-            .text_size(px(12.))
+            .text_size(px(13.))
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().list_head)
@@ -531,7 +531,7 @@ impl DetailedColumns {
                         .px_1p5()
                         .py(px(1.))
                         .rounded(px(4.))
-                        .text_size(px(11.5))
+                        .text_size(px(12.))
                         .bg(theme.muted.opacity(0.75))
                         .text_color(theme.muted_foreground)
                         .child(connection.rule.clone()),
@@ -578,24 +578,24 @@ impl DetailedColumns {
                     let dark = theme.mode.is_dark();
                     let (bg, fg) = match protocol {
                         ConnectionProtocol::Https => (
-                            theme.warning.opacity(if dark { 0.88 } else { 0.92 }),
-                            theme.warning_foreground,
+                            theme.chart_4.opacity(if dark { 0.22 } else { 0.14 }),
+                            theme.chart_4,
                         ),
                         ConnectionProtocol::Http => (
-                            theme.info.opacity(if dark { 0.24 } else { 0.14 }),
-                            theme.info,
-                        ),
-                        ConnectionProtocol::Quic => (
-                            theme.chart_1.opacity(if dark { 0.24 } else { 0.16 }),
+                            theme.chart_1.opacity(if dark { 0.22 } else { 0.14 }),
                             theme.chart_1,
                         ),
+                        ConnectionProtocol::Quic => (
+                            theme.chart_3.opacity(if dark { 0.22 } else { 0.14 }),
+                            theme.chart_3,
+                        ),
                         ConnectionProtocol::Dns => (
-                            theme.success.opacity(if dark { 0.24 } else { 0.15 }),
+                            theme.success.opacity(if dark { 0.22 } else { 0.14 }),
                             theme.success,
                         ),
                         ConnectionProtocol::Udp => (
-                            theme.chart_2.opacity(if dark { 0.24 } else { 0.15 }),
-                            theme.chart_2,
+                            theme.chart_5.opacity(if dark { 0.22 } else { 0.14 }),
+                            theme.chart_5,
                         ),
                         ConnectionProtocol::Tcp => (
                             theme.muted.opacity(if dark { 0.9 } else { 0.95 }),
@@ -607,7 +607,7 @@ impl DetailedColumns {
                             .px_1p5()
                             .py(px(1.))
                             .rounded(px(4.))
-                            .text_size(px(11.))
+                            .text_size(px(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .bg(bg)
                             .text_color(fg)

@@ -216,7 +216,7 @@ pub async fn reinstall(home: &Path, core_override: Option<PathBuf>) -> Result<()
             &[core],
             false,
             Some(gid),
-            "Allow Vela to install or update the privileged network service for Enhanced Mode.",
+            "Allow Vela to install or update the privileged network service for TUN Mode.",
         )
         .map_err(|_| {
             service_error(
@@ -304,14 +304,14 @@ impl Service {
         if !ipc::is_ipc_path_exists() && !tokio::fs::try_exists(marker).await.unwrap_or(true) {
             let gid = metadata.gid();
             tokio::task::spawn_blocking(move || {
-                let missing = || service_error("Install Vela.app in Applications to use Enhanced Mode");
+                let missing = || service_error("Install Vela.app in Applications to use TUN Mode");
                 let installer = bundled_resource("clash-verge-service-install").ok_or_else(missing)?;
                 let path = bundled_resource("mihomo").ok_or_else(missing)?;
                 let core = management::CoreSource { name: CORE_NAME.into(), path };
                 management::install(&installer, &[core], false, Some(gid),
-                    "Allow Vela to install the privileged network service for Enhanced Mode.")
-                    .map_err(|_| service_error("Enhanced Mode installation did not complete. Approve the macOS authorization prompt to continue."))
-            }).await.map_err(|_| service_error("Could not open the Enhanced Mode installer"))??;
+                    "Allow Vela to install the privileged network service for TUN Mode.")
+                    .map_err(|_| service_error("TUN Mode installation did not complete. Approve the macOS authorization prompt to continue."))
+            }).await.map_err(|_| service_error("Could not open the TUN Mode installer"))??;
         }
 
         let requirements = [CoreRequirement {
@@ -335,7 +335,7 @@ impl Service {
             .map_err(|_| service_error("The installed Clash Verge Service must be ready and compatible with protocol 2.8.2"))?;
         if installation.core_busy {
             return Err(service_error(
-                "Another app is using the privileged core. Stop it before enabling Enhanced Mode in Vela.",
+                "Another app is using the privileged core. Stop it before enabling TUN Mode in Vela.",
             ));
         }
         if !installation
@@ -394,11 +394,11 @@ impl Session {
             // A launch interrupted before it returned may still have set a generation.
             let response = ipc::get_status(&self.credentials)
                 .await
-                .map_err(|_| service_error("Could not recover the Enhanced Mode session"))?;
+                .map_err(|_| service_error("Could not recover the TUN Mode session"))?;
             let status = response
                 .data
                 .filter(|_| response.code == 0)
-                .ok_or_else(|| service_error("Could not inspect the Enhanced Mode session"))?;
+                .ok_or_else(|| service_error("Could not inspect the TUN Mode session"))?;
             if !status.desired_core_should_be_running && !status.is_active {
                 return Ok(());
             }
@@ -415,7 +415,7 @@ impl Session {
             ipc::stop_clash(&self.credentials, &proof),
         )
         .await
-        .map_err(|_| service_error("Stopping Enhanced Mode timed out"))?
+        .map_err(|_| service_error("Stopping TUN Mode timed out"))?
         .map_err(|_| service_error("The privileged service did not acknowledge shutdown"))?;
         if result.code == 0
             || [
@@ -427,7 +427,7 @@ impl Session {
             Ok(())
         } else {
             Err(service_error(
-                "The privileged service could not stop the Enhanced Mode session",
+                "The privileged service could not stop the TUN Mode session",
             ))
         }
     }
@@ -436,7 +436,7 @@ impl Session {
         let bundle = bundle(&self.credentials, &self.core, config)?;
         let generation = self
             .generation
-            .ok_or_else(|| service_error("Enhanced Mode is not ready"))?;
+            .ok_or_else(|| service_error("TUN Mode is not ready"))?;
         let proof = OwnerSessionProof {
             generation,
             token: self.token.clone(),
@@ -447,7 +447,7 @@ impl Session {
         match result.data.filter(|_| result.code == 0) {
             Some(StageRuntimeOutcome::Staged { config_path }) => Ok(config_path),
             _ => Err(service_error(
-                "Apply this configuration with Enhanced Mode turned off",
+                "Apply this configuration with TUN Mode turned off",
             )),
         }
     }
@@ -507,7 +507,7 @@ fn bundle(
     }
     Ok(RuntimeBundle {
         yaml: serde_json::to_string(&config)
-            .map_err(|_| service_error("The Enhanced Mode configuration could not be encoded"))?,
+            .map_err(|_| service_error("The TUN Mode configuration could not be encoded"))?,
         assets,
         remote_providers,
         core_path: core.to_string_lossy().into_owned(),

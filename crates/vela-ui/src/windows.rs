@@ -232,11 +232,11 @@ fn data_text(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-fn outbound_mode_label(mode: OutboundMode) -> Text {
+fn mode_short_label(mode: OutboundMode) -> Text {
     match mode {
-        OutboundMode::Direct => Text::DirectConnection,
-        OutboundMode::Rule => Text::RuleBasedProxy,
-        OutboundMode::Global => Text::GlobalProxy,
+        OutboundMode::Rule => Text::RuleMode,
+        OutboundMode::Global => Text::Global,
+        OutboundMode::Direct => Text::Direct,
     }
 }
 
@@ -248,7 +248,7 @@ fn toolbar_pill(id: &'static str, enabled: bool, disabled: bool, cx: &App) -> Bu
             &tokens.button_success,
             &tokens.button_success_hover,
             &tokens.button_success_active,
-            theme.success.opacity(0.85),
+            theme.success.opacity(0.65),
             theme.button_success_foreground,
         )
     } else {
@@ -256,13 +256,16 @@ fn toolbar_pill(id: &'static str, enabled: bool, disabled: bool, cx: &App) -> Bu
             &tokens.button_secondary,
             &tokens.button_secondary_hover,
             &tokens.button_secondary_active,
-            theme.input,
+            theme.border,
             theme.button_secondary_foreground,
         )
     };
     let mut btn = Button::new(id)
         .small()
-        .rounded(px(14.))
+        .h(px(30.))
+        .px_3()
+        .text_size(px(13.5))
+        .rounded(px(7.))
         .custom(
             ButtonCustomVariant::new(cx)
                 .color(if disabled {
@@ -297,16 +300,28 @@ fn status_pill(
     disabled: bool,
     cx: &App,
 ) -> Button {
-    let (icon, color) = if enabled {
-        (IconName::CircleCheck, cx.theme().success)
+    let theme = cx.theme();
+    let dot_color = if enabled {
+        theme.success
     } else {
-        (IconName::Circle, cx.theme().muted_foreground)
+        theme.muted_foreground.opacity(0.45)
     };
-    let icon_color = if disabled { color.opacity(0.7) } else { color };
+    let dot_color = if disabled {
+        dot_color.opacity(0.55)
+    } else {
+        dot_color
+    };
     toolbar_pill(id, enabled, disabled, cx)
         .accessibility_label(label)
         .toggled(enabled)
-        .child(Icon::new(icon).xsmall().text_color(icon_color))
+        .child(
+            div()
+                .size(px(6.5))
+                .rounded_full()
+                .flex_none()
+                .when(enabled, |d| d.bg(dot_color))
+                .when(!enabled, |d| d.border_1().border_color(dot_color)),
+        )
         .child(label)
 }
 
@@ -599,7 +614,9 @@ impl Render for Header {
         let profile_menu = Button::new("profile-switcher")
             .small()
             .ghost()
-            .max_w(px(180.))
+            .h(px(30.))
+            .text_size(px(14.))
+            .max_w(px(200.))
             .overflow_hidden()
             .icon(IconName::FileSliders)
             .label(profile)
@@ -620,44 +637,82 @@ impl Render for Header {
                     )
                 })
             });
-        let mode_stores = self.stores.clone();
         let current_mode = settings.mode;
         let mode_disabled = !settings.connected || settings.busy;
-        let mode_dot_color = match current_mode {
-            OutboundMode::Direct => cx.theme().success,
-            OutboundMode::Rule => cx.theme().primary,
-            OutboundMode::Global => cx.theme().chart_3,
-        };
-        let outbound_menu = toolbar_pill("outbound-mode", false, mode_disabled, cx)
-            .child(
-                div()
-                    .size(px(7.))
-                    .rounded_full()
-                    .bg(if mode_disabled {
-                        mode_dot_color.opacity(0.65)
-                    } else {
-                        mode_dot_color
-                    })
-                    .flex_none(),
-            )
-            .label(t(locale, outbound_mode_label(current_mode)))
-            .child(Icon::new(IconName::ChevronDown).xsmall())
-            .dropdown_menu(move |menu, _, _| {
-                [
-                    OutboundMode::Direct,
-                    OutboundMode::Rule,
-                    OutboundMode::Global,
-                ]
-                .into_iter()
-                .fold(menu, |menu, mode| {
-                    let stores = mode_stores.clone();
-                    menu.item(
-                        PopupMenuItem::new(t(locale, outbound_mode_label(mode)))
-                            .checked(mode == current_mode)
-                            .on_click(move |_, _, cx| stores.send(AppCommand::SetMode(mode), cx)),
-                    )
+        let theme = cx.theme();
+        let mut mode_switcher = row()
+            .h(px(30.))
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(7.))
+            .bg(theme.tab_bar_segmented)
+            .border_1()
+            .border_color(theme.border);
+        for (index, mode) in [
+            OutboundMode::Rule,
+            OutboundMode::Global,
+            OutboundMode::Direct,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let selected = mode == current_mode;
+            let dot_color = match mode {
+                OutboundMode::Rule => theme.chart_1,
+                OutboundMode::Global => theme.chart_2,
+                OutboundMode::Direct => theme.chart_3,
+            };
+            let stores = self.stores.clone();
+            let variant = ButtonCustomVariant::new(cx)
+                .color(if selected {
+                    theme.group_box
+                } else {
+                    theme.transparent
                 })
-            });
+                .foreground(if selected {
+                    theme.foreground
+                } else {
+                    theme.muted_foreground
+                })
+                .hover_foreground(theme.foreground)
+                .hover(if selected {
+                    theme.group_box
+                } else {
+                    theme.list_hover
+                })
+                .active(theme.group_box);
+            mode_switcher = mode_switcher.child(
+                Button::new(("outbound-mode-seg", index))
+                    .small()
+                    .h(px(24.))
+                    .px_2p5()
+                    .rounded(px(5.))
+                    .text_size(px(13.5))
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .custom(variant)
+                    .selected(selected)
+                    .disabled(mode_disabled)
+                    .when(selected, |btn| {
+                        btn.shadow_xs().child(
+                            div()
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(if mode_disabled {
+                                    dot_color.opacity(0.55)
+                                } else {
+                                    dot_color
+                                })
+                                .flex_none(),
+                        )
+                    })
+                    .child(t(locale, mode_short_label(mode)))
+                    .on_click(move |_, _, cx| stores.send(AppCommand::SetMode(mode), cx)),
+            );
+        }
         let system_proxy = settings.system_proxy;
         let sysproxy_disabled = settings.busy || (!settings.connected && !system_proxy);
         let tun = settings.tun;
@@ -681,7 +736,8 @@ impl Render for Header {
                     .on_click(|_, window, cx| palette::open(window, cx)),
             )
             .child(div().flex_1())
-            .child(outbound_menu)
+            .child(mode_switcher)
+            .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
             .child(
                 status_pill(
                     "sysproxy",

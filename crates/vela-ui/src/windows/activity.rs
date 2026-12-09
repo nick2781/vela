@@ -1,6 +1,6 @@
 use super::{
-    Text, bytes, card, column, data_text, egress::EgressView, muted, open_process_dashboard,
-    process_icon, rate, row, segment_control, segment_group, status_dot, t,
+    Text, bytes, card, column, data_text, egress::EgressView, muted, open_dashboard,
+    open_process_dashboard, process_icon, rate, row, segment_control, segment_group, status_dot, t,
 };
 use crate::stores::AppStores;
 use gpui_kit::{
@@ -13,7 +13,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use vela_domain::{ConnectionSnapshot, OutboundMode, TrafficRank};
+use vela_domain::{ConnectionProtocol, ConnectionSnapshot, OutboundMode, TrafficRank};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum RankTab {
@@ -43,6 +43,7 @@ pub(super) struct ActivityView {
     stores: AppStores,
     egress: Entity<EgressView>,
     rank_tab: RankTab,
+    window_seconds: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -60,6 +61,7 @@ impl ActivityView {
             stores,
             egress,
             rank_tab: RankTab::Process,
+            window_seconds: 60,
             _subscriptions: subscriptions,
         }
     }
@@ -71,7 +73,7 @@ fn split_metric(formatted: &str) -> (&str, &str) {
 
 fn micro_label(text: &str, cx: &App) -> Div {
     div()
-        .text_size(px(11.5))
+        .text_size(px(12.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(cx.theme().muted_foreground)
         .child(text.to_uppercase())
@@ -85,15 +87,26 @@ fn spark_shade(color: Hsla, opacity: f32) -> Background {
     )
 }
 
-fn sparkline_card(
+struct TelemetryLane<'a> {
     id: &'static str,
-    title: &str,
+    title: &'a str,
+    arrow: &'static str,
     current_rate: u64,
     peak_rate: u64,
     samples: Vec<(String, u64)>,
     color: Hsla,
-    cx: &App,
-) -> Div {
+}
+
+fn telemetry_lane(lane: TelemetryLane<'_>, cx: &App) -> Div {
+    let TelemetryLane {
+        id,
+        title,
+        arrow,
+        current_rate,
+        peak_rate,
+        samples,
+        color,
+    } = lane;
     let formatted = rate(current_rate);
     let (number, unit) = split_metric(&formatted);
     let ceiling = peak_rate
@@ -105,7 +118,7 @@ fn sparkline_card(
         .x(|point| point.0.clone())
         .y(|point| point.1 as f64)
         .stroke(color)
-        .fill(spark_shade(color, 0.28))
+        .fill(spark_shade(color, 0.24))
         .linear()
         .y_domain(0., ceiling as f64)
         .y_padding(0., 0.)
@@ -114,44 +127,87 @@ fn sparkline_card(
         .grid(false)
         .appear(false);
 
-    card(cx)
+    column()
         .flex_1()
         .min_w_0()
-        .h(px(164.))
-        .p_4()
-        .gap_1()
-        .justify_between()
+        .gap_2()
         .child(
-            column()
-                .gap_1()
+            row()
+                .w_full()
+                .justify_between()
                 .child(
                     row()
-                        .w_full()
-                        .justify_between()
-                        .child(micro_label(title, cx))
-                        .child(
-                            data_text(rate(peak_rate), cx)
-                                .text_size(px(11.5))
-                                .text_color(cx.theme().muted_foreground),
-                        ),
+                        .gap_1p5()
+                        .child(div().size(px(7.)).rounded_full().bg(color))
+                        .child(micro_label(title, cx)),
                 )
                 .child(
-                    row()
-                        .items_baseline()
-                        .gap_1()
-                        .child(
-                            data_text(number.to_owned(), cx)
-                                .text_size(px(28.))
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(
-                            data_text(unit.to_owned(), cx)
-                                .text_size(px(13.5))
-                                .text_color(cx.theme().muted_foreground),
-                        ),
+                    data_text(format!("peak {}", rate(peak_rate)), cx)
+                        .text_size(px(12.5))
+                        .text_color(cx.theme().muted_foreground),
                 ),
         )
-        .child(div().w_full().h(px(54.)).child(chart))
+        .child(
+            row()
+                .items_baseline()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color)
+                        .child(arrow),
+                )
+                .child(
+                    data_text(number.to_owned(), cx)
+                        .text_size(px(28.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(
+                    data_text(unit.to_owned(), cx)
+                        .text_size(px(13.5))
+                        .text_color(cx.theme().muted_foreground),
+                ),
+        )
+        .child(div().w_full().h(px(64.)).child(chart))
+}
+
+fn protocol_chip(protocol: ConnectionProtocol, cx: &App) -> Div {
+    let theme = cx.theme();
+    let dark = theme.mode.is_dark();
+    let (bg, fg) = match protocol {
+        ConnectionProtocol::Https => (
+            theme.chart_4.opacity(if dark { 0.22 } else { 0.14 }),
+            theme.chart_4,
+        ),
+        ConnectionProtocol::Http => (
+            theme.chart_1.opacity(if dark { 0.22 } else { 0.14 }),
+            theme.chart_1,
+        ),
+        ConnectionProtocol::Quic => (
+            theme.chart_3.opacity(if dark { 0.22 } else { 0.14 }),
+            theme.chart_3,
+        ),
+        ConnectionProtocol::Dns => (
+            theme.success.opacity(if dark { 0.22 } else { 0.14 }),
+            theme.success,
+        ),
+        ConnectionProtocol::Udp => (
+            theme.chart_5.opacity(if dark { 0.22 } else { 0.14 }),
+            theme.chart_5,
+        ),
+        ConnectionProtocol::Tcp => (theme.muted, theme.muted_foreground),
+    };
+    div()
+        .flex_none()
+        .px_1p5()
+        .py(px(1.5))
+        .rounded(px(4.))
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .bg(bg)
+        .text_color(fg)
+        .child(protocol.label())
 }
 
 impl Render for ActivityView {
@@ -175,54 +231,28 @@ impl Render for ActivityView {
             .as_ref()
             .and_then(|id| profiles.profiles.iter().find(|profile| &profile.id == id))
             .map_or_else(|| t(locale, Text::Direct).to_owned(), |p| p.name.clone());
-        let mode_label = t(
-            locale,
-            match settings.mode {
-                OutboundMode::Direct => Text::DirectConnection,
-                OutboundMode::Rule => Text::RuleBasedProxy,
-                OutboundMode::Global => Text::GlobalProxy,
-            },
-        );
+        let (mode_label, mode_color) = match settings.mode {
+            OutboundMode::Direct => (t(locale, Text::Direct), theme.chart_3),
+            OutboundMode::Rule => (t(locale, Text::RuleMode), theme.chart_1),
+            OutboundMode::Global => (t(locale, Text::Global), theme.chart_2),
+        };
         let core_value = if settings.connected {
             let port = if settings.mixed_port > 0 {
                 format!(" :{}", settings.mixed_port)
             } else {
                 String::new()
             };
-            format!("{}{port}", settings.core_version)
+            format!(
+                "{}{port} · {}",
+                settings.core_version,
+                bytes(telemetry.memory)
+            )
         } else {
             t(locale, Text::Disconnected).to_owned()
         };
 
-        let summary_item = |label: &str, value: String| {
-            column()
-                .flex_1()
-                .min_w_0()
-                .gap_0p5()
-                .child(micro_label(label, cx))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.foreground)
-                        .child(value),
-                )
-        };
-        let summary_strip = row()
-            .w_full()
-            .gap_4()
-            .pb_1()
-            .child(summary_item("NETWORK", network_name))
-            .child(summary_item(t(locale, Text::Profile), profile_name))
-            .child(summary_item(
-                t(locale, Text::OutboundMode),
-                mode_label.to_owned(),
-            ))
-            .child(summary_item(t(locale, Text::CoreStatus), core_value));
-
-        let history = &telemetry.history[telemetry.history.len().saturating_sub(60)..];
+        let sample_count = self.window_seconds;
+        let history = &telemetry.history[telemetry.history.len().saturating_sub(sample_count)..];
         let upload_samples: Vec<_> = history
             .iter()
             .enumerate()
@@ -246,31 +276,179 @@ impl Render for ActivityView {
             .unwrap_or(0)
             .max(telemetry.traffic.download);
 
-        let sub_stat = |value: String, label: &str| {
-            column()
-                .flex_1()
-                .min_w_0()
-                .gap_0p5()
+        // 1. Top Full-Width Hero Telemetry Card
+        let mut window_tabs = segment_group(cx);
+        for (seconds, label) in [(60, Text::OneMinute), (300, Text::FiveMinutes)] {
+            let selected = self.window_seconds == seconds;
+            window_tabs = window_tabs.child(
+                Button::new(("activity-window", seconds))
+                    .small()
+                    .text_size(px(13.))
+                    .label(t(locale, label))
+                    .selected(selected)
+                    .custom(segment_control(cx, selected))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.window_seconds = seconds;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let hero_card = card(cx)
+            .w_full()
+            .p_4()
+            .gap_3p5()
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        row()
+                            .min_w_0()
+                            .gap_2()
+                            .child(status_dot(settings.connected, cx))
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(t(locale, Text::Throughput)),
+                            )
+                            .child(
+                                data_text(core_value, cx)
+                                    .text_size(px(13.5))
+                                    .text_color(theme.muted_foreground)
+                                    .truncate(),
+                            ),
+                    )
+                    .child(window_tabs),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .items_stretch()
+                    .gap_4()
+                    .child(telemetry_lane(
+                        TelemetryLane {
+                            id: "activity-download-spark",
+                            title: t(locale, Text::Download),
+                            arrow: "↓",
+                            current_rate: telemetry.traffic.download,
+                            peak_rate: download_peak,
+                            samples: download_samples,
+                            color: theme.chart_1,
+                        },
+                        cx,
+                    ))
+                    .child(div().w(px(1.)).bg(theme.border))
+                    .child(telemetry_lane(
+                        TelemetryLane {
+                            id: "activity-upload-spark",
+                            title: t(locale, Text::Upload),
+                            arrow: "↑",
+                            current_rate: telemetry.traffic.upload,
+                            peak_rate: upload_peak,
+                            samples: upload_samples,
+                            color: theme.chart_2,
+                        },
+                        cx,
+                    )),
+            );
+
+        // 2. Middle 3-Column Compact Summary Strip
+        let total_bytes = telemetry
+            .upload_total
+            .saturating_add(telemetry.download_total);
+        let total_formatted = bytes(total_bytes);
+        let (total_num, total_unit) = split_metric(&total_formatted);
+        let download_ratio = if total_bytes > 0 {
+            (telemetry.download_total as f32 / total_bytes as f32).clamp(0.06, 0.94)
+        } else {
+            0.5
+        };
+
+        let total_card = card(cx)
+            .flex_1()
+            .min_w(px(210.))
+            .p_3p5()
+            .gap_2p5()
+            .justify_between()
+            .child(
+                column()
+                    .gap_1()
+                    .child(micro_label(t(locale, Text::TotalTraffic), cx))
+                    .child(
+                        row()
+                            .items_baseline()
+                            .gap_1()
+                            .child(
+                                data_text(total_num.to_owned(), cx)
+                                    .text_size(px(24.))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(
+                                data_text(total_unit.to_owned(), cx)
+                                    .text_size(px(13.))
+                                    .text_color(theme.muted_foreground),
+                            ),
+                    ),
+            )
+            .child(
+                column()
+                    .gap_1p5()
+                    .child(
+                        row()
+                            .w_full()
+                            .h(px(6.))
+                            .gap_1()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(download_ratio))
+                                    .rounded_full()
+                                    .bg(theme.chart_1),
+                            )
+                            .child(div().h_full().flex_1().rounded_full().bg(theme.chart_2)),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .text_size(px(13.))
+                            .child(
+                                data_text(format!("↓ {}", bytes(telemetry.download_total)), cx)
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                data_text(format!("↑ {}", bytes(telemetry.upload_total)), cx)
+                                    .text_color(theme.muted_foreground),
+                            ),
+                    ),
+            );
+
+        let mini_stat = |value: String, label: &str| {
+            row()
+                .gap_1()
+                .items_baseline()
                 .child(
                     data_text(value, cx)
-                        .text_size(px(17.))
+                        .text_size(px(14.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.foreground),
                 )
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(13.))
                         .text_color(theme.muted_foreground)
-                        .truncate()
                         .child(label.to_owned()),
                 )
         };
 
-        let connections_card = card(cx)
-            .w(relative(0.46))
-            .min_w(px(280.))
-            .h(px(164.))
-            .p_4()
+        let sessions_card = card(cx)
+            .flex_1()
+            .min_w(px(210.))
+            .p_3p5()
+            .gap_2p5()
             .justify_between()
             .child(
                 row()
@@ -282,154 +460,93 @@ impl Render for ActivityView {
                             .gap_1()
                             .child(micro_label(t(locale, Text::Connections), cx))
                             .child(
-                                row()
-                                    .items_baseline()
-                                    .gap_2p5()
-                                    .child(
-                                        data_text(telemetry.active_connections.to_string(), cx)
-                                            .text_size(px(30.))
-                                            .font_weight(FontWeight::SEMIBOLD),
-                                    )
-                                    .child(
-                                        data_text(bytes(telemetry.memory), cx)
-                                            .text_size(px(13.))
-                                            .text_color(theme.muted_foreground),
-                                    ),
+                                data_text(telemetry.active_connections.to_string(), cx)
+                                    .text_size(px(24.))
+                                    .font_weight(FontWeight::SEMIBOLD),
                             ),
                     )
                     .child(
-                        div()
-                            .p_2()
-                            .rounded_full()
-                            .bg(if settings.connected {
-                                theme.success.opacity(0.16)
-                            } else {
-                                theme.muted
-                            })
-                            .child(status_dot(settings.connected, cx)),
+                        Button::new("activity-open-dashboard-top")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::ArrowUpRight)
+                            .tooltip(t(locale, Text::Dashboard))
+                            .on_click(|_, _, cx| open_dashboard(cx)),
                     ),
             )
             .child(
                 row()
                     .w_full()
                     .gap_3()
-                    .pt_2()
-                    .child(sub_stat(
+                    .flex_wrap()
+                    .child(mini_stat(
                         connections.by_process.len().to_string(),
                         t(locale, Text::Process),
                     ))
-                    .child(div().w(px(1.)).h(px(28.)).bg(theme.border))
-                    .child(sub_stat(
+                    .child(mini_stat(
                         connections.by_domain.len().to_string(),
                         t(locale, Text::Domain),
                     ))
-                    .child(div().w(px(1.)).h(px(28.)).bg(theme.border))
-                    .child(sub_stat(rules_count.to_string(), t(locale, Text::Rules))),
+                    .child(mini_stat(rules_count.to_string(), t(locale, Text::Rules))),
             );
 
-        let top_row = row()
-            .w_full()
-            .items_stretch()
-            .gap_3p5()
-            .child(connections_card)
-            .child(sparkline_card(
-                "activity-upload-spark",
-                t(locale, Text::Upload),
-                telemetry.traffic.upload,
-                upload_peak,
-                upload_samples,
-                theme.chart_2,
-                cx,
-            ))
-            .child(sparkline_card(
-                "activity-download-spark",
-                t(locale, Text::Download),
-                telemetry.traffic.download,
-                download_peak,
-                download_samples,
-                theme.chart_1,
-                cx,
-            ));
-
-        let total_bytes = telemetry
-            .upload_total
-            .saturating_add(telemetry.download_total);
-        let total_formatted = bytes(total_bytes);
-        let (total_num, total_unit) = split_metric(&total_formatted);
-        let upload_ratio = if total_bytes > 0 {
-            (telemetry.upload_total as f32 / total_bytes as f32).clamp(0.04, 0.96)
-        } else {
-            0.5
-        };
-        let total_traffic_card = card(cx)
-            .w_full()
-            .p_4()
-            .gap_3()
+        let env_card = card(cx)
+            .flex_1()
+            .min_w(px(210.))
+            .p_3p5()
+            .gap_2()
+            .justify_between()
             .child(
-                column()
-                    .gap_1()
-                    .child(micro_label(t(locale, Text::TotalTraffic), cx))
+                row()
+                    .w_full()
+                    .justify_between()
+                    .child(micro_label(t(locale, Text::Profile), cx))
                     .child(
-                        row()
-                            .items_baseline()
-                            .gap_1()
-                            .child(
-                                data_text(total_num.to_owned(), cx)
-                                    .text_size(px(28.))
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(
-                                data_text(total_unit.to_owned(), cx)
-                                    .text_size(px(14.))
-                                    .text_color(theme.muted_foreground),
-                            ),
+                        div()
+                            .px_2()
+                            .py(px(1.5))
+                            .rounded_full()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .bg(mode_color.opacity(if theme.mode.is_dark() { 0.22 } else { 0.14 }))
+                            .text_color(mode_color)
+                            .child(mode_label),
                     ),
             )
             .child(
-                column()
+                div()
+                    .text_size(px(19.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(profile_name),
+            )
+            .child(
+                row()
                     .gap_1p5()
+                    .min_w_0()
                     .child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .child(
-                                column()
-                                    .gap_0()
-                                    .child(micro_label(t(locale, Text::Upload), cx))
-                                    .child(
-                                        data_text(bytes(telemetry.upload_total), cx)
-                                            .text_size(px(15.))
-                                            .font_weight(FontWeight::SEMIBOLD),
-                                    ),
-                            )
-                            .child(
-                                column()
-                                    .items_end()
-                                    .gap_0()
-                                    .child(micro_label(t(locale, Text::Download), cx))
-                                    .child(
-                                        data_text(bytes(telemetry.download_total), cx)
-                                            .text_size(px(15.))
-                                            .font_weight(FontWeight::SEMIBOLD),
-                                    ),
-                            ),
+                        Icon::new(IconName::Wifi)
+                            .small()
+                            .text_color(theme.muted_foreground),
                     )
                     .child(
-                        row()
-                            .w_full()
-                            .h(px(14.))
-                            .gap_1()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(upload_ratio))
-                                    .rounded(px(4.))
-                                    .bg(theme.chart_2),
-                            )
-                            .child(div().h_full().flex_1().rounded(px(4.)).bg(theme.chart_1)),
+                        div()
+                            .text_size(px(13.5))
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(network_name),
                     ),
             );
 
+        let mid_row = row()
+            .w_full()
+            .items_stretch()
+            .gap_3()
+            .child(total_card)
+            .child(sessions_card)
+            .child(env_card);
+
+        // 3. Bottom Two-Column Analyzer Split
         let mut rank_tabs = segment_group(cx).w_full();
         for (index, (tab, label)) in RankTab::ALL.into_iter().enumerate() {
             let selected = self.rank_tab == tab;
@@ -467,6 +584,11 @@ impl Render for ActivityView {
                 let ratio = (entry.total() as f32 / max_total as f32).clamp(0.03, 1.0);
                 let clickable = self.rank_tab == RankTab::Process && !entry.name.is_empty();
                 let process_name = entry.name.clone();
+                let bar_color = match self.rank_tab {
+                    RankTab::Process => theme.chart_3,
+                    RankTab::Domain => theme.chart_1,
+                    RankTab::Policy => theme.chart_2,
+                };
                 rank_list = rank_list.child(
                     column()
                         .id(("activity-rank-row", index))
@@ -519,7 +641,7 @@ impl Render for ActivityView {
                         .child(
                             div()
                                 .w_full()
-                                .h(px(3.))
+                                .h(px(4.))
                                 .rounded_full()
                                 .bg(theme.muted)
                                 .overflow_hidden()
@@ -528,7 +650,7 @@ impl Render for ActivityView {
                                         .h_full()
                                         .w(relative(ratio))
                                         .rounded_full()
-                                        .bg(theme.chart_1.opacity(0.75)),
+                                        .bg(bar_color.opacity(0.82)),
                                 ),
                         ),
                 );
@@ -537,32 +659,103 @@ impl Render for ActivityView {
 
         let ranking_card = card(cx)
             .flex_1()
-            .min_w_0()
+            .min_w(px(280.))
             .p_4()
             .gap_3()
             .child(micro_label(t(locale, Text::TrafficStatistics), cx))
             .child(rank_tabs)
             .child(rank_list);
 
+        // Live Requests Feed card
+        let mut live_rows = column().w_full().gap_1p5();
+        let preview_items: Vec<_> = connections
+            .recent
+            .iter()
+            .filter_map(|row_ref| row_ref.get(&connections))
+            .take(5)
+            .collect();
+        if preview_items.is_empty() {
+            live_rows = live_rows.child(muted(t(locale, Text::NoRequests), cx).py_2());
+        } else {
+            for (idx, conn) in preview_items.into_iter().enumerate() {
+                let proc_name = conn.process.clone();
+                let clickable = !proc_name.is_empty();
+                live_rows = live_rows.child(
+                    row()
+                        .id(("activity-live-row", idx))
+                        .w_full()
+                        .h(px(34.))
+                        .px_2()
+                        .gap_2()
+                        .rounded(px(6.))
+                        .hover(|s| s.bg(theme.list_hover))
+                        .when(clickable, |item| {
+                            item.cursor_pointer().on_click(move |_, _, cx| {
+                                open_process_dashboard(proc_name.clone(), cx);
+                            })
+                        })
+                        .child(process_icon(&conn.process, &conn.process_path, px(18.), cx))
+                        .child(protocol_chip(conn.protocol(), cx))
+                        .child(
+                            data_text(conn.address(), cx)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(14.)),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w(px(96.))
+                                .truncate()
+                                .text_size(px(13.))
+                                .text_color(theme.muted_foreground)
+                                .child(conn.chains.first().cloned().unwrap_or_default()),
+                        ),
+                );
+            }
+        }
+
+        let live_feed_card = card(cx)
+            .w_full()
+            .p_4()
+            .gap_2p5()
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .child(micro_label(t(locale, Text::RecentRequests), cx))
+                    .child(
+                        Button::new("activity-live-more")
+                            .small()
+                            .ghost()
+                            .text_size(px(13.))
+                            .label(t(locale, Text::Dashboard))
+                            .child(Icon::new(IconName::ArrowUpRight).xsmall())
+                            .on_click(|_, _, cx| open_dashboard(cx)),
+                    ),
+            )
+            .child(live_rows);
+
         let bottom_row = row()
             .w_full()
             .items_start()
             .gap_3p5()
+            .child(ranking_card)
             .child(
                 column()
-                    .w(relative(0.46))
+                    .flex_1()
                     .min_w(px(280.))
                     .gap_3p5()
-                    .child(total_traffic_card)
+                    .child(live_feed_card)
                     .child(self.egress.clone()),
-            )
-            .child(ranking_card);
+            );
 
         column()
             .w_full()
             .gap_3p5()
-            .child(summary_strip)
-            .child(top_row)
+            .child(hero_card)
+            .child(mid_row)
             .child(bottom_row)
     }
 }

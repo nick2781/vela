@@ -12,7 +12,7 @@ pub(super) fn configuration(payload: &str, mode: OutboundMode) -> Result<Value, 
         .ok_or_else(|| VelaError::Configuration("Mihomo configuration must be a mapping".into()))?;
     let tun = map.entry("tun").or_insert_with(|| json!({}));
     let tun = tun.as_object_mut().ok_or_else(|| {
-        VelaError::Configuration("Enhanced Mode requires a TUN configuration mapping".into())
+        VelaError::Configuration("TUN Mode requires a TUN configuration mapping".into())
     })?;
     tun.insert("enable".into(), json!(true));
     tun.insert("auto-route".into(), json!(true));
@@ -30,7 +30,7 @@ pub(super) async fn recover(home: &Path) -> Result<(), VelaError> {
         Err(error) => return Err(VelaError::Io(error.kind().to_string())),
     };
     let session: Session = serde_json::from_slice(&data)
-        .map_err(|_| VelaError::Configuration("Enhanced Mode recovery file is invalid".into()))?;
+        .map_err(|_| VelaError::Configuration("TUN Mode recovery file is invalid".into()))?;
     session.stop().await?;
     remove_journal(&journal).await
 }
@@ -57,9 +57,7 @@ impl Live {
         let repo = self.repo.clone();
         let config = disk(move || {
             let payload = repo.runtime_payload()?.ok_or_else(|| {
-                VelaError::Unavailable(
-                    "Start the Vela sidecar before enabling Enhanced Mode".into(),
-                )
+                VelaError::Unavailable("Start the Vela sidecar before enabling TUN Mode".into())
             })?;
             configuration(&payload, mode)
         })
@@ -69,7 +67,7 @@ impl Live {
         let sidecar = self.core.as_mut().ok_or(VelaError::CommandUnavailable)?;
         let journal = self.repo.root().join(SESSION_FILE);
         let bytes = serde_json::to_vec(&session).map_err(|_| {
-            VelaError::Configuration("Could not record the Enhanced Mode session".into())
+            VelaError::Configuration("Could not record the TUN Mode session".into())
         })?;
         disk(move || vela_config::write_atomic(&journal, &bytes)).await?;
 
@@ -161,7 +159,7 @@ impl Live {
             self.settings.tun = false;
             self.settings.connected = false;
             if let Err(error) = remove_journal(&self.repo.root().join(SESSION_FILE)).await {
-                tracing::warn!(%error, "stopped Enhanced Mode but did not remove its recovery journal");
+                tracing::warn!(%error, "stopped TUN Mode but did not remove its recovery journal");
             }
         }
         Ok(())

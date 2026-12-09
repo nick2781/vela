@@ -565,93 +565,70 @@ impl Render for DashboardWindow {
                 .clone()
         });
         let theme = cx.theme().clone();
-        let is_dark = theme.mode.is_dark();
-        let (strip_bg, strip_border, active_pill_bg, hover_pill_bg, divider_color) = if is_dark {
-            (
-                hsla(248. / 360., 0.06, 0.25, 1.),
-                hsla(248. / 360., 0.06, 0.34, 1.),
-                hsla(248. / 360., 0.06, 0.39, 1.),
-                hsla(248. / 360., 0.06, 0.31, 1.),
-                hsla(248. / 360., 0.06, 0.35, 1.),
-            )
-        } else {
-            (
-                theme.group_box,
-                theme.border,
-                hsla(0., 0., 0.91, 1.),
-                hsla(0., 0., 0.955, 1.),
-                theme.border,
-            )
-        };
-        let mut pill_tabs = row()
-            .h(px(34.))
-            .gap_0()
-            .px(px(3.))
-            .rounded_full()
-            .bg(strip_bg)
-            .border_1()
-            .border_color(strip_border)
-            .shadow_xs();
-        let selected_index = DashboardTab::ALL
-            .iter()
-            .position(|(tab, _)| *tab == self.tab);
+        let mut nav_tabs = row().h_full().gap_1().items_center();
         for (index, (tab, label)) in DashboardTab::ALL.into_iter().enumerate() {
-            if index > 0 {
-                let adjacent_selected = selected_index == Some(index)
-                    || selected_index == Some(index.saturating_sub(1));
-                pill_tabs = pill_tabs.child(div().w(px(1.)).h(px(14.)).mx(px(1.)).flex_none().bg(
-                    if adjacent_selected {
-                        theme.transparent
-                    } else {
-                        divider_color
-                    },
-                ));
-            }
             let selected = self.tab == tab;
             let tab_variant = ButtonCustomVariant::new(cx)
-                .color(if selected {
-                    active_pill_bg
-                } else {
-                    theme.transparent
-                })
+                .color(theme.transparent)
                 .foreground(if selected {
                     theme.foreground
-                } else if is_dark {
-                    theme.foreground.opacity(0.88)
                 } else {
-                    theme.foreground
+                    theme.muted_foreground
                 })
                 .hover_foreground(theme.foreground)
                 .hover(if selected {
-                    active_pill_bg
+                    theme.transparent
                 } else {
-                    hover_pill_bg
+                    theme.list_hover
                 })
-                .active(active_pill_bg);
-            pill_tabs = pill_tabs.child(
-                Button::new(("dashboard-tab", index))
-                    .small()
-                    .h(px(28.))
-                    .px_3()
-                    .rounded_full()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .custom(tab_variant)
-                    .label(t(locale, label))
-                    .selected(selected)
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.tab = tab;
-                        cx.global_mut::<DashboardState>().tab = tab;
-                        if matches!(
-                            tab,
-                            DashboardTab::RecentRequests | DashboardTab::ActiveConnections
-                        ) {
-                            let recent = tab == DashboardTab::RecentRequests;
-                            view.requests
-                                .update(cx, |requests, cx| requests.set_recent(recent, cx));
-                        }
-                        cx.notify();
-                    })),
+                .active(theme.list_hover);
+            nav_tabs = nav_tabs.child(
+                div()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .relative()
+                    .child(
+                        Button::new(("dashboard-tab", index))
+                            .small()
+                            .h(px(30.))
+                            .px_2p5()
+                            .rounded(px(6.))
+                            .text_size(px(14.))
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .custom(tab_variant)
+                            .label(t(locale, label))
+                            .selected(selected)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.tab = tab;
+                                cx.global_mut::<DashboardState>().tab = tab;
+                                if matches!(
+                                    tab,
+                                    DashboardTab::RecentRequests | DashboardTab::ActiveConnections
+                                ) {
+                                    let recent = tab == DashboardTab::RecentRequests;
+                                    view.requests
+                                        .update(cx, |requests, cx| requests.set_recent(recent, cx));
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .when(selected, |slot| {
+                        slot.child(
+                            div()
+                                .absolute()
+                                .left_2()
+                                .right_2()
+                                .bottom_0()
+                                .h(px(2.))
+                                .rounded_full()
+                                .bg(theme.primary),
+                        )
+                    }),
             );
         }
 
@@ -676,28 +653,27 @@ impl Render for DashboardWindow {
 
         let top_toolbar = DragBar::new("dashboard-toolbar-drag")
             .w_full()
-            .h(px(48.))
+            .h(px(46.))
             .flex_none()
             .px_3p5()
-            .gap_2p5()
+            .gap_2()
             .border_b_1()
             .border_color(theme.title_bar_border)
             .bg(theme.title_bar)
-            .child(pill_tabs)
+            .child(nav_tabs)
             .child(div().flex_1().min_w(px(12.)))
             .when_some(filter_input, |bar, input| {
                 bar.child(
                     div()
-                        .w(px(186.))
-                        .h(px(34.))
-                        .px_2p5()
+                        .w(px(200.))
+                        .h(px(30.))
+                        .px_2()
                         .flex()
                         .items_center()
-                        .rounded_full()
-                        .bg(strip_bg)
+                        .rounded(px(7.))
+                        .bg(theme.group_box)
                         .border_1()
-                        .border_color(strip_border)
-                        .shadow_xs()
+                        .border_color(theme.border)
                         .child(div().flex_1().min_w_0().child(input)),
                 )
             })

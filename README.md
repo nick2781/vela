@@ -25,7 +25,7 @@
 
 | Platform | Status | Notes |
 | --- | --- | --- |
-| **macOS** (Apple Silicon & Intel) | **Available** | Signed `arm64` / `x64` DMG releases with bundled Mihomo core, menu bar rate monitor, System Proxy & Enhanced Mode (TUN) helper, and dedicated `Vela Dashboard.app` Dock icon. |
+| **macOS** (Apple Silicon & Intel) | **Available** | Signed `arm64` / `x64` DMG releases with bundled Mihomo core, menu bar rate monitor, System Proxy & TUN Mode helper, and dedicated `Vela Dashboard.app` Dock icon. |
 | **Windows** | **In Development** | Built on the same cross-platform Rust + GPUI core; native Windows system proxy integration, TUN service management, and packaged installers are actively in progress. |
 
 ---
@@ -56,7 +56,7 @@ Modern desktop apps generate hundreds of background connections every minute. **
 
 ### Network Takeover & Automated Steering
 - **System Proxy & Bypass Control**: Take over standard HTTP/HTTPS/SOCKS5 traffic cleanly with automatic restoration on exit, optional **System Proxy Guard** to prevent external apps from overwriting settings, and customizable domain/wildcard/CIDR bypass lists.
-- **Enhanced Mode (TUN)**: Capture traffic from CLI tools, system daemons, and apps that ignore system proxy settings via a managed privileged helper — without running the desktop UI as root.
+- **TUN Mode**: Capture traffic from CLI tools, system daemons, and apps that ignore system proxy settings via a managed privileged helper — without running the desktop UI as root.
 - **Context-Aware Network Automation**: Automatically adapt outbound modes and takeover settings based on your current Wi-Fi SSID, default gateway IP, or active macOS network interface.
 
 ### Rule Engine, Testing & Policy Benchmarking (Powered by Mihomo)
@@ -100,7 +100,7 @@ Modern desktop apps generate hundreds of background connections every minute. **
    - **Apple Silicon (M1 / M2 / M3 / M4)**: `Vela-<version>-macos-arm64.dmg`
    - **Intel Mac**: `Vela-<version>-macos-x64.dmg`
 2. Open the DMG and drag **Vela** into **Applications**. The routing engine is bundled and starts automatically.
-3. Add a configuration in **Profiles** (local YAML or remote URL), then enable **System Proxy** or **Enhanced Mode** from the top bar or menu bar to start capturing and analyzing traffic.
+3. Add a configuration in **Profiles** (local YAML or remote URL), then enable **System Proxy** or **TUN Mode** from the top bar or menu bar to start capturing and analyzing traffic.
 4. Press `⌘⇧D` to launch **Vela Dashboard** for deep live request inspection.
 
 ---

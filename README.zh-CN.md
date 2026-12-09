@@ -25,7 +25,7 @@
 
 | 平台 | 当前状态 | 说明 |
 | --- | --- | --- |
-| **macOS**（Apple Silicon & Intel） | **已可用** | 提供 `arm64` / `x64` 双架构签名 DMG，内置 Mihomo 内核、菜单栏实时速率、系统代理与增强模式（TUN）提权服务，以及独立 Dock 图标的 `Vela Dashboard.app`。 |
+| **macOS**（Apple Silicon & Intel） | **已可用** | 提供 `arm64` / `x64` 双架构签名 DMG，内置 Mihomo 内核、菜单栏实时速率、系统代理与 TUN 模式提权服务，以及独立 Dock 图标的 `Vela Dashboard.app`。 |
 | **Windows** | **开发中** | 与 macOS 共享同一套跨平台 Rust + GPUI 原生内核与界面架构，系统代理接管、TUN 服务集成及安装包构建正在积极完善中。 |
 
 ---
@@ -56,7 +56,7 @@
 
 ### 网络接管与环境自动化
 - **系统代理与绕过管理**：一键接管系统 HTTP / HTTPS / SOCKS5 流量并在退出时自动还原；支持**系统代理守护**防止外部软件篡改，并支持自定义域名、通配符与局域网 CIDR 绕过列表。
-- **增强模式（TUN）**：通过托管提权服务按需开启全局虚拟网卡接管，完整捕获终端命令行、系统服务以及不走系统代理的应用流量，无需以 root 运行界面。
+- **TUN 模式**：通过托管提权服务按需开启全局虚拟网卡接管，完整捕获终端命令行、系统服务以及不走系统代理的应用流量，无需以 root 运行界面。
 - **网络环境自动化**：根据当前 Wi-Fi SSID、默认网关或活跃网络接口自动切换分流模式与接管状态。
 
 ### 规则分流引擎与策略测速（由 Mihomo 驱动）
@@ -100,7 +100,7 @@
    - **Apple Silicon（M1 / M2 / M3 / M4）**：`Vela-<version>-macos-arm64.dmg`
    - **Intel Mac**：`Vela-<version>-macos-x64.dmg`
 2. 打开 DMG 并将 **Vela** 拖入 **Applications（应用程序）**，启动后内置分流内核会自动就绪。
-3. 在 **Profiles（配置）** 中导入本地 YAML 或远程配置，并在顶部栏或菜单栏开启 **System Proxy** 或 **Enhanced Mode** 即可开始捕获与分析流量。
+3. 在 **Profiles（配置）** 中导入本地 YAML 或远程配置，并在顶部栏或菜单栏开启 **System Proxy** 或 **TUN Mode** 即可开始捕获与分析流量。
 4. 按下 `⌘⇧D` 打开 **Vela Dashboard** 进行深度实时请求分析。
 
 ---

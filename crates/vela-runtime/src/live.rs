@@ -760,7 +760,7 @@ impl Live {
             #[cfg(not(target_os = "macos"))]
             let tun_result = self.client.set_tun(true).await;
             if let Err(error) = tun_result {
-                tracing::warn!(%error, "could not restore Enhanced Mode after update");
+                tracing::warn!(%error, "could not restore TUN Mode after update");
             }
         }
         if self.settings.mode != state.mode
@@ -891,7 +891,7 @@ impl Live {
         #[cfg(target_os = "macos")]
         if self.enhanced.is_some() {
             return Err(VelaError::Unavailable(
-                "Turn off Enhanced Mode before changing the Mihomo core".into(),
+                "Turn off TUN Mode before changing the Mihomo core".into(),
             ));
         }
         let previous = self.core.as_ref().ok_or_else(|| {
@@ -1653,7 +1653,7 @@ impl Live {
                 #[cfg(not(target_os = "macos"))]
                 if enabled && self.core.is_some() {
                     return Err(VelaError::Unavailable(
-                        "Enhanced Mode requires a privileged controller".into(),
+                        "TUN Mode requires a privileged controller".into(),
                     ));
                 }
                 self.client.set_tun(enabled).await?;
