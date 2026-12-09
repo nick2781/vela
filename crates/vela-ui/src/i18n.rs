@@ -45,7 +45,7 @@ labels! {
     Settings => ("Settings", "设置"),
     SettingsMenu => ("Settings…", "设置…"),
     AboutVela => ("About Vela", "关于 Vela"),
-    AboutTagline => ("Native proxy & network workspace powered by Mihomo", "基于 Mihomo 的原生网络代理与观测工作台"),
+    AboutTagline => ("Native network toolbox & real-time traffic analyzer powered by Mihomo", "基于 Mihomo 内核的原生网络工具箱与实时流量分析器"),
     AppVersion => ("Vela version", "Vela 版本"),
     CheckForUpdates => ("Check for Updates…", "检查更新…"),
     CheckingForUpdates => ("Checking for Updates…", "正在检查更新…"),
