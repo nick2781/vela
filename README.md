@@ -5,27 +5,34 @@
 <h1 align="center">Vela</h1>
 
 <p align="center">
-  <strong>The Native Network Toolbox &amp; Real-Time Traffic Analyzer for macOS</strong>
+  <strong>Native Desktop Network Toolbox &amp; Real-Time Traffic Analyzer</strong>
 </p>
 
 <p align="center">
-  Inspect every connection, visualize live throughput, debug DNS &amp; routing rules, and take complete control of your Mac's network traffic — powered by the <strong>Mihomo (Clash.Meta)</strong> routing kernel and built natively in Rust with GPU-accelerated rendering.
+  Inspect every connection, visualize live throughput, debug DNS &amp; routing rules, and take complete control of your device's network traffic — powered by the <strong>Mihomo (Clash.Meta)</strong> routing kernel and built natively in Rust with GPU-accelerated rendering.
 </p>
 
 <p align="center">
-  <a href="https://github.com/nick2781/vela/releases/latest"><strong>Download for macOS</strong></a> ·
+  <a href="https://github.com/nick2781/vela/releases/latest"><strong>Download Latest Release</strong></a> ·
   <a href="https://github.com/nick2781/vela/releases">Release Notes</a> ·
   <a href="docs/SPEC.md">Architecture</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-> **Active Development**: Vela is currently under active development and evolving rapidly. Signed macOS releases (Apple Silicon & Intel) are ready for daily use, while parts of the traffic analysis suite (such as deeper inspection and advanced analytics) and Windows support are still actively being built.
+> **Active Development**: Vela is currently under active development and evolving rapidly. Signed macOS releases (Apple Silicon & Intel) are ready for daily use, while parts of the traffic analysis suite (such as deeper inspection and advanced analytics) and full Windows desktop support are actively being built.
+
+## Platform Status
+
+| Platform | Status | Notes |
+| --- | --- | --- |
+| **macOS** (Apple Silicon & Intel) | **Available** | Signed `arm64` / `x64` DMG releases with bundled Mihomo core, menu bar rate monitor, System Proxy & Enhanced Mode (TUN) helper, and dedicated `Vela Dashboard.app` Dock icon. |
+| **Windows** | **In Development** | Built on the same cross-platform Rust + GPUI core; native Windows system proxy integration, TUN service management, and packaged installers are actively in progress. |
 
 ---
 
 ## Why Vela
 
-Modern macOS apps generate hundreds of background connections every minute. **Vela** pairs the battle-tested **Mihomo (Clash.Meta)** traffic-routing and rule-splitting kernel with an always-ready native **traffic analysis and network debugging workspace** — zero Electron overhead, designed to feel right at home on macOS.
+Modern desktop apps generate hundreds of background connections every minute. **Vela** pairs the battle-tested **Mihomo (Clash.Meta)** traffic-routing and rule-splitting kernel with an always-ready native **traffic analysis and network debugging workspace** — zero Electron overhead, built for native speed and clarity.
 
 - **Complete Traffic Visibility**: See what every app and background daemon is connecting to in real time, broken down by process, host, protocol (`HTTPS`, `HTTP`, `QUIC`, `DNS`, `TCP`, `UDP`), and routing policy.
 - **Dedicated Dashboard Experience**: Launch **Vela Dashboard** (`⌘⇧D`) as an independent macOS window with its own Dock icon, always-on-top pinning, and fully customizable columns.
@@ -72,17 +79,17 @@ Modern macOS apps generate hundreds of background connections every minute. **Ve
 
 ---
 
-## Designed for macOS
+## Native Desktop Experience
 
-| Shortcut | Action |
+| Shortcut (macOS) | Action |
 | --- | --- |
 | `⌘K` | Open Command Palette (switch pages, modes, profiles, and actions) |
 | `⌘⇧D` | Open / Focus independent **Vela Dashboard** |
 | `⌘,` | Open Settings |
-| `⌘W` | Close active window (Vela stays running quietly in the menu bar) |
+| `⌘W` | Close active window (Vela stays running quietly in the menu bar / tray) |
 
-- **Apple Silicon & Intel Native**: Universal-ready dual-architecture DMG releases (`arm64` & `x64`), bundled with the Mihomo core and verified with SHA-256 checksums.
-- **Bilingual & Theme-Aware**: Automatic macOS Light / Dark mode matching and instant English / 简体中文 switching.
+- **Cross-Platform Rust + GPUI Foundation**: Single native codebase targeting macOS today and expanding to Windows.
+- **Bilingual & Theme-Aware**: Automatic Light / Dark mode matching and instant English / Simplified Chinese switching.
 - **Seamless In-App Updates**: Background update checks with SHA-256 verification, live download progress, and full state restoration after restart.
 
 ---

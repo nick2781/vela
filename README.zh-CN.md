@@ -5,27 +5,34 @@
 <h1 align="center">Vela</h1>
 
 <p align="center">
-  <strong>原生 macOS 网络工具箱与实时流量分析器</strong>
+  <strong>原生桌面网络工具箱与实时流量分析器</strong>
 </p>
 
 <p align="center">
-  洞察每一条网络连接，实时可视化吞吐与流向，调试 DNS 与分流规则，全面掌控你的 Mac 网络流量 —— 底层分流内核采用 <strong>Mihomo (Clash.Meta)</strong>，桌面端使用纯 Rust 与 GPU 加速原生渲染打造。
+  洞察每一条网络连接，实时可视化吞吐与流向，调试 DNS 与分流规则，全面掌控设备的网络流量 —— 底层分流内核采用 <strong>Mihomo (Clash.Meta)</strong>，桌面端使用纯 Rust 与 GPU 加速原生渲染打造。
 </p>
 
 <p align="center">
-  <a href="https://github.com/nick2781/vela/releases/latest"><strong>下载 macOS 版本</strong></a> ·
+  <a href="https://github.com/nick2781/vela/releases/latest"><strong>下载最新版本</strong></a> ·
   <a href="https://github.com/nick2781/vela/releases">更新日志</a> ·
   <a href="docs/SPEC.md">架构文档</a> ·
   <a href="README.md">English</a>
 </p>
 
-> **正在积极开发中**：Vela 目前仍处于快速迭代开发阶段。macOS（Apple Silicon 与 Intel）签名版已可用于日常使用，但部分流量分析功能（如更深层的请求分析与统计能力）以及 Windows 跨平台支持仍在持续开发中。
+> **正在积极开发中**：Vela 目前仍处于快速迭代开发阶段。macOS（Apple Silicon 与 Intel）签名版已可用于日常使用，但部分流量分析功能（如更深层的请求分析与统计能力）以及完整的 Windows 桌面端支持仍在持续开发中。
+
+## 平台支持现状
+
+| 平台 | 当前状态 | 说明 |
+| --- | --- | --- |
+| **macOS**（Apple Silicon & Intel） | **已可用** | 提供 `arm64` / `x64` 双架构签名 DMG，内置 Mihomo 内核、菜单栏实时速率、系统代理与增强模式（TUN）提权服务，以及独立 Dock 图标的 `Vela Dashboard.app`。 |
+| **Windows** | **开发中** | 与 macOS 共享同一套跨平台 Rust + GPUI 原生内核与界面架构，系统代理接管、TUN 服务集成及安装包构建正在积极完善中。 |
 
 ---
 
 ## 为什么选择 Vela
 
-现代 macOS 应用与后台进程每分钟都在发起大量网络连接。**Vela** 将成熟稳定的 **Mihomo (Clash.Meta)** 流量分流内核，与原生高速的**实时流量分析与网络调试工作台**融为一体 —— 告别 Electron 资源占用，提供贴合 macOS 审美的轻快体验。
+现代桌面应用与后台进程每分钟都在发起大量网络连接。**Vela** 将成熟稳定的 **Mihomo (Clash.Meta)** 流量分流内核，与原生高速的**实时流量分析与网络调试工作台**融为一体 —— 告别 Electron 资源占用，提供原生级轻快体验。
 
 - **全景流量可见性**：实时掌握每个应用与后台进程的网络活动，按进程、域名、应用层协议（`HTTPS`、`HTTP`、`QUIC`、`DNS`、`TCP`、`UDP`）和分流策略清晰呈现。
 - **独立 Dashboard 工作台**：`⌘⇧D` 一键呼出独立窗口 **Vela Dashboard**，拥有专属 Dock 图标、窗口置顶以及完全自定义的列视图。
@@ -72,16 +79,16 @@
 
 ---
 
-## 为 macOS 原生打磨
+## 原生桌面体验
 
-| 快捷键 | 功能 |
+| 快捷键（macOS） | 功能 |
 | --- | --- |
 | `⌘K` | 打开命令面板（快速切页、切换模式与配置） |
 | `⌘⇧D` | 打开 / 聚焦独立 **Vela Dashboard** |
 | `⌘,` | 打开设置 |
-| `⌘W` | 关闭当前窗口（Vela 继续常驻菜单栏运行） |
+| `⌘W` | 关闭当前窗口（Vela 继续常驻菜单栏 / 托盘运行） |
 
-- **Apple Silicon & Intel 原生构建**：提供双架构签名 DMG（`arm64` / `x64`），内置 Mihomo 内核与 SHA-256 校验。
+- **跨平台 Rust + GPUI 原生底座**：单一原生代码库，当前优先交付 macOS 体验并持续推进 Windows 平台完善。
 - **双语与系统外观跟随**：支持浅色 / 深色主题自动跟随系统，以及英文 / 简体中文即时切换。
 - **无感应用内更新**：后台静默检查更新并校核 SHA-256，重启后自动恢复此前的接管与窗口状态。
 
