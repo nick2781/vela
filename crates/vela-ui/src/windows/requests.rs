@@ -60,7 +60,7 @@ impl RequestsView {
             facet: Facet::default(),
             group: None,
             show_facets: false,
-            show_inspector: true,
+            show_inspector: false,
             paused: None,
             query: ConnectionQuery::default(),
             input: None,
@@ -444,15 +444,17 @@ impl Render for RequestsView {
                 row.get(&snapshot)
                     .is_some_and(|connection| self.selected.as_ref() == Some(&connection.id))
             })
-            .or_else(|| rows.first().copied());
+            .or_else(|| self.show_inspector.then(|| rows.first().copied()).flatten());
         let selected = selection.and_then(|row| Some((row.get(&snapshot)?, row.is_closed())));
         let selected_id = selected.map(|(connection, _)| connection.id.clone());
+        let close_owner = cx.entity().downgrade();
         let inspector = self.show_inspector.then(|| {
             inspector(
                 selected,
                 snapshot.observed_at_ms,
                 self.dashboard,
                 &self.stores,
+                close_owner,
                 locale,
                 cx,
             )
@@ -526,6 +528,7 @@ impl Render for RequestsView {
                                 .on_click(move |_, _, cx| {
                                     let _ = view.update(cx, |view, cx| {
                                         view.selected = Some(id.clone());
+                                        view.show_inspector = true;
                                         cx.notify();
                                     });
                                 })
@@ -783,6 +786,7 @@ fn inspector(
     observed_ms: i64,
     dashboard: bool,
     stores: &AppStores,
+    owner: WeakEntity<RequestsView>,
     locale: Locale,
     cx: &App,
 ) -> AnyElement {
@@ -1008,6 +1012,20 @@ fn inspector(
     } else {
         body = body.child(muted(t(locale, Text::SelectRequest), cx));
     }
+    heading = heading.child(
+        Button::new("close-inspector")
+            .xsmall()
+            .ghost()
+            .icon(IconName::CircleX)
+            .accessibility_label(t(locale, Text::ToggleInspector))
+            .tooltip(t(locale, Text::ToggleInspector))
+            .on_click(move |_, _, cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    view.show_inspector = false;
+                    cx.notify();
+                });
+            }),
+    );
     column()
         .size_full()
         .gap_0()

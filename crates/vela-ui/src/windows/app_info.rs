@@ -214,7 +214,13 @@ impl Render for ReleaseStatus {
 
         let notes_panel = release
             .as_ref()
-            .filter(|info| !info.notes.trim().is_empty())
+            .filter(|info| {
+                !info.notes.trim().is_empty()
+                    || info
+                        .changelog
+                        .iter()
+                        .any(|entry| !entry.notes.trim().is_empty())
+            })
             .map(|info| render_release_notes(locale, info, cx));
 
         let error = match state.as_ref() {
@@ -378,10 +384,10 @@ fn render_progress(
         )
 }
 
-fn render_release_notes(locale: Locale, release: &ReleaseInfo, cx: &App) -> Div {
+fn render_notes_markdown(notes: &str, cx: &App) -> Div {
     let theme = cx.theme();
-    let mut blocks = column().w_full().gap_2();
-    for line in release.notes.lines() {
+    let mut blocks = column().w_full().gap_1p5();
+    for line in notes.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -443,6 +449,72 @@ fn render_release_notes(locale: Locale, release: &ReleaseInfo, cx: &App) -> Div 
             );
         }
     }
+    blocks
+}
+
+fn render_release_notes(locale: Locale, release: &ReleaseInfo, cx: &App) -> Div {
+    let theme = cx.theme();
+    let mut sections = column().w_full().gap_3();
+    let entries: Vec<(&str, Option<&str>, &str)> = if !release.changelog.is_empty() {
+        release
+            .changelog
+            .iter()
+            .filter(|entry| !entry.notes.trim().is_empty())
+            .map(|entry| {
+                (
+                    entry.version.as_str(),
+                    entry.published_at.as_deref(),
+                    entry.notes.as_str(),
+                )
+            })
+            .collect()
+    } else {
+        vec![(
+            release.version.as_str(),
+            release.published_at.as_deref(),
+            release.notes.as_str(),
+        )]
+    };
+
+    for (index, (version, published_at, notes)) in entries.into_iter().enumerate() {
+        let is_latest = index == 0;
+        let mut header = row().w_full().items_center().gap_2().child(
+            data_text(format!("v{version}"), cx)
+                .px_2()
+                .py(px(1.5))
+                .rounded(px(5.))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .bg(if is_latest {
+                    theme
+                        .primary
+                        .opacity(if theme.mode.is_dark() { 0.22 } else { 0.12 })
+                } else {
+                    theme.muted
+                })
+                .text_color(if is_latest {
+                    theme.primary
+                } else {
+                    theme.foreground
+                }),
+        );
+        if let Some(date) = published_at {
+            header = header.child(
+                data_text(date.to_owned(), cx)
+                    .text_size(px(12.5))
+                    .text_color(theme.muted_foreground),
+            );
+        }
+        let mut section = column()
+            .w_full()
+            .gap_1p5()
+            .child(header)
+            .child(render_notes_markdown(notes, cx));
+        if index > 0 {
+            section = section.pt_3().border_t_1().border_color(theme.border);
+        }
+        sections = sections.child(section);
+    }
 
     column()
         .w_full()
@@ -466,7 +538,7 @@ fn render_release_notes(locale: Locale, release: &ReleaseInfo, cx: &App) -> Div 
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.group_box)
-                .child(blocks),
+                .child(sections),
         )
 }
 

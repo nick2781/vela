@@ -17,15 +17,24 @@ mod macos;
 pub use macos::finish_app_update;
 
 const REPO: &str = "nick2781/vela";
-const LATEST_RELEASE_API: &str = "https://api.github.com/repos/nick2781/vela/releases/latest";
+const RELEASES_API: &str = "https://api.github.com/repos/nick2781/vela/releases?per_page=20";
 
 static CHECK_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseEntry {
+    pub version: String,
+    pub published_at: Option<String>,
+    pub notes: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseInfo {
     pub version: String,
     pub published_at: Option<String>,
     pub notes: String,
+    /// Releases newer than the currently installed version, ordered newest first.
+    pub changelog: Vec<ReleaseEntry>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -193,6 +202,7 @@ pub(super) async fn install(
                 version: version.to_owned(),
                 published_at: None,
                 notes: String::new(),
+                changelog: Vec::new(),
             });
         let result = macos::install(&updates_root, &release, &tx).await;
         if let Err(error) = &result {
@@ -222,7 +232,7 @@ async fn fetch_latest_http() -> Option<String> {
         .build()
         .ok()?;
     let response = client
-        .get(LATEST_RELEASE_API)
+        .get(RELEASES_API)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -244,7 +254,7 @@ async fn fetch_latest_gh() -> Option<String> {
                 "api",
                 "--hostname",
                 "github.com",
-                &format!("repos/{REPO}/releases/latest"),
+                &format!("repos/{REPO}/releases?per_page=20"),
             ])
             .env("GH_PROMPT_DISABLED", "1")
             .env("GH_NO_UPDATE_NOTIFIER", "1")
@@ -275,20 +285,86 @@ async fn github_cli() -> PathBuf {
 
 /// Returns `Some(Some(ReleaseInfo))` when newer, `Some(None)` when up-to-date, `None` when invalid.
 fn parse_release_payload(installed: &str, payload: &str) -> Option<Option<ReleaseInfo>> {
+    let installed_ver = Version::parse(installed).ok()?;
     let json: serde_json::Value = serde_json::from_str(payload).ok()?;
-    let tag = json.get("tag_name")?.as_str()?.trim();
-    let published_at = json
-        .get("published_at")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|value| value.split('T').next())
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned);
-    let notes = json
-        .get("body")
-        .and_then(serde_json::Value::as_str)
-        .map(clean_release_notes)
-        .unwrap_or_default();
-    compare(installed, tag, published_at, notes)
+    let items: Vec<&serde_json::Value> = if let Some(list) = json.as_array() {
+        list.iter().collect()
+    } else if json.is_object() {
+        vec![&json]
+    } else {
+        return None;
+    };
+
+    let mut valid_seen = false;
+    let mut newer: Vec<(Version, ReleaseEntry)> = Vec::new();
+    for item in items {
+        if item
+            .get("draft")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+            || item
+                .get("prerelease")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        let Some(tag) = item
+            .get("tag_name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+        else {
+            continue;
+        };
+        let Some(version) = tag.strip_prefix('v').and_then(|t| Version::parse(t).ok()) else {
+            continue;
+        };
+        valid_seen = true;
+        if version.cmp_precedence(&installed_ver).is_gt() {
+            let published_at = item
+                .get("published_at")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|value| value.split('T').next())
+                .filter(|value| !value.is_empty())
+                .map(ToOwned::to_owned);
+            let notes = item
+                .get("body")
+                .and_then(serde_json::Value::as_str)
+                .map(clean_release_notes)
+                .unwrap_or_default();
+            newer.push((
+                version.clone(),
+                ReleaseEntry {
+                    version: version.to_string(),
+                    published_at,
+                    notes,
+                },
+            ));
+        }
+    }
+
+    if !valid_seen {
+        return None;
+    }
+    if newer.is_empty() {
+        return Some(None);
+    }
+
+    // Newest version first, oldest intermediate version last.
+    newer.sort_by(|(a, _), (b, _)| b.cmp_precedence(a));
+    let mut changelog: Vec<ReleaseEntry> = Vec::with_capacity(newer.len());
+    for (_, entry) in newer {
+        if !changelog.iter().any(|seen| seen.version == entry.version) {
+            changelog.push(entry);
+        }
+    }
+    let latest = changelog.first()?.clone();
+    Some(Some(ReleaseInfo {
+        version: latest.version,
+        published_at: latest.published_at,
+        notes: latest.notes,
+        changelog,
+    }))
 }
 
 fn clean_release_notes(raw: &str) -> String {
@@ -315,6 +391,7 @@ fn clean_release_notes(raw: &str) -> String {
     kept.join("\n").trim().to_owned()
 }
 
+#[cfg(test)]
 fn compare(
     installed: &str,
     tag: &str,
@@ -329,10 +406,16 @@ fn compare(
         return None;
     };
     if latest.cmp_precedence(&installed).is_gt() {
+        let entry = ReleaseEntry {
+            version: latest.to_string(),
+            published_at: published_at.clone(),
+            notes: notes.clone(),
+        };
         Some(Some(ReleaseInfo {
             version: latest.to_string(),
             published_at,
             notes,
+            changelog: vec![entry],
         }))
     } else {
         Some(None)
@@ -370,13 +453,67 @@ mod tests {
         })
         .to_string();
         let parsed = parse_release_payload("0.3.1", &payload);
+        let expected_notes = "## 更新亮点\n- 修复 Cmd + W 关闭窗口".to_owned();
         assert_eq!(
             parsed,
             Some(Some(ReleaseInfo {
                 version: "0.3.4".into(),
                 published_at: Some("2026-12-08".into()),
-                notes: "## 更新亮点\n- 修复 Cmd + W 关闭窗口".into(),
+                notes: expected_notes.clone(),
+                changelog: vec![ReleaseEntry {
+                    version: "0.3.4".into(),
+                    published_at: Some("2026-12-08".into()),
+                    notes: expected_notes,
+                }],
             }))
         );
+    }
+
+    #[test]
+    fn aggregates_multiple_releases_newest_first_and_skips_drafts() -> Result<(), &'static str> {
+        let payload = serde_json::json!([
+            {
+                "tag_name": "v0.3.12",
+                "published_at": "2026-12-09T09:00:00Z",
+                "draft": false,
+                "prerelease": false,
+                "body": "## Highlights\n- Feature B"
+            },
+            {
+                "tag_name": "v0.3.14",
+                "published_at": "2026-12-09T11:00:00Z",
+                "draft": true,
+                "prerelease": false,
+                "body": "## Draft\n- Hidden"
+            },
+            {
+                "tag_name": "v0.3.13",
+                "published_at": "2026-12-09T10:00:00Z",
+                "draft": false,
+                "prerelease": false,
+                "body": "## Highlights\n- Feature C\n\n## Checksums (SHA-256)\n```\nabc\n```"
+            },
+            {
+                "tag_name": "v0.3.11",
+                "published_at": "2026-12-09T08:00:00Z",
+                "draft": false,
+                "prerelease": false,
+                "body": "## Highlights\n- Installed A"
+            }
+        ])
+        .to_string();
+        let parsed = parse_release_payload("0.3.11", &payload)
+            .flatten()
+            .ok_or("expected newer release")?;
+        assert_eq!(parsed.version, "0.3.13");
+        let versions: Vec<&str> = parsed
+            .changelog
+            .iter()
+            .map(|entry| entry.version.as_str())
+            .collect();
+        assert_eq!(versions, vec!["0.3.13", "0.3.12"]);
+        assert_eq!(parsed.changelog[0].notes, "## Highlights\n- Feature C");
+        assert_eq!(parsed.changelog[1].notes, "## Highlights\n- Feature B");
+        Ok(())
     }
 }

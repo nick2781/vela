@@ -13,7 +13,7 @@ pub use live::dashboard_session::{
 };
 #[cfg(target_os = "macos")]
 pub use releases::finish_app_update;
-pub use releases::{AppUpdateState, ReleaseInfo};
+pub use releases::{AppUpdateState, ReleaseEntry, ReleaseInfo};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
