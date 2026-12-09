@@ -68,4 +68,5 @@ ln -s /Applications "$payload/Applications"
 image="$output/Vela-$version-$core.dmg"
 hdiutil create -quiet -format UDZO -volname "Vela" -srcfolder "$payload" "$staging/Vela.dmg"
 mv -f "$staging/Vela.dmg" "$image"
-shasum -a 256 "$image"
+(cd "$output" && shasum -a 256 "$(basename "$image")" > "$(basename "$image").sha256")
+cat "$image.sha256"

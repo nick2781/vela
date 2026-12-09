@@ -113,6 +113,14 @@ pub(super) async fn check_and_prepare(
             );
         } else {
             tracing::debug!(%error, "background update check failed");
+            if matches!(
+                tx.borrow().as_ref(),
+                AppUpdateState::Checking
+                    | AppUpdateState::Downloading { .. }
+                    | AppUpdateState::Verifying { .. }
+            ) {
+                publish(&tx, AppUpdateState::Idle);
+            }
         }
     }
 }
