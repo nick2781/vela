@@ -9,20 +9,23 @@
 </p>
 
 <p align="center">
-  Inspect every connection, visualize live throughput, debug DNS &amp; routing rules, and take complete control of your Mac's network traffic — built natively in Rust with GPU-accelerated rendering.
+  Inspect every connection, visualize live throughput, debug DNS &amp; routing rules, and take complete control of your Mac's network traffic — powered by the <strong>Mihomo (Clash.Meta)</strong> routing kernel and built natively in Rust with GPU-accelerated rendering.
 </p>
 
 <p align="center">
   <a href="https://github.com/nick2781/vela/releases/latest"><strong>Download for macOS</strong></a> ·
   <a href="https://github.com/nick2781/vela/releases">Release Notes</a> ·
-  <a href="docs/SPEC.md">Architecture</a>
+  <a href="docs/SPEC.md">Architecture</a> ·
+  <a href="README.zh-CN.md">简体中文</a>
 </p>
+
+> **Active Development**: Vela is currently under active development and evolving rapidly. Signed macOS releases (Apple Silicon & Intel) are ready for daily use, while parts of the traffic analysis suite (such as deeper inspection and advanced analytics) and Windows support are still actively being built.
 
 ---
 
 ## Why Vela
 
-Modern macOS apps generate hundreds of background connections every minute. **Vela** gives developers, network engineers, and power users an always-ready **traffic analysis and network debugging workspace** — with zero Electron overhead and an interface designed to feel right at home on macOS.
+Modern macOS apps generate hundreds of background connections every minute. **Vela** pairs the battle-tested **Mihomo (Clash.Meta)** traffic-routing and rule-splitting kernel with an always-ready native **traffic analysis and network debugging workspace** — zero Electron overhead, designed to feel right at home on macOS.
 
 - **Complete Traffic Visibility**: See what every app and background daemon is connecting to in real time, broken down by process, host, protocol (`HTTPS`, `HTTP`, `QUIC`, `DNS`, `TCP`, `UDP`), and routing policy.
 - **Dedicated Dashboard Experience**: Launch **Vela Dashboard** (`⌘⇧D`) as an independent macOS window with its own Dock icon, always-on-top pinning, and fully customizable columns.
@@ -49,7 +52,8 @@ Modern macOS apps generate hundreds of background connections every minute. **Ve
 - **Enhanced Mode (TUN)**: Capture traffic from CLI tools, system daemons, and apps that ignore system proxy settings via a managed privileged helper — without running the desktop UI as root.
 - **Context-Aware Network Automation**: Automatically adapt outbound modes and takeover settings based on your current Wi-Fi SSID, default gateway IP, or active macOS network interface.
 
-### Rule Engine, Testing & Policy Benchmarking
+### Rule Engine, Testing & Policy Benchmarking (Powered by Mihomo)
+- **Mihomo (Clash.Meta) Routing Kernel**: Traffic classification, rule evaluation, and multi-policy traffic splitting run on the bundled **Mihomo (Clash.Meta)** engine, giving you full compatibility with standard Mihomo rules, Rule Providers, and YAML configurations.
 - **Interactive Rule Tester**: Enter any domain or IP address to preview rule evaluation order and verify which rule and policy will handle the request before traffic hits the wire.
 - **Clean Rule Workspace**: Search and filter active rules by type or keyword, manage Rule Providers, and import, export, or clear custom rule sets from a streamlined actions menu.
 - **Policy Groups & Latency Benchmarks**: Inspect policy chains, search across groups and endpoints, sort by latency, toggle compact card layouts, and run single-endpoint or concurrent batch delay tests.
