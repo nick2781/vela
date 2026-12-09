@@ -348,6 +348,7 @@ pub struct MainWindow {
 }
 impl MainWindow {
     pub fn new(stores: AppStores, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        stores.clear_error(cx);
         let subscriptions = vec![
             cx.observe_window_activation(window, |_, window, cx| {
                 crate::stores::record_window_activation(window, cx);
@@ -388,6 +389,9 @@ impl MainWindow {
     }
 
     pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.stores.clear_error(cx);
+        }
         self.page = page;
         self.content = self.page_entity(page, cx);
         cx.notify();
@@ -939,24 +943,34 @@ impl Render for PageView {
             );
         }
         if let Some(error) = &state.error {
+            let dismiss_stores = self.stores.clone();
             content = content.child(
                 row()
                     .flex_none()
                     .px_3()
                     .py_2()
+                    .gap_2()
                     .rounded(px(8.))
                     .border_1()
                     .border_color(cx.theme().danger.opacity(0.45))
                     .bg(cx.theme().danger.opacity(0.12))
                     .child(
-                        Icon::new(IconName::CircleX)
+                        Icon::new(IconName::CircleAlert)
                             .small()
                             .text_color(cx.theme().danger),
                     )
-                    .child(error_text(
-                        format!("{}: {error}", t(locale, Text::Error)),
-                        cx,
-                    )),
+                    .child(
+                        error_text(format!("{}: {error}", t(locale, Text::Error)), cx)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(
+                        Button::new("dismiss-error-banner")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::CircleX)
+                            .on_click(move |_, _, cx| dismiss_stores.clear_error(cx)),
+                    ),
             );
         }
         if state.busy {

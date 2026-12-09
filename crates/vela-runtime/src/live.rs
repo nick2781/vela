@@ -327,6 +327,12 @@ pub(super) async fn run(
                         continue;
                     }
                 };
+                if let AppCommand::DismissError = command {
+                    if live.settings.error.take().is_some() {
+                        live.publish_settings();
+                    }
+                    continue;
+                }
                 if let AppCommand::RememberDashboard(placement) = command {
                     if let Err(error) = live.remember_dashboard(placement).await {
                         tracing::warn!(%error, "dashboard placement could not be saved");
@@ -1731,6 +1737,9 @@ impl Live {
                 }
                 self.settings.connected = false;
                 self.settings.lan_proxy = None;
+            }
+            AppCommand::DismissError => {
+                self.settings.error = None;
             }
             AppCommand::Refresh => self.refresh().await?,
             AppCommand::RememberDashboard(placement) => self.remember_dashboard(placement).await?,

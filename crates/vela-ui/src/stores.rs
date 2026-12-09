@@ -253,6 +253,17 @@ impl AppStores {
             cx.notify();
         });
     }
+
+    pub(crate) fn clear_error(&self, cx: &mut App) {
+        let had_error = self.settings.read(cx).snapshot.error.is_some();
+        if had_error {
+            self.settings.update(cx, |store, cx| {
+                Arc::make_mut(&mut store.snapshot).error = None;
+                cx.notify();
+            });
+            let _ = self.runtime.send(AppCommand::DismissError);
+        }
+    }
 }
 
 fn preferred_locale(preference: LanguagePreference, system: Locale) -> Locale {

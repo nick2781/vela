@@ -490,5 +490,6 @@ pub enum AppCommand {
     UninstallService,
     SetLoginItem(bool),
     OpenLoginItemsSettings,
+    DismissError,
     Refresh,
 }

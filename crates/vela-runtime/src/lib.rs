@@ -935,6 +935,7 @@ async fn run_mock(
                         state.disconnect(None);
                         tx.connections.send_replace(Arc::new(state.connections.clone()));
                     }
+                    AppCommand::DismissError => {}
                     AppCommand::Refresh => {}
                     AppCommand::RememberDashboard(_) => {}
                 }
