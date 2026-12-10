@@ -406,7 +406,7 @@ fn cli_asset_name(version: &str) -> Result<String> {
     )))]
     let suffix: &str = bail!("Self-update is currently supported on macOS (arm64 / x64).");
 
-    Ok(format!("vela-{version}-{suffix}"))
+    Ok(format!("vela-cli-{version}-{suffix}"))
 }
 
 fn parse_sha256_file(contents: &str, expected_filename: &str) -> Option<String> {
@@ -718,9 +718,9 @@ mod tests {
     #[test]
     fn parses_standard_sha256_checksum_file() {
         let digest = "a".repeat(64);
-        let content = format!("{digest}  vela-0.8.0-macos-arm64\n");
+        let content = format!("{digest}  vela-cli-0.8.0-macos-arm64\n");
         assert_eq!(
-            parse_sha256_file(&content, "vela-0.8.0-macos-arm64").as_deref(),
+            parse_sha256_file(&content, "vela-cli-0.8.0-macos-arm64").as_deref(),
             Some(digest.as_str())
         );
         assert!(parse_sha256_file(&content, "other").is_none());

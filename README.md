@@ -67,7 +67,7 @@ Modern desktop and mobile apps generate hundreds of background connections every
 - **Side-by-Side Profile Editor**: Edit base YAML, global/per-profile merge overrides, and JavaScript transform scripts with live effective-YAML preview, pre-apply validation with rollback safety, and read-only Clash Verge Rev import.
 
 ### 5. AI-Friendly CLI (`vela`)
-Install the `vela` command into your `PATH` with one click from **Settings → Command-Line Tool**, or download the standalone CLI binary (`vela-<version>-macos-<arch>`) directly from [GitHub Releases](https://github.com/nick2781/vela/releases/latest). Talk to your running Vela instance from terminal scripts or AI coding agents with clean `--json` output, zero duplicate processes, and built-in SHA-256 verified self-updates (`vela update`):
+Install the `vela` command into your `PATH` with one click from **Settings → Command-Line Tool**, or download the standalone CLI binary (`vela-cli-<version>-macos-<arch>`) directly from [GitHub Releases](https://github.com/nick2781/vela/releases/latest). Talk to your running Vela instance from terminal scripts or AI coding agents with clean `--json` output, zero duplicate processes, and built-in SHA-256 verified self-updates (`vela update`):
 
 ```bash
 # Overview
@@ -120,8 +120,8 @@ vela update
 ## Getting Started
 
 1. Download the latest macOS DMG (or standalone CLI binary) from [GitHub Releases](https://github.com/nick2781/vela/releases/latest):
-   - **Apple Silicon (M1 / M2 / M3 / M4)**: `Vela-<version>-macos-arm64.dmg` · CLI only: `vela-<version>-macos-arm64`
-   - **Intel Mac**: `Vela-<version>-macos-x64.dmg` · CLI only: `vela-<version>-macos-x64`
+   - **Apple Silicon (M1 / M2 / M3 / M4)**: `Vela-<version>-macos-arm64.dmg` · CLI only: `vela-cli-<version>-macos-arm64`
+   - **Intel Mac**: `Vela-<version>-macos-x64.dmg` · CLI only: `vela-cli-<version>-macos-x64`
 2. Open the DMG and drag **Vela** into **Applications**. The routing engine is bundled and starts automatically.
 3. Add a configuration in **Profiles** (local YAML or remote URL), then enable **System Proxy** or **TUN Mode** from the top bar or menu bar to start capturing and analyzing traffic.
 4. Press `⌘⇧D` to launch **Vela Dashboard** for deep live request inspection.

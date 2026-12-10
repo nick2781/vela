@@ -138,7 +138,7 @@ mv -f "$staging/Vela.dmg" "$image"
 cat "$image.sha256"
 
 MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release -p vela-cli --bin vela-cli --target "$target"
-cli_bin="$output/vela-$version-$core"
+cli_bin="$output/vela-cli-$version-$core"
 install -m 755 "${CARGO_TARGET_DIR:-target}/$target/release/vela-cli" "$cli_bin"
 codesign --force --sign "$identity" "$cli_bin"
 (cd "$output" && shasum -a 256 "$(basename "$cli_bin")" > "$(basename "$cli_bin").sha256")
