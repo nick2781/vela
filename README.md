@@ -70,16 +70,27 @@ Modern desktop and mobile apps generate hundreds of background connections every
 Install the `vela` command into your `PATH` with one click from **Settings → Command-Line Tool**, then control your running Vela instance and inspect live captures from terminal scripts or AI coding agents — with clean `--json` output and zero duplicate processes:
 
 ```bash
+# Overview
 vela status --json
+
+# Routing (mode, proxy, TUN, policies, rules, DNS, connectivity)
+vela route mode rule
+vela route proxy on
+vela route policy list --json
+vela route rule test example.com --json
+vela route dns query github.com --json
+vela route check --url https://api.github.com --json
+
+# Capture (HTTPS MITM, inspect, replay, mock, throttle)
 vela capture on --takeover
 vela capture list --host api.example.com --status 500 --json
 vela capture show 4 --json
 vela capture replay 4 --json
 vela capture mock add "*/v1/flags*" --body '{"beta":true}'
-vela requests --process curl --json
-vela rule test example.com --json
-vela dns query github.com --json
-vela check --url https://api.github.com --json
+
+# Traffic (live connections & history)
+vela traffic requests --process curl --json
+vela traffic history --days 7 --json
 ```
 
 ---

@@ -28,7 +28,7 @@ use vela_ui::{
     name = "Vela",
     bin_name = "vela",
     version,
-    about = "Native Mihomo desktop client"
+    about = "Native desktop network toolbox, traffic analyzer & HTTPS debugger"
 )]
 struct Cli {
     /// Simulated offline data. Never changes the host proxy or starts a core.

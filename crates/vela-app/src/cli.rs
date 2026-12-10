@@ -1,4 +1,4 @@
-//! AI-friendly CLI subcommands (`vela <command> [--json]`).
+//! AI-friendly CLI subcommands (`vela <status|route|capture|traffic> [--json]`).
 //!
 //! Talks to the running Vela desktop instance over its private Unix domain socket
 //! (`vela-ctl.sock`) without initializing GPUI or spawning a second Mihomo core.
@@ -11,6 +11,25 @@ use vela_runtime::ipc::send_ipc_request;
 pub(crate) enum Command {
     /// Show Vela status, active mode, ports, throughput, and capture state.
     Status,
+    /// Control routing mode, system proxy, TUN, policies, rules, DNS, and connectivity checks.
+    Route {
+        #[command(subcommand)]
+        action: RouteCmd,
+    },
+    /// Control desktop & mobile HTTPS capture, inspect requests, replay, mock, and throttle.
+    Capture {
+        #[command(subcommand)]
+        action: CaptureCmd,
+    },
+    /// Inspect live/closed connections and persistent traffic history.
+    Traffic {
+        #[command(subcommand)]
+        action: TrafficCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum RouteCmd {
     /// Switch outbound routing mode (rule, global, direct).
     Mode {
         #[arg(value_enum)]
@@ -25,25 +44,6 @@ pub(crate) enum Command {
     Tun {
         #[arg(value_enum)]
         state: ToggleArg,
-    },
-    /// Control desktop & mobile HTTPS capture, inspect requests, replay, mock, and throttle.
-    Capture {
-        #[command(subcommand)]
-        action: CaptureCmd,
-    },
-    /// List active or closed network connections.
-    Requests {
-        #[arg(long)]
-        host: Option<String>,
-        #[arg(long)]
-        process: Option<String>,
-        #[arg(long)]
-        policy: Option<String>,
-        /// Show recently closed connections instead of active ones.
-        #[arg(long)]
-        closed: bool,
-        #[arg(long, default_value_t = 30)]
-        limit: u64,
     },
     /// Inspect, switch, or benchmark routing policy groups and nodes.
     Policy {
@@ -68,6 +68,24 @@ pub(crate) enum Command {
         /// Run egress check through a specific policy group or node.
         #[arg(long)]
         proxy: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum TrafficCmd {
+    /// List active or closed network connections.
+    Requests {
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        process: Option<String>,
+        #[arg(long)]
+        policy: Option<String>,
+        /// Show recently closed connections instead of active ones.
+        #[arg(long)]
+        closed: bool,
+        #[arg(long, default_value_t = 30)]
+        limit: u64,
     },
     /// Show persistent traffic history summary.
     History {
@@ -245,9 +263,30 @@ pub(crate) fn run(command: Command, json_output: bool) -> Result<()> {
 async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
     let (op, params) = match command {
         Command::Status => ("status", json!({})),
-        Command::Mode { mode } => ("mode", json!({ "mode": mode.as_str() })),
-        Command::Proxy { state } => ("proxy", json!({ "enabled": state.as_bool() })),
-        Command::Tun { state } => ("tun", json!({ "enabled": state.as_bool() })),
+        Command::Route { action } => match action {
+            RouteCmd::Mode { mode } => ("mode", json!({ "mode": mode.as_str() })),
+            RouteCmd::Proxy { state } => ("proxy", json!({ "enabled": state.as_bool() })),
+            RouteCmd::Tun { state } => ("tun", json!({ "enabled": state.as_bool() })),
+            RouteCmd::Policy { action } => match action {
+                PolicyCmd::List => ("policy.list", json!({})),
+                PolicyCmd::Select { group, node } => {
+                    ("policy.select", json!({ "group": group, "node": node }))
+                }
+                PolicyCmd::Test { name } => ("policy.test", json!({ "name": name })),
+            },
+            RouteCmd::Rule { action } => match action {
+                RuleCmd::Test { target } => ("rule.test", json!({ "target": target })),
+                RuleCmd::Add { rule } => ("rule.add", json!({ "rule": rule })),
+            },
+            RouteCmd::Dns { action } => match action {
+                DnsCmd::Query { name, record_type } => {
+                    ("dns.query", json!({ "name": name, "type": record_type }))
+                }
+                DnsCmd::Flush => ("dns.flush", json!({})),
+                DnsCmd::Stream { limit } => ("dns.stream", json!({ "limit": limit })),
+            },
+            RouteCmd::Check { url, proxy } => ("check", json!({ "url": url, "proxy": proxy })),
+        },
         Command::Capture { action } => match action {
             CaptureCmd::On { port, takeover } => (
                 "capture.toggle",
@@ -304,42 +343,25 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                 json!({ "preset": preset, "target_ip": target_ip }),
             ),
         },
-        Command::Requests {
-            host,
-            process,
-            policy,
-            closed,
-            limit,
-        } => (
-            "requests.list",
-            json!({
-                "host": host,
-                "process": process,
-                "policy": policy,
-                "closed": closed,
-                "limit": limit,
-            }),
-        ),
-        Command::Policy { action } => match action {
-            PolicyCmd::List => ("policy.list", json!({})),
-            PolicyCmd::Select { group, node } => {
-                ("policy.select", json!({ "group": group, "node": node }))
-            }
-            PolicyCmd::Test { name } => ("policy.test", json!({ "name": name })),
+        Command::Traffic { action } => match action {
+            TrafficCmd::Requests {
+                host,
+                process,
+                policy,
+                closed,
+                limit,
+            } => (
+                "requests.list",
+                json!({
+                    "host": host,
+                    "process": process,
+                    "policy": policy,
+                    "closed": closed,
+                    "limit": limit,
+                }),
+            ),
+            TrafficCmd::History { days } => ("history", json!({ "days": days })),
         },
-        Command::Rule { action } => match action {
-            RuleCmd::Test { target } => ("rule.test", json!({ "target": target })),
-            RuleCmd::Add { rule } => ("rule.add", json!({ "rule": rule })),
-        },
-        Command::Dns { action } => match action {
-            DnsCmd::Query { name, record_type } => {
-                ("dns.query", json!({ "name": name, "type": record_type }))
-            }
-            DnsCmd::Flush => ("dns.flush", json!({})),
-            DnsCmd::Stream { limit } => ("dns.stream", json!({ "limit": limit })),
-        },
-        Command::Check { url, proxy } => ("check", json!({ "url": url, "proxy": proxy })),
-        Command::History { days } => ("history", json!({ "days": days })),
     };
     let data = send_ipc_request(op, params).await?;
     Ok((op.to_owned(), data))

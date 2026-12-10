@@ -1585,7 +1585,7 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
                 },
             ],
             request_body: String::new(),
-            response_body: r#"{"tag_name":"v0.7.0","name":"Vela v0.7.0","draft":false,"prerelease":false}"#.into(),
+            response_body: r#"{"tag_name":"v0.7.1","name":"Vela v0.7.1","draft":false,"prerelease":false}"#.into(),
             request_bytes: 0,
             response_bytes: 74,
             action: CaptureAction::Rewritten,

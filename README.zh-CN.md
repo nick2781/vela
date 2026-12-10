@@ -70,16 +70,27 @@
 在 **设置 → 命令行工具** 中一键将 `vela` 链接至 `PATH`，即可在终端、自动化脚本或 AI 编程助手中直接与运行中的 Vela 通信，全面支持 `--json` 结构化输出，不重复启动内核：
 
 ```bash
+# 运行状态总览
 vela status --json
+
+# 分流与代理（模式、系统代理、TUN、策略、规则、DNS、连通性）
+vela route mode rule
+vela route proxy on
+vela route policy list --json
+vela route rule test example.com --json
+vela route dns query github.com --json
+vela route check --url https://api.github.com --json
+
+# 抓包与调试（HTTPS MITM、查看、重放、Mock、弱网）
 vela capture on --takeover
 vela capture list --host api.example.com --status 500 --json
 vela capture show 4 --json
 vela capture replay 4 --json
 vela capture mock add "*/v1/flags*" --body '{"beta":true}'
-vela requests --process curl --json
-vela rule test example.com --json
-vela dns query github.com --json
-vela check --url https://api.github.com --json
+
+# 流量分析（实时连接与历史统计）
+vela traffic requests --process curl --json
+vela traffic history --days 7 --json
 ```
 
 ---
