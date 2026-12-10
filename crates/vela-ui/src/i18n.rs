@@ -487,6 +487,21 @@ labels! {
     CliToolHint => ("Control Vela, inspect live HTTPS captures, replay requests, and run diagnostics from scripts or AI agents using `--json`.", "在终端、脚本或 AI 助手中直接通过 `vela` 命令与 `--json` 查看抓包、重放请求和诊断网络。"),
     InstallCli => ("Install `vela` CLI", "安装 `vela` 命令"),
     ReinstallCli => ("Reinstall CLI", "重新安装 CLI"),
+    InstallAgentSkill => ("Install AI Agent Skill", "安装 AI Agent Skill"),
+    CopyAgentSkill => ("Copy Skill", "复制 Skill"),
+    FramesTab => ("Frames", "流帧"),
+    ComposeAction => ("Compose", "编辑重放"),
+    SendRequest => ("Send Request", "发送请求"),
+    CompareAction => ("Diff", "对比"),
+    CompareSelectHint => ("Compare with", "对比目标"),
+    NoDiffChanges => ("No differences detected between these two exchanges.", "两条请求完全一致，未检测到差异。"),
+    TreeView => ("Tree", "树形"),
+    PrettyView => ("Pretty", "文本"),
+    IosSimulatorTitle => ("iOS Simulator (Xcode)", "iOS 模拟器（Xcode）"),
+    IosSimulatorHint => ("Install Vela Root CA directly into running Xcode iOS Simulators without scanning a QR code.", "直接向正在运行的 Xcode iOS 模拟器写入 Vela 根证书，无需扫码配置。"),
+    InstallSimCa => ("Install CA to Simulator", "一键安装至模拟器"),
+    RefreshSimulators => ("Refresh", "刷新"),
+    NoBootedSimulator => ("No booted iOS Simulator detected. Boot a simulator in Xcode and click Refresh.", "未检测到运行中的 iOS 模拟器，请先在 Xcode 启动模拟器后再点击刷新。"),
 }
 
 #[cfg(test)]

@@ -26,8 +26,9 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 use vela_domain::{
     CAPTURE_CAPACITY, CaptureAction, CaptureConfig, CaptureHeader, CaptureSnapshot,
-    CapturedExchange, MAX_CAPTURED_BODY_BYTES, RewriteKind, VelaError, glob_match,
-    host_matches_mitm,
+    CapturedExchange, ComposeRequest, FrameDirection, MAX_CAPTURED_BODY_BYTES, MAX_CAPTURED_FRAMES,
+    RewriteKind, SimulatorDevice, StreamFrame, StreamKind, VelaError, glob_match,
+    host_matches_mitm, parse_sse_frames,
 };
 
 struct CaAuthority {
@@ -448,6 +449,11 @@ async fn handle_client(
     state: Arc<SharedState>,
 ) -> Result<(), VelaError> {
     let client_ip = peer.ip().to_string();
+    let client_process = if peer.ip().is_loopback() {
+        resolve_local_tcp_process(peer.port()).await
+    } else {
+        None
+    };
     let mut reader = BufReader::new(stream);
     let mut request_line = String::new();
     let n = reader
@@ -479,9 +485,9 @@ async fn handle_client(
             && !state.ca.cert_pem.is_empty()
             && host_matches_mitm(&host, &config.mitm_hosts)
         {
-            handle_mitm_tls(stream, &client_ip, &host, port, state).await
+            handle_mitm_tls(stream, &client_ip, client_process, &host, port, state).await
         } else {
-            handle_raw_tunnel(stream, &client_ip, &host, port, state).await
+            handle_raw_tunnel(stream, &client_ip, client_process, &host, port, state).await
         }
     } else {
         let host_header = headers
@@ -532,18 +538,39 @@ async fn handle_client(
             return Ok(());
         }
 
-        let body_bytes = read_body(&mut reader, &headers).await?;
-        let mut stream = reader.into_inner();
         let url = if target.starts_with("http://") || target.starts_with("https://") {
             target.clone()
         } else {
             format!("http://{host_header}{target}")
         };
         let (host, path) = split_url_host_path(&url, &host_header, &target);
+        if is_websocket_upgrade(&headers) {
+            let (ws_host, ws_port) = split_host_port(&host_header, 80);
+            let stream = reader.into_inner();
+            return handle_websocket_exchange(
+                stream,
+                WsUpgradeInput {
+                    client_ip: &client_ip,
+                    client_process,
+                    use_tls: false,
+                    host: ws_host,
+                    port: ws_port,
+                    path,
+                    method,
+                    headers,
+                },
+                state,
+            )
+            .await;
+        }
+
+        let body_bytes = read_body(&mut reader, &headers).await?;
+        let mut stream = reader.into_inner();
         execute_http_exchange(
             &mut stream,
             HttpExchangeInput {
                 client_ip: &client_ip,
+                client_process: client_process.as_deref(),
                 scheme: "http",
                 method,
                 host,
@@ -556,12 +583,14 @@ async fn handle_client(
             &state,
         )
         .await
+        .map(|_| ())
     }
 }
 
 async fn handle_mitm_tls(
     stream: TcpStream,
     client_ip: &str,
+    client_process: Option<String>,
     host: &str,
     port: u16,
     state: Arc<SharedState>,
@@ -591,6 +620,24 @@ async fn handle_mitm_tls(
         let method = parts[0].to_owned();
         let path = parts[1].to_owned();
         let headers = read_headers(&mut reader).await?;
+        if is_websocket_upgrade(&headers) {
+            let tls_stream = reader.into_inner();
+            return handle_websocket_exchange(
+                tls_stream,
+                WsUpgradeInput {
+                    client_ip,
+                    client_process,
+                    use_tls: true,
+                    host: host.to_owned(),
+                    port,
+                    path,
+                    method,
+                    headers,
+                },
+                state,
+            )
+            .await;
+        }
         let body = read_body(&mut reader, &headers).await?;
         let host_port = if port == 443 {
             host.to_owned()
@@ -605,10 +652,11 @@ async fn handle_mitm_tls(
         let keep_alive = !headers.iter().any(|h| {
             h.name.eq_ignore_ascii_case("connection") && h.value.eq_ignore_ascii_case("close")
         });
-        execute_http_exchange(
+        let was_sse = execute_http_exchange(
             reader.get_mut(),
             HttpExchangeInput {
                 client_ip,
+                client_process: client_process.as_deref(),
                 scheme: "https",
                 method,
                 host: host.to_owned(),
@@ -621,7 +669,7 @@ async fn handle_mitm_tls(
             &state,
         )
         .await?;
-        if !keep_alive {
+        if !keep_alive || was_sse {
             break;
         }
     }
@@ -630,6 +678,7 @@ async fn handle_mitm_tls(
 
 struct HttpExchangeInput<'a> {
     client_ip: &'a str,
+    client_process: Option<&'a str>,
     scheme: &'a str,
     method: String,
     host: String,
@@ -644,7 +693,7 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
     writer: &mut S,
     input: HttpExchangeInput<'_>,
     state: &Arc<SharedState>,
-) -> Result<(), VelaError> {
+) -> Result<bool, VelaError> {
     let start = Instant::now();
     let (started_at_ms, local_time) = now_ms_and_hms();
     let config = state.config.read().map(|c| c.clone()).unwrap_or_default();
@@ -673,6 +722,7 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                 started_at_ms,
                 local_time,
                 client_ip: input.client_ip.to_owned(),
+                client_process: input.client_process.map(str::to_owned),
                 method: input.method,
                 scheme: input.scheme.to_owned(),
                 host: input.host,
@@ -687,9 +737,11 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                 request_bytes: input.body.len(),
                 response_bytes: body.len(),
                 action: CaptureAction::Dropped,
+                stream_kind: StreamKind::None,
+                frames: Vec::new(),
                 note: Some("Simulated packet drop".into()),
             });
-            return Ok(());
+            return Ok(false);
         }
     }
 
@@ -731,6 +783,7 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
             started_at_ms,
             local_time,
             client_ip: input.client_ip.to_owned(),
+            client_process: input.client_process.map(str::to_owned),
             method: input.method,
             scheme: input.scheme.to_owned(),
             host: input.host,
@@ -745,9 +798,11 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
             request_bytes: input.body.len(),
             response_bytes: body_bytes.len(),
             action: CaptureAction::Mocked,
+            stream_kind: StreamKind::None,
+            frames: Vec::new(),
             note: Some(format!("Map Local: {}", mock.url_pattern)),
         });
-        return Ok(());
+        return Ok(false);
     }
 
     // 3. Apply Rewrite rules (URL redirect / request headers / response headers)
@@ -786,7 +841,7 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
     let mut client_builder = Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20));
+        .connect_timeout(Duration::from_secs(15));
     if upstream_port != 0
         && let Ok(proxy) = reqwest::Proxy::all(format!("http://127.0.0.1:{upstream_port}"))
     {
@@ -810,55 +865,6 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
         req_builder = req_builder.body(input.body.clone());
     }
 
-    let (status_code, mut resp_headers, resp_bytes) = match req_builder.send().await {
-        Ok(resp) => {
-            let status = resp.status().as_u16();
-            let mut headers = Vec::new();
-            for (k, v) in resp.headers() {
-                if let Ok(val) = v.to_str() {
-                    headers.push(CaptureHeader {
-                        name: k.as_str().to_owned(),
-                        value: val.to_owned(),
-                    });
-                }
-            }
-            let bytes = resp.bytes().await.unwrap_or_default().to_vec();
-            (status, headers, bytes)
-        }
-        Err(err) => {
-            let msg = format!("Vela capture upstream error: {err}").into_bytes();
-            let headers = vec![CaptureHeader {
-                name: "Content-Type".into(),
-                value: "text/plain; charset=utf-8".into(),
-            }];
-            (502, headers, msg)
-        }
-    };
-
-    for (name, value) in extra_resp_headers {
-        upsert_header(&mut resp_headers, &name, &value);
-    }
-
-    write_http_response(
-        writer,
-        status_code,
-        &resp_headers,
-        &resp_bytes,
-        if throttled {
-            config.throttle.bandwidth_kbps
-        } else {
-            0
-        },
-    )
-    .await?;
-
-    let response_body = {
-        let content_encoding = resp_headers
-            .iter()
-            .find(|h| h.name.eq_ignore_ascii_case("content-encoding"))
-            .map(|h| h.value.as_str());
-        decode_preview(&resp_bytes, content_encoding)
-    };
     let request_body = {
         let req_encoding = req_headers
             .iter()
@@ -866,7 +872,6 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
             .map(|h| h.value.as_str());
         decode_preview(&input.body, req_encoding)
     };
-
     let action = if rewritten {
         CaptureAction::Rewritten
     } else if throttled {
@@ -875,33 +880,187 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
         input.default_action
     };
 
-    state.record(CapturedExchange {
-        id: 0,
-        started_at_ms,
-        local_time,
-        client_ip: input.client_ip.to_owned(),
-        method: input.method,
-        scheme: input.scheme.to_owned(),
-        host: input.host,
-        path: input.path,
-        url: final_url,
-        status: Some(status_code),
-        elapsed_ms: start.elapsed().as_millis() as u64,
-        request_headers: req_headers,
-        response_headers: resp_headers,
-        request_body,
-        response_body,
-        request_bytes: input.body.len(),
-        response_bytes: resp_bytes.len(),
-        action,
-        note: rewrite_note,
-    });
-    Ok(())
+    match req_builder.send().await {
+        Ok(mut resp) => {
+            let status_code = resp.status().as_u16();
+            let mut resp_headers = Vec::new();
+            for (k, v) in resp.headers() {
+                if let Ok(val) = v.to_str() {
+                    resp_headers.push(CaptureHeader {
+                        name: k.as_str().to_owned(),
+                        value: val.to_owned(),
+                    });
+                }
+            }
+            for (name, value) in extra_resp_headers {
+                upsert_header(&mut resp_headers, &name, &value);
+            }
+
+            let is_sse = resp_headers.iter().any(|h| {
+                h.name.eq_ignore_ascii_case("content-type")
+                    && h.value.to_ascii_lowercase().contains("text/event-stream")
+            });
+
+            if is_sse {
+                write_chunked_response_head(writer, status_code, &resp_headers).await?;
+                let mut total_bytes = 0usize;
+                let mut raw_text = String::new();
+                let mut pending = String::new();
+                let mut frames: Vec<StreamFrame> = Vec::new();
+                while let Ok(Some(chunk)) = resp.chunk().await {
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    total_bytes = total_bytes.saturating_add(chunk.len());
+                    write_chunked_piece(writer, &chunk).await?;
+                    let piece = String::from_utf8_lossy(&chunk);
+                    if raw_text.len() < MAX_CAPTURED_BODY_BYTES {
+                        raw_text.push_str(&piece);
+                    }
+                    pending.push_str(&piece.replace("\r\n", "\n"));
+                    while let Some(pos) = pending.find("\n\n") {
+                        let block = pending[..pos].to_owned();
+                        pending.drain(..pos + 2);
+                        if frames.len() < MAX_CAPTURED_FRAMES {
+                            let mut parsed = parse_sse_frames(&block);
+                            for mut frame in parsed.drain(..) {
+                                frame.seq = (frames.len() + 1) as u64;
+                                frame.offset_ms = start.elapsed().as_millis() as u64;
+                                frames.push(frame);
+                                if frames.len() >= MAX_CAPTURED_FRAMES {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !pending.trim().is_empty() && frames.len() < MAX_CAPTURED_FRAMES {
+                    for mut frame in parse_sse_frames(&pending) {
+                        frame.seq = (frames.len() + 1) as u64;
+                        frame.offset_ms = start.elapsed().as_millis() as u64;
+                        frames.push(frame);
+                        if frames.len() >= MAX_CAPTURED_FRAMES {
+                            break;
+                        }
+                    }
+                }
+                let _ = write_chunked_end(writer).await;
+                let note =
+                    rewrite_note.or_else(|| Some(format!("SSE stream · {} events", frames.len())));
+                state.record(CapturedExchange {
+                    id: 0,
+                    started_at_ms,
+                    local_time,
+                    client_ip: input.client_ip.to_owned(),
+                    client_process: input.client_process.map(str::to_owned),
+                    method: input.method,
+                    scheme: input.scheme.to_owned(),
+                    host: input.host,
+                    path: input.path,
+                    url: final_url,
+                    status: Some(status_code),
+                    elapsed_ms: start.elapsed().as_millis() as u64,
+                    request_headers: req_headers,
+                    response_headers: resp_headers,
+                    request_body,
+                    response_body: truncate_str(&raw_text),
+                    request_bytes: input.body.len(),
+                    response_bytes: total_bytes,
+                    action,
+                    stream_kind: StreamKind::Sse,
+                    frames,
+                    note,
+                });
+                return Ok(true);
+            }
+
+            let resp_bytes = resp.bytes().await.unwrap_or_default().to_vec();
+            write_http_response(
+                writer,
+                status_code,
+                &resp_headers,
+                &resp_bytes,
+                if throttled {
+                    config.throttle.bandwidth_kbps
+                } else {
+                    0
+                },
+            )
+            .await?;
+            let content_encoding = resp_headers
+                .iter()
+                .find(|h| h.name.eq_ignore_ascii_case("content-encoding"))
+                .map(|h| h.value.as_str());
+            let response_body = decode_preview(&resp_bytes, content_encoding);
+            state.record(CapturedExchange {
+                id: 0,
+                started_at_ms,
+                local_time,
+                client_ip: input.client_ip.to_owned(),
+                client_process: input.client_process.map(str::to_owned),
+                method: input.method,
+                scheme: input.scheme.to_owned(),
+                host: input.host,
+                path: input.path,
+                url: final_url,
+                status: Some(status_code),
+                elapsed_ms: start.elapsed().as_millis() as u64,
+                request_headers: req_headers,
+                response_headers: resp_headers,
+                request_body,
+                response_body,
+                request_bytes: input.body.len(),
+                response_bytes: resp_bytes.len(),
+                action,
+                stream_kind: StreamKind::None,
+                frames: Vec::new(),
+                note: rewrite_note,
+            });
+            Ok(false)
+        }
+        Err(err) => {
+            let msg = format!("Vela capture upstream error: {err}").into_bytes();
+            let mut resp_headers = vec![CaptureHeader {
+                name: "Content-Type".into(),
+                value: "text/plain; charset=utf-8".into(),
+            }];
+            for (name, value) in extra_resp_headers {
+                upsert_header(&mut resp_headers, &name, &value);
+            }
+            write_http_response(writer, 502, &resp_headers, &msg, 0).await?;
+            state.record(CapturedExchange {
+                id: 0,
+                started_at_ms,
+                local_time,
+                client_ip: input.client_ip.to_owned(),
+                client_process: input.client_process.map(str::to_owned),
+                method: input.method,
+                scheme: input.scheme.to_owned(),
+                host: input.host,
+                path: input.path,
+                url: final_url,
+                status: Some(502),
+                elapsed_ms: start.elapsed().as_millis() as u64,
+                request_headers: req_headers,
+                response_headers: resp_headers,
+                request_body,
+                response_body: String::from_utf8_lossy(&msg).into_owned(),
+                request_bytes: input.body.len(),
+                response_bytes: msg.len(),
+                action,
+                stream_kind: StreamKind::None,
+                frames: Vec::new(),
+                note: rewrite_note,
+            });
+            Ok(false)
+        }
+    }
 }
 
 async fn handle_raw_tunnel(
     mut client: TcpStream,
     client_ip: &str,
+    client_process: Option<String>,
     host: &str,
     port: u16,
     state: Arc<SharedState>,
@@ -945,6 +1104,7 @@ async fn handle_raw_tunnel(
         started_at_ms,
         local_time,
         client_ip: client_ip.to_owned(),
+        client_process,
         method: "CONNECT".into(),
         scheme: "https".into(),
         host: host.to_owned(),
@@ -963,9 +1123,460 @@ async fn handle_raw_tunnel(
         } else {
             CaptureAction::Tunnel
         },
+        stream_kind: StreamKind::None,
+        frames: Vec::new(),
         note: Some("TLS passthrough (add host to MITM allowlist to inspect body)".into()),
     });
     Ok(())
+}
+
+fn is_websocket_upgrade(headers: &[CaptureHeader]) -> bool {
+    headers.iter().any(|h| {
+        h.name.eq_ignore_ascii_case("upgrade") && h.value.eq_ignore_ascii_case("websocket")
+    })
+}
+
+async fn write_chunked_response_head<S: AsyncWrite + Unpin>(
+    writer: &mut S,
+    status: u16,
+    headers: &[CaptureHeader],
+) -> Result<(), VelaError> {
+    let mut out = format!("HTTP/1.1 {status} OK\r\n");
+    for h in headers {
+        let lower = h.name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "content-length" | "transfer-encoding" | "connection"
+        ) {
+            continue;
+        }
+        out.push_str(&format!("{}: {}\r\n", h.name, h.value));
+    }
+    out.push_str("Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+    writer
+        .write_all(out.as_bytes())
+        .await
+        .map_err(|_| VelaError::Transport)?;
+    writer.flush().await.map_err(|_| VelaError::Transport)
+}
+
+async fn write_chunked_piece<S: AsyncWrite + Unpin>(
+    writer: &mut S,
+    chunk: &[u8],
+) -> Result<(), VelaError> {
+    let prefix = format!("{:x}\r\n", chunk.len());
+    writer
+        .write_all(prefix.as_bytes())
+        .await
+        .map_err(|_| VelaError::Transport)?;
+    writer
+        .write_all(chunk)
+        .await
+        .map_err(|_| VelaError::Transport)?;
+    writer
+        .write_all(b"\r\n")
+        .await
+        .map_err(|_| VelaError::Transport)?;
+    writer.flush().await.map_err(|_| VelaError::Transport)
+}
+
+async fn write_chunked_end<S: AsyncWrite + Unpin>(writer: &mut S) -> Result<(), VelaError> {
+    writer
+        .write_all(b"0\r\n\r\n")
+        .await
+        .map_err(|_| VelaError::Transport)?;
+    writer.flush().await.map_err(|_| VelaError::Transport)
+}
+
+struct WsUpgradeInput<'a> {
+    client_ip: &'a str,
+    client_process: Option<String>,
+    use_tls: bool,
+    host: String,
+    port: u16,
+    path: String,
+    method: String,
+    headers: Vec<CaptureHeader>,
+}
+
+async fn handle_websocket_exchange<S>(
+    client_stream: S,
+    input: WsUpgradeInput<'_>,
+    state: Arc<SharedState>,
+) -> Result<(), VelaError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let start = Instant::now();
+    let (started_at_ms, local_time) = now_ms_and_hms();
+    let upstream_port = state.upstream_port.load(Ordering::Relaxed) as u16;
+    let tcp = if upstream_port != 0 {
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, upstream_port))
+            .await
+            .map_err(|_| VelaError::Transport)?;
+        let req = format!(
+            "CONNECT {}:{} HTTP/1.1\r\nHost: {}:{}\r\n\r\n",
+            input.host, input.port, input.host, input.port
+        );
+        s.write_all(req.as_bytes())
+            .await
+            .map_err(|_| VelaError::Transport)?;
+        let mut buf = [0u8; 1024];
+        let n = s.read(&mut buf).await.map_err(|_| VelaError::Transport)?;
+        if !String::from_utf8_lossy(&buf[..n]).contains("200") {
+            return Err(VelaError::Transport);
+        }
+        s
+    } else {
+        TcpStream::connect((input.host.as_str(), input.port))
+            .await
+            .map_err(|_| VelaError::Transport)?
+    };
+
+    if input.use_tls {
+        let connector = native_tls::TlsConnector::new().map_err(|_| VelaError::Transport)?;
+        let tls_connector = tokio_native_tls::TlsConnector::from(connector);
+        let upstream = tls_connector
+            .connect(&input.host, tcp)
+            .await
+            .map_err(|_| VelaError::Transport)?;
+        proxy_websocket_streams(
+            client_stream,
+            upstream,
+            input,
+            start,
+            started_at_ms,
+            local_time,
+            state,
+        )
+        .await
+    } else {
+        proxy_websocket_streams(
+            client_stream,
+            tcp,
+            input,
+            start,
+            started_at_ms,
+            local_time,
+            state,
+        )
+        .await
+    }
+}
+
+async fn proxy_websocket_streams<C, U>(
+    mut client: C,
+    mut upstream: U,
+    input: WsUpgradeInput<'_>,
+    start: Instant,
+    started_at_ms: i64,
+    local_time: String,
+    state: Arc<SharedState>,
+) -> Result<(), VelaError>
+where
+    C: AsyncRead + AsyncWrite + Unpin,
+    U: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut req_head = format!("{} {} HTTP/1.1\r\n", input.method, input.path);
+    for h in &input.headers {
+        req_head.push_str(&format!("{}: {}\r\n", h.name, h.value));
+    }
+    req_head.push_str("\r\n");
+    upstream
+        .write_all(req_head.as_bytes())
+        .await
+        .map_err(|_| VelaError::Transport)?;
+    upstream.flush().await.map_err(|_| VelaError::Transport)?;
+
+    let mut up_reader = BufReader::new(upstream);
+    let mut status_line = String::new();
+    let n = up_reader
+        .read_line(&mut status_line)
+        .await
+        .map_err(|_| VelaError::Transport)?;
+    if n == 0 {
+        return Err(VelaError::Transport);
+    }
+    let status_code = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(101);
+    let resp_headers = read_headers(&mut up_reader).await?;
+
+    let mut resp_head = status_line;
+    for h in &resp_headers {
+        resp_head.push_str(&format!("{}: {}\r\n", h.name, h.value));
+    }
+    resp_head.push_str("\r\n");
+    client
+        .write_all(resp_head.as_bytes())
+        .await
+        .map_err(|_| VelaError::Transport)?;
+    client.flush().await.map_err(|_| VelaError::Transport)?;
+
+    let leftover = up_reader.buffer().to_vec();
+    let upstream = up_reader.into_inner();
+    if !leftover.is_empty() {
+        let _ = client.write_all(&leftover).await;
+    }
+
+    let frames: Arc<Mutex<Vec<StreamFrame>>> = Arc::new(Mutex::new(Vec::new()));
+    let (mut c_read, mut c_write) = tokio::io::split(client);
+    let (mut u_read, mut u_write) = tokio::io::split(upstream);
+
+    let frames_out = frames.clone();
+    let c2u = async move {
+        let mut decoder = WsFrameDecoder::default();
+        let mut buf = [0u8; 8192];
+        let mut total = 0usize;
+        while let Ok(n) = c_read.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            total = total.saturating_add(n);
+            if u_write.write_all(&buf[..n]).await.is_err() {
+                break;
+            }
+            decoder.push(&buf[..n], FrameDirection::Outbound, start, &frames_out);
+        }
+        let _ = u_write.shutdown().await;
+        total
+    };
+
+    let frames_in = frames.clone();
+    let u2c = async move {
+        let mut decoder = WsFrameDecoder::default();
+        if !leftover.is_empty() {
+            decoder.push(&leftover, FrameDirection::Inbound, start, &frames_in);
+        }
+        let mut buf = [0u8; 8192];
+        let mut total = leftover.len();
+        while let Ok(n) = u_read.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            total = total.saturating_add(n);
+            if c_write.write_all(&buf[..n]).await.is_err() {
+                break;
+            }
+            decoder.push(&buf[..n], FrameDirection::Inbound, start, &frames_in);
+        }
+        let _ = c_write.shutdown().await;
+        total
+    };
+
+    let (tx_bytes, rx_bytes) = tokio::join!(c2u, u2c);
+    let captured_frames = frames.lock().map(|list| list.clone()).unwrap_or_default();
+    let scheme = if input.use_tls { "wss" } else { "ws" };
+    let default_port = if input.use_tls { 443 } else { 80 };
+    let host_port = if input.port == default_port {
+        input.host.clone()
+    } else {
+        format!("{}:{}", input.host, input.port)
+    };
+    let url = format!("{scheme}://{host_port}{}", input.path);
+    let summary_body = captured_frames
+        .iter()
+        .take(20)
+        .map(|f| format!("{} [{}] {}", f.direction.arrow(), f.opcode, f.payload))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let frame_count = captured_frames.len();
+    state.record(CapturedExchange {
+        id: 0,
+        started_at_ms,
+        local_time,
+        client_ip: input.client_ip.to_owned(),
+        client_process: input.client_process,
+        method: input.method,
+        scheme: scheme.into(),
+        host: input.host,
+        path: input.path,
+        url,
+        status: Some(status_code),
+        elapsed_ms: start.elapsed().as_millis() as u64,
+        request_headers: input.headers,
+        response_headers: resp_headers,
+        request_body: String::new(),
+        response_body: truncate_str(&summary_body),
+        request_bytes: tx_bytes,
+        response_bytes: rx_bytes,
+        action: if input.use_tls {
+            CaptureAction::Mitm
+        } else {
+            CaptureAction::Passthrough
+        },
+        stream_kind: StreamKind::WebSocket,
+        frames: captured_frames,
+        note: Some(format!("WebSocket · {frame_count} frames")),
+    });
+    Ok(())
+}
+
+#[derive(Default)]
+struct WsFrameDecoder {
+    buf: Vec<u8>,
+}
+
+impl WsFrameDecoder {
+    fn push(
+        &mut self,
+        bytes: &[u8],
+        direction: FrameDirection,
+        start: Instant,
+        out: &Arc<Mutex<Vec<StreamFrame>>>,
+    ) {
+        if self.buf.len() + bytes.len() > 2 * 1024 * 1024 {
+            self.buf.clear();
+            return;
+        }
+        self.buf.extend_from_slice(bytes);
+        loop {
+            if self.buf.len() < 2 {
+                break;
+            }
+            let b0 = self.buf[0];
+            let b1 = self.buf[1];
+            let opcode = b0 & 0x0f;
+            let masked = (b1 & 0x80) != 0;
+            let mut offset = 2usize;
+            let payload_len: usize = match b1 & 0x7f {
+                126 => {
+                    if self.buf.len() < offset + 2 {
+                        break;
+                    }
+                    let len = u16::from_be_bytes([self.buf[offset], self.buf[offset + 1]]) as usize;
+                    offset += 2;
+                    len
+                }
+                127 => {
+                    if self.buf.len() < offset + 8 {
+                        break;
+                    }
+                    let raw = u64::from_be_bytes([
+                        self.buf[offset],
+                        self.buf[offset + 1],
+                        self.buf[offset + 2],
+                        self.buf[offset + 3],
+                        self.buf[offset + 4],
+                        self.buf[offset + 5],
+                        self.buf[offset + 6],
+                        self.buf[offset + 7],
+                    ]);
+                    offset += 8;
+                    usize::try_from(raw).unwrap_or(usize::MAX)
+                }
+                len => len as usize,
+            };
+            let mask_len = if masked { 4 } else { 0 };
+            let Some(frame_end) = offset
+                .checked_add(mask_len)
+                .and_then(|v| v.checked_add(payload_len))
+            else {
+                self.buf.clear();
+                break;
+            };
+            if self.buf.len() < frame_end {
+                break;
+            }
+            let mask = if masked {
+                Some([
+                    self.buf[offset],
+                    self.buf[offset + 1],
+                    self.buf[offset + 2],
+                    self.buf[offset + 3],
+                ])
+            } else {
+                None
+            };
+            offset += mask_len;
+            let mut payload = self.buf[offset..frame_end].to_vec();
+            self.buf.drain(..frame_end);
+            if let Some(key) = mask {
+                for (i, byte) in payload.iter_mut().enumerate() {
+                    *byte ^= key[i % 4];
+                }
+            }
+            let op_label = match opcode {
+                0 => "cont",
+                1 => "text",
+                2 => "binary",
+                8 => "close",
+                9 => "ping",
+                10 => "pong",
+                _ => "frame",
+            };
+            let text = match opcode {
+                1 | 0 => truncate_str(&String::from_utf8_lossy(&payload)),
+                8 => {
+                    if payload.len() >= 2 {
+                        let code = u16::from_be_bytes([payload[0], payload[1]]);
+                        let reason = String::from_utf8_lossy(&payload[2..]);
+                        format!("close({code}) {reason}").trim().to_owned()
+                    } else {
+                        "close".into()
+                    }
+                }
+                _ => format!("<{} bytes {}>", payload.len(), op_label),
+            };
+            if let Ok(mut list) = out.lock()
+                && list.len() < MAX_CAPTURED_FRAMES
+            {
+                let seq = (list.len() + 1) as u64;
+                list.push(StreamFrame {
+                    seq,
+                    offset_ms: start.elapsed().as_millis() as u64,
+                    direction,
+                    event_type: None,
+                    opcode: op_label.into(),
+                    payload: text,
+                    bytes: payload.len(),
+                });
+            }
+        }
+    }
+}
+
+async fn resolve_local_tcp_process(client_port: u16) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let query = format!("-iTCP:{client_port}");
+        let fut = tokio::process::Command::new("/usr/sbin/lsof")
+            .args(["-nP", &query, "-sTCP:ESTABLISHED", "-F", "c"])
+            .output();
+        let output = tokio::time::timeout(Duration::from_millis(250), fut)
+            .await
+            .ok()?
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        parse_lsof_client_process(&String::from_utf8_lossy(&output.stdout))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = client_port;
+        None
+    }
+}
+
+fn parse_lsof_client_process(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let Some(raw) = line.strip_prefix('c') else {
+            continue;
+        };
+        let name = raw.replace("\\x20", " ").trim().to_owned();
+        if name.is_empty() {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        if lower == "vela" || lower == "vela-cli" || lower == "mihomo" {
+            continue;
+        }
+        return Some(name);
+    }
+    None
 }
 
 async fn read_headers<R: AsyncRead + Unpin>(
@@ -1251,6 +1862,7 @@ pub(super) async fn replay_exchange(
             started_at_ms,
             local_time,
             client_ip: "127.0.0.1".into(),
+            client_process: Some("Vela Replay".into()),
             method: exchange.method,
             scheme: exchange.scheme,
             host: exchange.host,
@@ -1265,6 +1877,8 @@ pub(super) async fn replay_exchange(
             request_bytes: exchange.request_bytes,
             response_bytes: body_bytes.len(),
             action: CaptureAction::Mocked,
+            stream_kind: StreamKind::None,
+            frames: Vec::new(),
             note: Some(format!("Replayed · Map Local: {}", mock.url_pattern)),
         });
         return Ok(recorded);
@@ -1314,12 +1928,22 @@ pub(super) async fn replay_exchange(
         .find(|h| h.name.eq_ignore_ascii_case("content-encoding"))
         .map(|h| h.value.as_str());
     let response_body = decode_preview(&resp_bytes, content_encoding);
+    let is_sse = resp_headers.iter().any(|h| {
+        h.name.eq_ignore_ascii_case("content-type")
+            && h.value.to_ascii_lowercase().contains("text/event-stream")
+    });
+    let frames = if is_sse {
+        parse_sse_frames(&response_body)
+    } else {
+        Vec::new()
+    };
     let is_https = exchange.scheme == "https";
     let recorded = state.record(CapturedExchange {
         id: 0,
         started_at_ms,
         local_time,
         client_ip: "127.0.0.1".into(),
+        client_process: Some("Vela Replay".into()),
         method: exchange.method,
         scheme: exchange.scheme,
         host: exchange.host,
@@ -1338,9 +1962,216 @@ pub(super) async fn replay_exchange(
         } else {
             CaptureAction::Passthrough
         },
+        stream_kind: if is_sse {
+            StreamKind::Sse
+        } else {
+            StreamKind::None
+        },
+        frames,
         note: Some("Replayed from Vela".into()),
     });
     Ok(recorded)
+}
+
+pub(super) async fn compose_exchange(
+    state: Arc<SharedState>,
+    req: ComposeRequest,
+) -> Result<CapturedExchange, VelaError> {
+    let url = req.url.trim().to_owned();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(VelaError::Configuration(
+            "URL must start with http:// or https://".into(),
+        ));
+    }
+    let method = req.method.trim().to_ascii_uppercase();
+    let method = if method.is_empty() {
+        "GET".into()
+    } else {
+        method
+    };
+    let scheme = if url.starts_with("https://") {
+        "https"
+    } else {
+        "http"
+    };
+    let (host, path) = split_url_host_path(&url, "", "/");
+    let draft = CapturedExchange {
+        id: 0,
+        started_at_ms: 0,
+        local_time: String::new(),
+        client_ip: "127.0.0.1".into(),
+        client_process: Some("Vela Composer".into()),
+        method,
+        scheme: scheme.into(),
+        host,
+        path,
+        url,
+        status: None,
+        elapsed_ms: 0,
+        request_headers: req.headers,
+        response_headers: Vec::new(),
+        request_bytes: req.body.len(),
+        request_body: req.body,
+        response_body: String::new(),
+        response_bytes: 0,
+        action: if scheme == "https" {
+            CaptureAction::Mitm
+        } else {
+            CaptureAction::Passthrough
+        },
+        stream_kind: StreamKind::None,
+        frames: Vec::new(),
+        note: Some("Composed from Vela".into()),
+    };
+    let mut recorded = replay_exchange(state.clone(), draft).await?;
+    recorded.client_process = Some("Vela Composer".into());
+    recorded.note = Some(match recorded.note {
+        Some(n) if n.contains("Map Local") => n.replace("Replayed", "Composed"),
+        _ => "Composed from Vela".into(),
+    });
+    if let Ok(mut guard) = state.exchanges.lock()
+        && let Some(item) = guard.iter_mut().find(|e| e.id == recorded.id)
+    {
+        item.client_process = recorded.client_process.clone();
+        item.note = recorded.note.clone();
+    }
+    state.publish();
+    Ok(recorded)
+}
+
+pub async fn list_booted_simulators() -> Vec<SimulatorDevice> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = tokio::process::Command::new("/usr/bin/xcrun")
+            .args(["simctl", "list", "devices", "booted", "-j"])
+            .output()
+            .await;
+        match output {
+            Ok(out) if out.status.success() => {
+                parse_simctl_booted_devices(&String::from_utf8_lossy(&out.stdout))
+            }
+            _ => Vec::new(),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
+fn parse_simctl_booted_devices(raw_json: &str) -> Vec<SimulatorDevice> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_json) else {
+        return Vec::new();
+    };
+    let Some(devices) = val.get("devices").and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (runtime_key, list) in devices {
+        let runtime = runtime_key
+            .rsplit('.')
+            .next()
+            .unwrap_or(runtime_key)
+            .replace('-', " ");
+        let Some(arr) = list.as_array() else {
+            continue;
+        };
+        for item in arr {
+            let state = item["state"].as_str().unwrap_or("");
+            if !state.eq_ignore_ascii_case("booted") {
+                continue;
+            }
+            let udid = item["udid"].as_str().unwrap_or("").to_owned();
+            let name = item["name"].as_str().unwrap_or("iOS Simulator").to_owned();
+            if !udid.is_empty() {
+                out.push(SimulatorDevice {
+                    udid,
+                    name,
+                    runtime: runtime.clone(),
+                    state: state.to_owned(),
+                });
+            }
+        }
+    }
+    out
+}
+
+pub(super) async fn install_simulator_root_ca(
+    cert_path: PathBuf,
+    udid: Option<String>,
+) -> Result<String, VelaError> {
+    #[cfg(target_os = "macos")]
+    {
+        if !cert_path.exists() {
+            return Err(VelaError::Unavailable(
+                "Root CA certificate not generated yet. Enable Capture Proxy first.".into(),
+            ));
+        }
+        let target_udids: Vec<(String, String)> = if let Some(id) = udid {
+            vec![(id, "selected simulator".into())]
+        } else {
+            let booted = list_booted_simulators().await;
+            if booted.is_empty() {
+                return Err(VelaError::Unavailable(
+                    "No booted iOS Simulator found. Boot a simulator in Xcode first.".into(),
+                ));
+            }
+            booted.into_iter().map(|d| (d.udid, d.name)).collect()
+        };
+        let mut installed_names = Vec::new();
+        for (id, name) in target_udids {
+            let output = tokio::process::Command::new("/usr/bin/xcrun")
+                .arg("simctl")
+                .arg("keychain")
+                .arg(&id)
+                .arg("add-root-cert")
+                .arg(&cert_path)
+                .output()
+                .await
+                .map_err(|e| VelaError::Io(e.kind().to_string()))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+                return Err(VelaError::Unavailable(if stderr.is_empty() {
+                    format!("simctl failed for {name}")
+                } else {
+                    stderr
+                }));
+            }
+            installed_names.push(name);
+        }
+        Ok(format!(
+            "Vela Root CA installed into iOS Simulator: {}.",
+            installed_names.join(", ")
+        ))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (cert_path, udid);
+        Err(VelaError::Unavailable(
+            "iOS Simulator CA installation is only supported on macOS.".into(),
+        ))
+    }
+}
+
+pub async fn is_mac_root_ca_trusted(cert_path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if !cert_path.exists() {
+            return false;
+        }
+        tokio::process::Command::new("/usr/bin/security")
+            .args(["verify-cert", "-c"])
+            .arg(cert_path)
+            .output()
+            .await
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = cert_path;
+        false
+    }
 }
 
 pub(super) async fn install_mac_root_ca(cert_path: PathBuf) -> Result<String, VelaError> {
@@ -1415,10 +2246,167 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
     let ca_url = "http://192.168.1.24:9098/ca".to_owned();
     let exchanges = vec![
         CapturedExchange {
+            id: 6,
+            started_at_ms: 1_765_000_132_000,
+            local_time: "10:42:30".into(),
+            client_ip: "127.0.0.1".into(),
+            client_process: Some("Cursor".into()),
+            method: "POST".into(),
+            scheme: "https".into(),
+            host: "api.openai.com".into(),
+            path: "/v1/chat/completions".into(),
+            url: "https://api.openai.com/v1/chat/completions".into(),
+            status: Some(200),
+            elapsed_ms: 842,
+            request_headers: vec![
+                CaptureHeader {
+                    name: "Host".into(),
+                    value: "api.openai.com".into(),
+                },
+                CaptureHeader {
+                    name: "Content-Type".into(),
+                    value: "application/json".into(),
+                },
+                CaptureHeader {
+                    name: "Accept".into(),
+                    value: "text/event-stream".into(),
+                },
+                CaptureHeader {
+                    name: "User-Agent".into(),
+                    value: "Cursor/0.48 (macOS arm64)".into(),
+                },
+            ],
+            response_headers: vec![
+                CaptureHeader {
+                    name: "content-type".into(),
+                    value: "text/event-stream; charset=utf-8".into(),
+                },
+                CaptureHeader {
+                    name: "x-request-id".into(),
+                    value: "req_sse_91a8c2".into(),
+                },
+            ],
+            request_body: r#"{"model":"gpt-4.1","stream":true,"messages":[{"role":"user","content":"Summarize Vela v0.9.0"}]}"#.into(),
+            response_body: "event: message\ndata: {\"id\":\"chatcmpl-1\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"Vela \"}}]}\n\nevent: message\ndata: {\"id\":\"chatcmpl-1\",\"choices\":[{\"delta\":{\"content\":\"captures SSE & WebSocket streams natively.\"}}]}\n\nevent: message\ndata: [DONE]\n\n".into(),
+            request_bytes: 101,
+            response_bytes: 278,
+            action: CaptureAction::Mitm,
+            stream_kind: StreamKind::Sse,
+            frames: vec![
+                StreamFrame {
+                    seq: 1,
+                    offset_ms: 142,
+                    direction: FrameDirection::Event,
+                    event_type: Some("message".into()),
+                    opcode: "sse".into(),
+                    payload: r#"{"id":"chatcmpl-1","choices":[{"delta":{"role":"assistant","content":"Vela "}}]}"#.into(),
+                    bytes: 82,
+                },
+                StreamFrame {
+                    seq: 2,
+                    offset_ms: 368,
+                    direction: FrameDirection::Event,
+                    event_type: Some("message".into()),
+                    opcode: "sse".into(),
+                    payload: r#"{"id":"chatcmpl-1","choices":[{"delta":{"content":"captures SSE & WebSocket streams natively."}}]}"#.into(),
+                    bytes: 101,
+                },
+                StreamFrame {
+                    seq: 3,
+                    offset_ms: 840,
+                    direction: FrameDirection::Event,
+                    event_type: Some("message".into()),
+                    opcode: "sse".into(),
+                    payload: "[DONE]".into(),
+                    bytes: 6,
+                },
+            ],
+            note: Some("SSE stream · 3 events".into()),
+        },
+        CapturedExchange {
+            id: 5,
+            started_at_ms: 1_765_000_126_000,
+            local_time: "10:42:24".into(),
+            client_ip: "127.0.0.1".into(),
+            client_process: Some("Google Chrome".into()),
+            method: "GET".into(),
+            scheme: "wss".into(),
+            host: "stream.example.test".into(),
+            path: "/v1/realtime?channel=orders".into(),
+            url: "wss://stream.example.test/v1/realtime?channel=orders".into(),
+            status: Some(101),
+            elapsed_ms: 1240,
+            request_headers: vec![
+                CaptureHeader {
+                    name: "Host".into(),
+                    value: "stream.example.test".into(),
+                },
+                CaptureHeader {
+                    name: "Upgrade".into(),
+                    value: "websocket".into(),
+                },
+                CaptureHeader {
+                    name: "Connection".into(),
+                    value: "Upgrade".into(),
+                },
+                CaptureHeader {
+                    name: "Sec-WebSocket-Version".into(),
+                    value: "13".into(),
+                },
+            ],
+            response_headers: vec![
+                CaptureHeader {
+                    name: "Upgrade".into(),
+                    value: "websocket".into(),
+                },
+                CaptureHeader {
+                    name: "Connection".into(),
+                    value: "Upgrade".into(),
+                },
+            ],
+            request_body: String::new(),
+            response_body: "↑ [text] {\"op\":\"subscribe\",\"channel\":\"orders\"}\n↓ [text] {\"op\":\"subscribed\",\"seq\":1}\n↓ [text] {\"op\":\"tick\",\"order_id\":\"ord_42\",\"status\":\"paid\"}".into(),
+            request_bytes: 54,
+            response_bytes: 162,
+            action: CaptureAction::Mitm,
+            stream_kind: StreamKind::WebSocket,
+            frames: vec![
+                StreamFrame {
+                    seq: 1,
+                    offset_ms: 18,
+                    direction: FrameDirection::Outbound,
+                    event_type: None,
+                    opcode: "text".into(),
+                    payload: r#"{"op":"subscribe","channel":"orders"}"#.into(),
+                    bytes: 37,
+                },
+                StreamFrame {
+                    seq: 2,
+                    offset_ms: 46,
+                    direction: FrameDirection::Inbound,
+                    event_type: None,
+                    opcode: "text".into(),
+                    payload: r#"{"op":"subscribed","seq":1}"#.into(),
+                    bytes: 27,
+                },
+                StreamFrame {
+                    seq: 3,
+                    offset_ms: 612,
+                    direction: FrameDirection::Inbound,
+                    event_type: None,
+                    opcode: "text".into(),
+                    payload: r#"{"op":"tick","order_id":"ord_42","status":"paid","amount":29.9}"#.into(),
+                    bytes: 63,
+                },
+            ],
+            note: Some("WebSocket · 3 frames".into()),
+        },
+        CapturedExchange {
             id: 4,
             started_at_ms: 1_765_000_120_000,
             local_time: "10:42:18".into(),
             client_ip: "192.168.1.42".into(),
+            client_process: Some("iOS Simulator".into()),
             method: "GET".into(),
             scheme: "https".into(),
             host: "api.example.test".into(),
@@ -1471,10 +2459,12 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
                 },
             ],
             request_body: String::new(),
-            response_body: r#"{"beta_capture":true,"mobile_inspector":"enabled","rollout_pct":100,"source":"vela-map-local"}"#.into(),
+            response_body: r#"{"beta_capture":true,"mobile_inspector":"enabled","rollout_pct":100,"features":{"sse":true,"ws":true,"diff":true},"source":"vela-map-local"}"#.into(),
             request_bytes: 0,
-            response_bytes: 118,
+            response_bytes: 152,
             action: CaptureAction::Mocked,
+            stream_kind: StreamKind::None,
+            frames: Vec::new(),
             note: Some("Map Local: */v1/feature-flags*".into()),
         },
         CapturedExchange {
@@ -1482,6 +2472,7 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
             started_at_ms: 1_765_000_114_000,
             local_time: "10:42:12".into(),
             client_ip: "192.168.1.42".into(),
+            client_process: None,
             method: "POST".into(),
             scheme: "https".into(),
             host: "httpbin.org".into(),
@@ -1534,6 +2525,8 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
             request_bytes: 85,
             response_bytes: 142,
             action: CaptureAction::Mitm,
+            stream_kind: StreamKind::None,
+            frames: Vec::new(),
             note: None,
         },
         CapturedExchange {
@@ -1541,6 +2534,7 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
             started_at_ms: 1_765_000_108_000,
             local_time: "10:42:06".into(),
             client_ip: "127.0.0.1".into(),
+            client_process: Some("curl".into()),
             method: "GET".into(),
             scheme: "https".into(),
             host: "api.github.com".into(),
@@ -1563,7 +2557,7 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
                 },
                 CaptureHeader {
                     name: "User-Agent".into(),
-                    value: "Vela/0.6.0 (macOS)".into(),
+                    value: "curl/8.7.1".into(),
                 },
             ],
             response_headers: vec![
@@ -1585,10 +2579,12 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
                 },
             ],
             request_body: String::new(),
-            response_body: r#"{"tag_name":"v0.8.0","name":"Vela v0.8.0","draft":false,"prerelease":false}"#.into(),
+            response_body: r#"{"tag_name":"v0.9.0","name":"Vela v0.9.0","draft":false,"prerelease":false}"#.into(),
             request_bytes: 0,
             response_bytes: 74,
             action: CaptureAction::Rewritten,
+            stream_kind: StreamKind::None,
+            frames: Vec::new(),
             note: Some("Set Resp Header X-Vela-Debug".into()),
         },
         CapturedExchange {
@@ -1596,6 +2592,7 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
             started_at_ms: 1_765_000_099_000,
             local_time: "10:41:57".into(),
             client_ip: "192.168.1.42".into(),
+            client_process: None,
             method: "CONNECT".into(),
             scheme: "https".into(),
             host: "gateway.icloud.com".into(),
@@ -1610,6 +2607,8 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
             request_bytes: 3420,
             response_bytes: 18940,
             action: CaptureAction::Tunnel,
+            stream_kind: StreamKind::None,
+            frames: Vec::new(),
             note: Some("TLS passthrough (add host to MITM allowlist to inspect body)".into()),
         },
     ];
@@ -1622,7 +2621,7 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
         ca_fingerprint: "A4:9F:31:7C:8E:02:D5:19".into(),
         config: cfg,
         exchanges,
-        total_captured: 4,
+        total_captured: 6,
         last_error: None,
     }
 }
@@ -1641,5 +2640,38 @@ mod tests {
         let reloaded = CaAuthority::load_or_create(dir.path())?;
         assert_eq!(ca.fingerprint, reloaded.fingerprint);
         Ok(())
+    }
+
+    #[test]
+    fn decodes_masked_and_unmasked_websocket_frames() {
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let mut decoder = WsFrameDecoder::default();
+        let start = Instant::now();
+        // Masked client -> server text frame: "hi" with mask [1,2,3,4]
+        let masked_frame = [0x81u8, 0x82, 1, 2, 3, 4, b'h' ^ 1, b'i' ^ 2];
+        decoder.push(&masked_frame, FrameDirection::Outbound, start, &out);
+        // Unmasked server -> client text frame: "ok"
+        let unmasked_frame = [0x81u8, 0x02, b'o', b'k'];
+        decoder.push(&unmasked_frame, FrameDirection::Inbound, start, &out);
+        let frames = out.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].payload, "hi");
+        assert_eq!(frames[0].direction, FrameDirection::Outbound);
+        assert_eq!(frames[1].payload, "ok");
+        assert_eq!(frames[1].direction, FrameDirection::Inbound);
+    }
+
+    #[test]
+    fn parses_lsof_client_process_and_simctl_booted_devices() {
+        let lsof = "p100\ncvela\np200\ncGoogle\\x20Chrome\n";
+        assert_eq!(
+            parse_lsof_client_process(lsof).as_deref(),
+            Some("Google Chrome")
+        );
+        let simctl = r#"{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-2":[{"udid":"AAA-111","name":"iPhone 16 Pro","state":"Booted"},{"udid":"BBB-222","name":"iPhone 15","state":"Shutdown"}]}}"#;
+        let devs = parse_simctl_booted_devices(simctl);
+        assert_eq!(devs.len(), 1);
+        assert_eq!(devs[0].name, "iPhone 16 Pro");
+        assert_eq!(devs[0].udid, "AAA-111");
     }
 }

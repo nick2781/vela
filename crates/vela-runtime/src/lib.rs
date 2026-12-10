@@ -72,7 +72,15 @@ enum RuntimeCommand {
         exchange: Box<CapturedExchange>,
         reply: oneshot::Sender<Result<CapturedExchange, VelaError>>,
     },
+    ComposeCapture {
+        request: Box<ComposeRequest>,
+        reply: oneshot::Sender<Result<CapturedExchange, VelaError>>,
+    },
     InstallMacCa {
+        reply: oneshot::Sender<Result<String, VelaError>>,
+    },
+    InstallSimulatorCa {
+        udid: Option<String>,
         reply: oneshot::Sender<Result<String, VelaError>>,
     },
     ClearCaptures,
@@ -256,6 +264,19 @@ impl RuntimeHandle {
             .map_err(|_| VelaError::CommandUnavailable)?;
         result.await.map_err(|_| VelaError::CommandUnavailable)?
     }
+    pub async fn compose_capture(
+        &self,
+        request: ComposeRequest,
+    ) -> Result<CapturedExchange, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ComposeCapture {
+                request: Box::new(request),
+                reply,
+            })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
     pub async fn install_mac_ca(&self) -> Result<String, VelaError> {
         let (reply, result) = oneshot::channel();
         self.commands
@@ -263,11 +284,27 @@ impl RuntimeHandle {
             .map_err(|_| VelaError::CommandUnavailable)?;
         result.await.map_err(|_| VelaError::CommandUnavailable)?
     }
+    pub async fn install_simulator_ca(&self, udid: Option<String>) -> Result<String, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::InstallSimulatorCa { udid, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn list_booted_simulators(&self) -> Vec<SimulatorDevice> {
+        capture::list_booted_simulators().await
+    }
     pub fn cli_install_status(&self) -> Option<PathBuf> {
         ipc::cli_install_status()
     }
     pub fn install_cli(&self) -> Result<PathBuf, VelaError> {
         ipc::install_cli_symlink()
+    }
+    pub fn install_agent_skill(&self) -> Result<Vec<PathBuf>, VelaError> {
+        ipc::install_agent_skill()
+    }
+    pub fn agent_skill_markdown(&self) -> &'static str {
+        ipc::agent_skill_markdown()
     }
     pub fn clear_captures(&self) {
         let _ = self.commands.try_send(RuntimeCommand::ClearCaptures);
@@ -955,8 +992,67 @@ async fn run_mock(
                         let _ = reply.send(Ok(replayed));
                         continue;
                     }
+                    RuntimeCommand::ComposeCapture { request, reply } => {
+                        let req = *request;
+                        demo_capture.total_captured += 1;
+                        let url = req.url.trim().to_owned();
+                        let scheme = if url.starts_with("https://") {
+                            "https"
+                        } else {
+                            "http"
+                        };
+                        let without_scheme = url
+                            .strip_prefix("https://")
+                            .or_else(|| url.strip_prefix("http://"))
+                            .unwrap_or(&url);
+                        let (host, path) = match without_scheme.find('/') {
+                            Some(idx) => (
+                                without_scheme[..idx].to_owned(),
+                                without_scheme[idx..].to_owned(),
+                            ),
+                            None => (without_scheme.to_owned(), "/".into()),
+                        };
+                        let composed = CapturedExchange {
+                            id: demo_capture.total_captured,
+                            started_at_ms: 1_765_000_140_000,
+                            local_time: "10:42:38".into(),
+                            client_ip: "127.0.0.1".into(),
+                            client_process: Some("Vela Composer".into()),
+                            method: req.method.to_ascii_uppercase(),
+                            scheme: scheme.into(),
+                            host,
+                            path,
+                            url,
+                            status: Some(200),
+                            elapsed_ms: 42,
+                            request_headers: req.headers,
+                            response_headers: vec![CaptureHeader {
+                                name: "content-type".into(),
+                                value: "application/json; charset=utf-8".into(),
+                            }],
+                            request_bytes: req.body.len(),
+                            request_body: req.body,
+                            response_body: r#"{"ok":true,"demo":true,"composed":true}"#.into(),
+                            response_bytes: 38,
+                            action: CaptureAction::Mitm,
+                            stream_kind: StreamKind::None,
+                            frames: Vec::new(),
+                            note: Some("Composed (offline demo)".into()),
+                        };
+                        demo_capture.exchanges.insert(0, composed.clone());
+                        tx.capture.send_replace(Arc::new(demo_capture.clone()));
+                        let _ = reply.send(Ok(composed));
+                        continue;
+                    }
                     RuntimeCommand::InstallMacCa { reply } => {
                         let _ = reply.send(Ok("Demo mode: macOS Root CA trust simulated.".into()));
+                        continue;
+                    }
+                    RuntimeCommand::InstallSimulatorCa { udid, reply } => {
+                        let label = udid.unwrap_or_else(|| "iPhone 16 Pro (Demo)".into());
+                        let _ = reply.send(Ok(format!(
+                            "Demo mode: Vela Root CA installed to simulator {label}."
+                        )));
                         continue;
                     }
                     RuntimeCommand::ClearCaptures => {

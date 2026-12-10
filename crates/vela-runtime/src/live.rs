@@ -331,10 +331,28 @@ pub(super) async fn run(
                         });
                         continue;
                     }
+                    RuntimeCommand::ComposeCapture { request, reply } => {
+                        live.capture.set_upstream_port(live.settings.mixed_port);
+                        let state = live.capture.replay_state();
+                        let request = *request;
+                        tokio::spawn(async move {
+                            let _ = reply.send(super::capture::compose_exchange(state, request).await);
+                        });
+                        continue;
+                    }
                     RuntimeCommand::InstallMacCa { reply } => {
                         let cert_path = live.capture.ca_cert_path();
                         tokio::spawn(async move {
                             let _ = reply.send(super::capture::install_mac_root_ca(cert_path).await);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::InstallSimulatorCa { udid, reply } => {
+                        let cert_path = live.capture.ca_cert_path();
+                        tokio::spawn(async move {
+                            let _ = reply.send(
+                                super::capture::install_simulator_root_ca(cert_path, udid).await,
+                            );
                         });
                         continue;
                     }

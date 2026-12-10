@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
 use vela_domain::{
-    AppCommand, DnsRecordType, MockRule, OutboundMode, ResolverCache, ThrottleConfig,
-    ThrottlePreset, VelaError, export_har,
+    AppCommand, CaptureHeader, ComposeRequest, DnsRecordType, MockRule, OutboundMode,
+    ResolverCache, ThrottleConfig, ThrottlePreset, VelaError, diff_exchanges, export_har,
 };
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -92,6 +92,85 @@ fn resolve_cli_binary(exe: &Path) -> PathBuf {
     exe.to_path_buf()
 }
 
+pub fn agent_skill_markdown() -> &'static str {
+    r#"---
+name: vela
+description: Control Vela network proxy, inspect live HTTPS/SSE/WebSocket captures, compose & replay requests, diff responses, manage mocks/rules/DNS, and run network diagnostics using the `vela` CLI.
+---
+
+# Vela CLI Skill
+
+Use the `vela` CLI with `--json` to inspect live traffic and control the running Vela desktop app over its private local socket (`vela-ctl.sock`).
+
+## Core Commands
+
+- **Health check & environment diagnostics**:
+  - `vela doctor --json`
+  - `vela status --json`
+
+- **Capture & HTTPS / SSE / WebSocket Debugging**:
+  - Start / stop capture: `vela capture on --takeover --json` / `vela capture off`
+  - Stream live requests (NDJSON): `vela capture watch --host api.example.com --status 5xx --json`
+  - List captured exchanges: `vela capture list --host api.example.com --stream --limit 20 --json`
+  - Inspect headers, body, cURL, and SSE/WS frames: `vela capture show <id> --json`
+  - Replay or compose modified requests:
+    - `vela capture replay <id> --json`
+    - `vela capture compose --method POST --url https://api.example.com/v1/test -H "Content-Type: application/json" --body '{"ok":true}' --json`
+  - Diff two captured requests (headers + JSON body paths): `vela capture diff <id_a> <id_b> --json`
+  - Manage Map Local mocks & MITM hosts:
+    - `vela capture mock add "*/v1/flags*" --body '{"beta":true}' --status 200 --json`
+    - `vela capture mitm add api.example.com --json`
+  - iOS Simulator CA trust:
+    - `vela capture simulator list --json`
+    - `vela capture simulator install-ca --json`
+
+- **Routing, Policies, Rules, DNS & Connectivity**:
+  - `vela route mode rule|global|direct --json`
+  - `vela route proxy on|off --json` / `vela route tun on|off --json`
+  - `vela route policy list --json` / `vela route policy select <group> <node>`
+  - `vela route rule test example.com --json`
+  - `vela route dns query example.com --json` / `vela route dns stream --json`
+  - `vela route check --url https://api.github.com --json`
+
+- **Live Traffic & History**:
+  - `vela traffic watch --process curl --json`
+  - `vela traffic requests --host github.com --json`
+  - `vela traffic history --days 7 --json`
+"#
+}
+
+pub fn install_agent_skill() -> Result<Vec<PathBuf>, VelaError> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| VelaError::Unavailable("HOME directory unavailable".into()))?;
+    let roots = [
+        home.join(".claude"),
+        home.join(".codex"),
+        home.join(".cursor"),
+        home.join(".gemini/antigravity"),
+    ];
+    let mut targets: Vec<PathBuf> = roots
+        .iter()
+        .filter(|root| root.exists())
+        .map(|root| root.join("skills/vela/SKILL.md"))
+        .collect();
+    if targets.is_empty() {
+        targets.push(home.join(".claude/skills/vela/SKILL.md"));
+    }
+    let content = agent_skill_markdown();
+    let mut installed = Vec::new();
+    for path in targets {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| VelaError::Io(format!("{}: {}", parent.display(), e.kind())))?;
+        }
+        std::fs::write(&path, content)
+            .map_err(|e| VelaError::Io(format!("{}: {}", path.display(), e.kind())))?;
+        installed.push(path);
+    }
+    Ok(installed)
+}
+
 #[cfg(unix)]
 pub(crate) fn spawn_server(handle: RuntimeHandle, mut stop: watch::Receiver<bool>) {
     tokio::spawn(async move {
@@ -145,23 +224,40 @@ async fn serve_at(
                     if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
                         return;
                     }
-                    let resp = match serde_json::from_str::<IpcRequest>(line.trim()) {
-                        Ok(req) => match dispatch(&handle, &req.op, &req.params).await {
-                            Ok(data) => IpcResponse {
-                                ok: true,
-                                data: Some(data),
-                                error: None,
-                            },
-                            Err(err) => IpcResponse {
+                    let req = match serde_json::from_str::<IpcRequest>(line.trim()) {
+                        Ok(req) => req,
+                        Err(err) => {
+                            let resp = IpcResponse {
                                 ok: false,
                                 data: None,
-                                error: Some(err.to_string()),
-                            },
+                                error: Some(format!("invalid request: {err}")),
+                            };
+                            if let Ok(mut encoded) = serde_json::to_string(&resp) {
+                                encoded.push('\n');
+                                let _ = write_half.write_all(encoded.as_bytes()).await;
+                                let _ = write_half.flush().await;
+                            }
+                            return;
+                        }
+                    };
+                    if req.op == "capture.watch" {
+                        stream_capture_watch(&handle, &req.params, &mut write_half).await;
+                        return;
+                    }
+                    if req.op == "traffic.watch" {
+                        stream_traffic_watch(&handle, &req.params, &mut write_half).await;
+                        return;
+                    }
+                    let resp = match dispatch(&handle, &req.op, &req.params).await {
+                        Ok(data) => IpcResponse {
+                            ok: true,
+                            data: Some(data),
+                            error: None,
                         },
                         Err(err) => IpcResponse {
                             ok: false,
                             data: None,
-                            error: Some(format!("invalid request: {err}")),
+                            error: Some(err.to_string()),
                         },
                     };
                     if let Ok(mut encoded) = serde_json::to_string(&resp) {
@@ -226,6 +322,347 @@ pub async fn send_ipc_request_to(path: &Path, op: &str, params: Value) -> Result
             resp.error.unwrap_or_else(|| "IPC request failed".into()),
         ))
     }
+}
+
+#[cfg(unix)]
+pub async fn send_ipc_stream<F>(op: &str, params: Value, mut on_event: F) -> Result<(), VelaError>
+where
+    F: FnMut(Value) -> bool,
+{
+    let path = control_socket_path()?;
+    send_ipc_stream_to(&path, op, params, &mut on_event).await
+}
+
+#[cfg(unix)]
+pub async fn send_ipc_stream_to<F>(
+    path: &Path,
+    op: &str,
+    params: Value,
+    on_event: &mut F,
+) -> Result<(), VelaError>
+where
+    F: FnMut(Value) -> bool,
+{
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::UnixStream,
+    };
+
+    let stream = UnixStream::connect(path).await.map_err(|_| {
+        VelaError::Unavailable(format!(
+            "Vela is not running (control socket not reachable at {}). Launch Vela first.",
+            path.display()
+        ))
+    })?;
+    let (read_half, mut write_half) = stream.into_split();
+    let req = IpcRequest {
+        op: op.to_owned(),
+        params,
+    };
+    let mut encoded = serde_json::to_string(&req).map_err(|_| VelaError::Response)?;
+    encoded.push('\n');
+    write_half
+        .write_all(encoded.as_bytes())
+        .await
+        .map_err(|_| VelaError::Transport)?;
+    write_half.flush().await.map_err(|_| VelaError::Transport)?;
+
+    let mut reader = BufReader::new(read_half);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader
+            .read_line(&mut line)
+            .await
+            .map_err(|_| VelaError::Transport)?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let resp: IpcResponse = serde_json::from_str(trimmed).map_err(|_| VelaError::Response)?;
+        if !resp.ok {
+            return Err(VelaError::Unavailable(
+                resp.error.unwrap_or_else(|| "IPC stream failed".into()),
+            ));
+        }
+        if let Some(data) = resp.data
+            && !on_event(data)
+        {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+pub async fn send_ipc_stream<F>(_op: &str, _params: Value, _on_event: F) -> Result<(), VelaError>
+where
+    F: FnMut(Value) -> bool,
+{
+    Err(VelaError::Unavailable(
+        "Local IPC control plane is currently supported on Unix/macOS.".into(),
+    ))
+}
+
+#[cfg(unix)]
+async fn stream_capture_watch<W>(handle: &RuntimeHandle, params: &Value, write_half: &mut W)
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+    let host_f = params
+        .get("host")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase);
+    let method_f = params
+        .get("method")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_uppercase);
+    let status_f = params
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase);
+    let process_f = params
+        .get("process")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase);
+    let stream_only = params
+        .get("stream")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let max_count = params.get("count").and_then(Value::as_u64);
+    let include_existing = params
+        .get("existing")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let mut rx = handle.capture.clone();
+    let mut last_seen_id = if include_existing {
+        0
+    } else {
+        rx.borrow()
+            .exchanges
+            .iter()
+            .map(|e| e.id)
+            .max()
+            .unwrap_or(0)
+    };
+    let mut emitted = 0u64;
+
+    loop {
+        let batch: Vec<Value> = {
+            let snap = rx.borrow();
+            let mut fresh: Vec<_> = snap
+                .exchanges
+                .iter()
+                .filter(|ex| ex.id > last_seen_id)
+                .filter(|ex| {
+                    matches_capture_filters(
+                        ex,
+                        host_f.as_deref(),
+                        method_f.as_deref(),
+                        status_f.as_deref(),
+                        None,
+                        None,
+                        process_f.as_deref(),
+                        stream_only,
+                    )
+                })
+                .cloned()
+                .collect();
+            fresh.sort_by_key(|e| e.id);
+            if let Some(max_id) = snap.exchanges.iter().map(|e| e.id).max() {
+                last_seen_id = last_seen_id.max(max_id);
+            }
+            fresh
+                .into_iter()
+                .map(|ex| capture_summary_json(&ex))
+                .collect()
+        };
+
+        for item in batch {
+            let resp = IpcResponse {
+                ok: true,
+                data: Some(item),
+                error: None,
+            };
+            let Ok(mut line) = serde_json::to_string(&resp) else {
+                continue;
+            };
+            line.push('\n');
+            if write_half.write_all(line.as_bytes()).await.is_err()
+                || write_half.flush().await.is_err()
+            {
+                return;
+            }
+            emitted += 1;
+            if max_count.is_some_and(|limit| emitted >= limit) {
+                return;
+            }
+        }
+
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn stream_traffic_watch<W>(handle: &RuntimeHandle, params: &Value, write_half: &mut W)
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use std::collections::HashSet;
+    use tokio::io::AsyncWriteExt;
+
+    let host_f = params
+        .get("host")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase);
+    let proc_f = params
+        .get("process")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase);
+    let policy_f = params
+        .get("policy")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase);
+    let max_count = params.get("count").and_then(Value::as_u64);
+    let include_existing = params
+        .get("existing")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let mut rx = handle.connections.clone();
+    let mut seen: HashSet<String> = if include_existing {
+        HashSet::new()
+    } else {
+        rx.borrow().active.iter().map(|c| c.id.clone()).collect()
+    };
+    let mut emitted = 0u64;
+
+    loop {
+        let batch: Vec<Value> = {
+            let snap = rx.borrow();
+            let mut out = Vec::new();
+            for c in &snap.active {
+                if !seen.insert(c.id.clone()) {
+                    continue;
+                }
+                let policy = c.chains.last().map(String::as_str).unwrap_or_default();
+                let ok = host_f
+                    .as_deref()
+                    .is_none_or(|h| c.host.to_ascii_lowercase().contains(h))
+                    && proc_f
+                        .as_deref()
+                        .is_none_or(|p| c.process.to_ascii_lowercase().contains(p))
+                    && policy_f
+                        .as_deref()
+                        .is_none_or(|pol| policy.to_ascii_lowercase().contains(pol));
+                if ok {
+                    out.push(json!({
+                        "id": c.id,
+                        "host": c.host,
+                        "port": c.port,
+                        "process": c.process,
+                        "device": c.device_label(),
+                        "protocol": c.protocol().label(),
+                        "rule": c.rule,
+                        "policy": policy,
+                        "upload": c.upload,
+                        "download": c.download,
+                    }));
+                }
+            }
+            if seen.len() > 4000 {
+                seen = snap.active.iter().map(|c| c.id.clone()).collect();
+            }
+            out
+        };
+
+        for item in batch {
+            let resp = IpcResponse {
+                ok: true,
+                data: Some(item),
+                error: None,
+            };
+            let Ok(mut line) = serde_json::to_string(&resp) else {
+                continue;
+            };
+            line.push('\n');
+            if write_half.write_all(line.as_bytes()).await.is_err()
+                || write_half.flush().await.is_err()
+            {
+                return;
+            }
+            emitted += 1;
+            if max_count.is_some_and(|limit| emitted >= limit) {
+                return;
+            }
+        }
+
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+fn matches_status_filter(status: Option<u16>, filter: &str) -> bool {
+    let Some(code) = status else {
+        return false;
+    };
+    if let Some(prefix) = filter.strip_suffix("xx")
+        && let Ok(digit) = prefix.parse::<u16>()
+    {
+        return code / 100 == digit;
+    }
+    filter.parse::<u16>().is_ok_and(|exact| code == exact)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn matches_capture_filters(
+    ex: &vela_domain::CapturedExchange,
+    host_f: Option<&str>,
+    method_f: Option<&str>,
+    status_f: Option<&str>,
+    action_f: Option<&str>,
+    client_f: Option<&str>,
+    process_f: Option<&str>,
+    stream_only: bool,
+) -> bool {
+    host_f.is_none_or(|h| {
+        ex.host.to_ascii_lowercase().contains(h) || ex.url.to_ascii_lowercase().contains(h)
+    }) && method_f.is_none_or(|m| ex.method.eq_ignore_ascii_case(m))
+        && status_f.is_none_or(|s| matches_status_filter(ex.status, s))
+        && action_f.is_none_or(|a| ex.action.label().eq_ignore_ascii_case(a))
+        && client_f.is_none_or(|ip| ex.client_ip == ip)
+        && process_f.is_none_or(|p| ex.source_label().to_ascii_lowercase().contains(p))
+        && (!stream_only || ex.is_stream())
+}
+
+fn capture_summary_json(ex: &vela_domain::CapturedExchange) -> Value {
+    json!({
+        "id": ex.id,
+        "time": ex.local_time,
+        "client_ip": ex.client_ip,
+        "client_process": ex.client_process,
+        "source": ex.source_label(),
+        "method": ex.method,
+        "status": ex.status,
+        "host": ex.host,
+        "path": ex.path,
+        "url": ex.url,
+        "elapsed_ms": ex.elapsed_ms,
+        "action": ex.action.label(),
+        "stream_kind": ex.stream_kind,
+        "frames_count": ex.frames.len(),
+        "request_bytes": ex.request_bytes,
+        "response_bytes": ex.response_bytes,
+        "note": ex.note,
+    })
 }
 
 #[cfg(not(unix))]
@@ -342,15 +779,24 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
                 .get("method")
                 .and_then(Value::as_str)
                 .map(str::to_ascii_uppercase);
-            let status_f = params
-                .get("status")
-                .and_then(Value::as_u64)
-                .map(|s| s as u16);
+            let status_f = params.get("status").and_then(|v| {
+                v.as_str()
+                    .map(str::to_ascii_lowercase)
+                    .or_else(|| v.as_u64().map(|n| n.to_string()))
+            });
             let action_f = params
                 .get("action")
                 .and_then(Value::as_str)
                 .map(str::to_ascii_lowercase);
             let client_f = params.get("client_ip").and_then(Value::as_str);
+            let process_f = params
+                .get("process")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase);
+            let stream_only = params
+                .get("stream")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let limit = params
                 .get("limit")
                 .and_then(Value::as_u64)
@@ -361,36 +807,19 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
                 .exchanges
                 .iter()
                 .filter(|ex| {
-                    host_f.as_deref().is_none_or(|h| {
-                        ex.host.to_ascii_lowercase().contains(h)
-                            || ex.url.to_ascii_lowercase().contains(h)
-                    }) && method_f
-                        .as_deref()
-                        .is_none_or(|m| ex.method.eq_ignore_ascii_case(m))
-                        && status_f.is_none_or(|s| ex.status == Some(s))
-                        && action_f
-                            .as_deref()
-                            .is_none_or(|a| ex.action.label().eq_ignore_ascii_case(a))
-                        && client_f.is_none_or(|ip| ex.client_ip == ip)
+                    matches_capture_filters(
+                        ex,
+                        host_f.as_deref(),
+                        method_f.as_deref(),
+                        status_f.as_deref(),
+                        action_f.as_deref(),
+                        client_f,
+                        process_f.as_deref(),
+                        stream_only,
+                    )
                 })
                 .take(limit)
-                .map(|ex| {
-                    json!({
-                        "id": ex.id,
-                        "time": ex.local_time,
-                        "client_ip": ex.client_ip,
-                        "method": ex.method,
-                        "status": ex.status,
-                        "host": ex.host,
-                        "path": ex.path,
-                        "url": ex.url,
-                        "elapsed_ms": ex.elapsed_ms,
-                        "action": ex.action.label(),
-                        "request_bytes": ex.request_bytes,
-                        "response_bytes": ex.response_bytes,
-                        "note": ex.note,
-                    })
-                })
+                .map(capture_summary_json)
                 .collect();
             Ok(json!({
                 "total": snap.exchanges.len(),
@@ -432,6 +861,172 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
             Ok(json!({
                 "replayed_from": id,
                 "exchange": replayed,
+            }))
+        }
+        "capture.compose" => {
+            let method = params
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("GET")
+                .to_owned();
+            let url = params
+                .get("url")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing url".into()))?
+                .to_owned();
+            let body = params
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let headers: Vec<CaptureHeader> = params
+                .get("headers")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            if let Some(raw) = item.as_str() {
+                                let (k, v) = raw.split_once(':')?;
+                                Some(CaptureHeader {
+                                    name: k.trim().to_owned(),
+                                    value: v.trim().to_owned(),
+                                })
+                            } else {
+                                Some(CaptureHeader {
+                                    name: item["name"].as_str()?.to_owned(),
+                                    value: item["value"].as_str().unwrap_or("").to_owned(),
+                                })
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let composed = handle
+                .compose_capture(ComposeRequest {
+                    method,
+                    url,
+                    headers,
+                    body,
+                })
+                .await?;
+            Ok(json!({ "exchange": composed }))
+        }
+        "capture.diff" => {
+            let left_id = params
+                .get("left_id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| VelaError::Configuration("missing left_id".into()))?;
+            let right_id = params
+                .get("right_id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| VelaError::Configuration("missing right_id".into()))?;
+            let snap = handle.capture.borrow().clone();
+            let left = snap
+                .exchanges
+                .iter()
+                .find(|e| e.id == left_id)
+                .ok_or_else(|| VelaError::Unavailable(format!("capture #{left_id} not found")))?;
+            let right = snap
+                .exchanges
+                .iter()
+                .find(|e| e.id == right_id)
+                .ok_or_else(|| VelaError::Unavailable(format!("capture #{right_id} not found")))?;
+            let diff = diff_exchanges(left, right);
+            Ok(json!({
+                "total_changes": diff.total_changes(),
+                "diff": diff,
+            }))
+        }
+        "capture.simulator.list" => {
+            let devices = handle.list_booted_simulators().await;
+            Ok(json!({ "count": devices.len(), "devices": devices }))
+        }
+        "capture.simulator.install_ca" => {
+            let udid = params
+                .get("udid")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let message = handle.install_simulator_ca(udid).await?;
+            Ok(json!({ "installed": true, "message": message }))
+        }
+        "doctor" => {
+            let settings = handle.settings.borrow().clone();
+            let capture = handle.capture.borrow().clone();
+            let ca_path = vela_config::data_directory()
+                .map(|d| d.join("ca").join("vela-root-ca.pem"))
+                .ok();
+            let ca_exists = ca_path.as_ref().is_some_and(|p| p.exists());
+            let ca_trusted = match &ca_path {
+                Some(p) if ca_exists => crate::capture::is_mac_root_ca_trusted(p).await,
+                _ => false,
+            };
+            let simulators = handle.list_booted_simulators().await;
+            let cli_path = cli_install_status();
+            let checks = vec![
+                json!({
+                    "name": "desktop_ipc",
+                    "status": "ok",
+                    "detail": format!("Connected to Vela v{}", env!("CARGO_PKG_VERSION")),
+                    "hint": Value::Null,
+                }),
+                json!({
+                    "name": "mihomo_kernel",
+                    "status": if settings.connected { "ok" } else { "fail" },
+                    "detail": if settings.connected {
+                        format!("Running ({:?}, mixed port {})", settings.mode, settings.mixed_port)
+                    } else {
+                        "Kernel disconnected".into()
+                    },
+                    "hint": if settings.connected { Value::Null } else { json!("Start the routing core in Vela → Profiles or Settings.") },
+                }),
+                json!({
+                    "name": "system_takeover",
+                    "status": if settings.system_proxy || settings.tun { "ok" } else { "warn" },
+                    "detail": format!("System Proxy: {}, TUN: {}", if settings.system_proxy { "on" } else { "off" }, if settings.tun { "on" } else { "off" }),
+                    "hint": if settings.system_proxy || settings.tun { Value::Null } else { json!("Run `vela route proxy on` or `vela route tun on` to route traffic.") },
+                }),
+                json!({
+                    "name": "capture_proxy",
+                    "status": if capture.running { "ok" } else { "warn" },
+                    "detail": if capture.running {
+                        format!("Listening on {} (MITM: {}, buffered: {})", capture.listen_addr, if capture.config.mitm_enabled { "on" } else { "off" }, capture.exchanges.len())
+                    } else {
+                        "Capture proxy is off".into()
+                    },
+                    "hint": if capture.running { Value::Null } else { json!("Run `vela capture on --takeover` to start capturing HTTPS traffic.") },
+                }),
+                json!({
+                    "name": "macos_root_ca",
+                    "status": if ca_trusted { "ok" } else { "warn" },
+                    "detail": if ca_trusted {
+                        "Vela Root CA is installed and trusted in macOS Keychain"
+                    } else if ca_exists {
+                        "Vela Root CA generated but not trusted in macOS Keychain"
+                    } else {
+                        "Vela Root CA not generated yet"
+                    },
+                    "hint": if ca_trusted { Value::Null } else { json!("Click 'Install & Trust on This Mac' in Vela → Capture & MITM → Mobile CA.") },
+                }),
+                json!({
+                    "name": "ios_simulator",
+                    "status": "ok",
+                    "detail": if simulators.is_empty() {
+                        "No booted iOS Simulator detected".into()
+                    } else {
+                        format!("{} booted: {}", simulators.len(), simulators.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "))
+                    },
+                    "hint": if simulators.is_empty() { Value::Null } else { json!("Run `vela capture simulator install-ca` to trust Vela CA inside booted simulators.") },
+                }),
+                json!({
+                    "name": "cli_path",
+                    "status": if cli_path.is_some() { "ok" } else { "warn" },
+                    "detail": cli_path.as_ref().map_or_else(|| "Not linked in /usr/local/bin or ~/.local/bin".into(), |p| p.display().to_string()),
+                    "hint": if cli_path.is_some() { Value::Null } else { json!("Install from Vela → Settings → Command-Line Tool.") },
+                }),
+            ];
+            Ok(json!({
+                "healthy": settings.connected,
+                "checks": checks,
             }))
         }
         "capture.clear" => {

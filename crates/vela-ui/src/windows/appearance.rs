@@ -282,16 +282,26 @@ pub(super) fn proxy_guard_controls(
 pub(super) fn cli_controls(stores: &AppStores, locale: Locale, cx: &App) -> Div {
     let installed = stores.runtime.cli_install_status();
     let runtime = stores.runtime.clone();
+    let runtime_skill = stores.runtime.clone();
+    let skill_md = stores.runtime.agent_skill_markdown().to_owned();
     let status_text = installed
         .as_ref()
-        .map(|p| format!("Installed: {}  ·  Try: vela status --json", p.display()))
-        .unwrap_or_else(|| "Not linked in PATH yet  ·  vela status --json".to_owned());
+        .map(|p| {
+            format!(
+                "Installed: {}  ·  Try: vela doctor · vela capture watch --json",
+                p.display()
+            )
+        })
+        .unwrap_or_else(|| {
+            "Not linked in PATH yet  ·  Try: vela doctor · vela capture watch --json".to_owned()
+        });
     let install_label = if installed.is_some() {
         t(locale, Text::ReinstallCli)
     } else {
         t(locale, Text::InstallCli)
     };
     let settings_store = stores.settings.clone();
+    let settings_store_skill = stores.settings.clone();
 
     card(cx)
         .p_4()
@@ -308,22 +318,63 @@ pub(super) fn cli_controls(stores: &AppStores, locale: Locale, cx: &App) -> Div 
                         .child(t(locale, Text::CliToolTitle)),
                 )
                 .child(
-                    Button::new("install-vela-cli")
-                        .small()
-                        .primary()
-                        .rounded(radius::CONTROL)
-                        .icon(IconName::SquareTerminal)
-                        .label(install_label)
-                        .on_click(move |_, _, cx| {
-                            if let Err(err) = runtime.install_cli() {
-                                settings_store.update(cx, |s, cx| {
-                                    Arc::make_mut(&mut s.snapshot).error = Some(err.to_string());
-                                    cx.notify();
-                                });
-                            } else {
-                                settings_store.update(cx, |_, cx| cx.notify());
-                            }
-                        }),
+                    row()
+                        .flex_wrap()
+                        .gap_1p5()
+                        .child(
+                            Button::new("copy-vela-agent-skill")
+                                .small()
+                                .ghost()
+                                .rounded(radius::CONTROL)
+                                .icon(IconName::Copy)
+                                .label(t(locale, Text::CopyAgentSkill))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        skill_md.clone(),
+                                    ));
+                                }),
+                        )
+                        .child(
+                            Button::new("install-vela-agent-skill")
+                                .small()
+                                .outline()
+                                .rounded(radius::CONTROL)
+                                .icon(IconName::Bot)
+                                .label(t(locale, Text::InstallAgentSkill))
+                                .on_click(move |_, _, cx| {
+                                    if let Err(err) = runtime_skill.install_agent_skill() {
+                                        settings_store_skill.update(cx, |s, cx| {
+                                            Arc::make_mut(&mut s.snapshot).error =
+                                                Some(err.to_string());
+                                            cx.notify();
+                                        });
+                                    } else {
+                                        settings_store_skill.update(cx, |s, cx| {
+                                            Arc::make_mut(&mut s.snapshot).error = None;
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new("install-vela-cli")
+                                .small()
+                                .primary()
+                                .rounded(radius::CONTROL)
+                                .icon(IconName::SquareTerminal)
+                                .label(install_label)
+                                .on_click(move |_, _, cx| {
+                                    if let Err(err) = runtime.install_cli() {
+                                        settings_store.update(cx, |s, cx| {
+                                            Arc::make_mut(&mut s.snapshot).error =
+                                                Some(err.to_string());
+                                            cx.notify();
+                                        });
+                                    } else {
+                                        settings_store.update(cx, |_, cx| cx.notify());
+                                    }
+                                }),
+                        ),
                 ),
         )
         .child(muted(t(locale, Text::CliToolHint), cx))

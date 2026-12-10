@@ -11,16 +11,18 @@ use gpui_kit::{
     component::{
         ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
-        input::{Input, InputEvent, InputState},
+        input::{Editor, EditorState, Input, InputEvent, InputState},
         resizable::{h_resizable, resizable_panel},
         switch::Switch,
     },
     prelude::FluentBuilder as _,
     *,
 };
+use std::collections::HashSet;
 use vela_domain::{
-    CaptureAction, CaptureConfig, CapturedExchange, MockRule, RewriteKind, RewriteRule,
-    ThrottleConfig, ThrottlePreset,
+    CaptureAction, CaptureConfig, CapturedExchange, ComposeRequest, DiffEntry, DiffKind,
+    JsonValueKind, MockRule, RewriteKind, RewriteRule, SimulatorDevice, StreamKind, ThrottleConfig,
+    ThrottlePreset, diff_exchanges, flatten_json_tree, format_headers_text, parse_headers_text,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -45,15 +47,19 @@ impl CaptureTab {
 enum InspectorTab {
     #[default]
     Headers,
+    Frames,
     ResponseBody,
     RequestBody,
     Raw,
+    Compose,
+    Diff,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ActionFilter {
     #[default]
     All,
+    Stream,
     Mitm,
     Mocked,
     Rewritten,
@@ -61,21 +67,26 @@ enum ActionFilter {
 }
 
 impl ActionFilter {
-    const ALL: [(Self, &'static str); 5] = [
+    const ALL: [(Self, &'static str); 6] = [
         (Self::All, "All"),
+        (Self::Stream, "SSE / WS"),
         (Self::Mitm, "MITM"),
         (Self::Mocked, "Mock"),
         (Self::Rewritten, "Rewrite"),
         (Self::Tunnel, "Tunnel"),
     ];
 
-    fn matches(self, action: CaptureAction) -> bool {
+    fn matches(self, ex: &CapturedExchange) -> bool {
         match self {
             Self::All => true,
-            Self::Mitm => action == CaptureAction::Mitm,
-            Self::Mocked => action == CaptureAction::Mocked,
-            Self::Rewritten => action == CaptureAction::Rewritten,
-            Self::Tunnel => matches!(action, CaptureAction::Tunnel | CaptureAction::Passthrough),
+            Self::Stream => ex.is_stream(),
+            Self::Mitm => ex.action == CaptureAction::Mitm,
+            Self::Mocked => ex.action == CaptureAction::Mocked,
+            Self::Rewritten => ex.action == CaptureAction::Rewritten,
+            Self::Tunnel => matches!(
+                ex.action,
+                CaptureAction::Tunnel | CaptureAction::Passthrough
+            ),
         }
     }
 }
@@ -91,6 +102,10 @@ enum RewriteDraftKind {
 struct CaptureInputs {
     search: Entity<InputState>,
     body_search: Entity<InputState>,
+    compose_method: Entity<InputState>,
+    compose_url: Entity<InputState>,
+    compose_headers: Entity<EditorState>,
+    compose_body: Entity<EditorState>,
     listen_port: Entity<InputState>,
     mitm_host: Entity<InputState>,
     mock_pattern: Entity<InputState>,
@@ -109,12 +124,20 @@ pub(super) struct CaptureView {
     inspector_tab: InspectorTab,
     action_filter: ActionFilter,
     selected_id: Option<u64>,
+    diff_target_id: Option<u64>,
     url_expanded: bool,
+    json_tree_mode: bool,
+    collapsed_json: HashSet<String>,
     rw_kind: RewriteDraftKind,
     inputs: Option<CaptureInputs>,
     exporting: bool,
     replaying: bool,
+    composing: bool,
     installing_ca: bool,
+    installing_sim_ca: bool,
+    loading_simulators: bool,
+    simulators_loaded: bool,
+    simulators: Vec<SimulatorDevice>,
     status_note: Option<Result<String, String>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -136,12 +159,20 @@ impl CaptureView {
             inspector_tab: InspectorTab::Headers,
             action_filter: ActionFilter::All,
             selected_id: None,
+            diff_target_id: None,
             url_expanded: false,
+            json_tree_mode: true,
+            collapsed_json: HashSet::new(),
             rw_kind: RewriteDraftKind::SetResponseHeader,
             inputs: None,
             exporting: false,
             replaying: false,
+            composing: false,
             installing_ca: false,
+            installing_sim_ca: false,
+            loading_simulators: false,
+            simulators_loaded: false,
+            simulators: Vec::new(),
             status_note: None,
             _subscriptions: subscriptions,
         }
@@ -161,6 +192,8 @@ impl CaptureView {
             };
             let search = make(cx);
             let body_search = make(cx);
+            let compose_method = make(cx);
+            let compose_url = make(cx);
             let listen_port = make(cx);
             let mitm_host = make(cx);
             let mock_pattern = make(cx);
@@ -169,6 +202,24 @@ impl CaptureView {
             let rw_name = make(cx);
             let rw_value = make(cx);
             let throttle_ip = make(cx);
+            let compose_headers = cx.new(|cx| EditorState::new(window, cx));
+            self._subscriptions.push(cx.subscribe(
+                &compose_headers,
+                |_, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                },
+            ));
+            let compose_body = cx.new(|cx| EditorState::new(window, cx));
+            self._subscriptions.push(cx.subscribe(
+                &compose_body,
+                |_, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                },
+            ));
             let (initial_port, initial_ip) = {
                 let cfg = &self.stores.capture.read(cx).0.config;
                 (
@@ -183,6 +234,10 @@ impl CaptureView {
             self.inputs = Some(CaptureInputs {
                 search,
                 body_search,
+                compose_method,
+                compose_url,
+                compose_headers,
+                compose_body,
                 listen_port,
                 mitm_host,
                 mock_pattern,
@@ -232,6 +287,18 @@ impl CaptureView {
         });
         inputs.throttle_ip.update(cx, |s, cx| {
             s.set_placeholder(t(locale, Text::TargetDeviceIpPlaceholder), window, cx)
+        });
+        inputs
+            .compose_method
+            .update(cx, |s, cx| s.set_placeholder("GET / POST", window, cx));
+        inputs.compose_url.update(cx, |s, cx| {
+            s.set_placeholder("https://api.example.com/v1/...", window, cx)
+        });
+        inputs.compose_headers.update(cx, |s, cx| {
+            s.set_placeholder("Content-Type: application/json", window, cx)
+        });
+        inputs.compose_body.update(cx, |s, cx| {
+            s.set_placeholder(r#"{"key":"value"}"#, window, cx)
         });
     }
 
@@ -334,6 +401,115 @@ impl CaptureView {
             let _ = view.update(cx, |view, cx| {
                 view.installing_ca = false;
                 view.status_note = Some(result.map_err(|e| e.to_string()));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_simulators(&mut self, cx: &mut Context<Self>) {
+        if self.loading_simulators {
+            return;
+        }
+        let runtime = self.stores.runtime.clone();
+        self.loading_simulators = true;
+        self.simulators_loaded = true;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let devices = runtime.list_booted_simulators().await;
+            let _ = view.update(cx, |view, cx| {
+                view.loading_simulators = false;
+                view.simulators = devices;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn install_simulator_ca(&mut self, udid: Option<String>, cx: &mut Context<Self>) {
+        if self.installing_sim_ca {
+            return;
+        }
+        let runtime = self.stores.runtime.clone();
+        self.installing_sim_ca = true;
+        self.status_note = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = runtime.install_simulator_ca(udid).await;
+            let _ = view.update(cx, |view, cx| {
+                view.installing_sim_ca = false;
+                view.status_note = Some(result.map_err(|e| e.to_string()));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_compose(
+        &mut self,
+        exchange: &CapturedExchange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = ComposeRequest::from_exchange(exchange);
+        if let Some(inputs) = &self.inputs {
+            inputs
+                .compose_method
+                .update(cx, |s, cx| s.set_value(draft.method, window, cx));
+            inputs
+                .compose_url
+                .update(cx, |s, cx| s.set_value(draft.url, window, cx));
+            inputs.compose_headers.update(cx, |s, cx| {
+                s.set_value(format_headers_text(&draft.headers), window, cx)
+            });
+            inputs
+                .compose_body
+                .update(cx, |s, cx| s.set_value(draft.body, window, cx));
+        }
+        self.inspector_tab = InspectorTab::Compose;
+        cx.notify();
+    }
+
+    fn send_composed_request(&mut self, cx: &mut Context<Self>) {
+        if self.composing {
+            return;
+        }
+        let Some(inputs) = &self.inputs else {
+            return;
+        };
+        let method = inputs.compose_method.read(cx).value().trim().to_owned();
+        let url = inputs.compose_url.read(cx).value().trim().to_owned();
+        let headers = parse_headers_text(&inputs.compose_headers.read(cx).value());
+        let body = inputs.compose_body.read(cx).value().to_string();
+        let runtime = self.stores.runtime.clone();
+        self.composing = true;
+        self.status_note = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = runtime
+                .compose_capture(ComposeRequest {
+                    method,
+                    url,
+                    headers,
+                    body,
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.composing = false;
+                match result {
+                    Ok(composed) => {
+                        view.selected_id = Some(composed.id);
+                        view.inspector_tab = InspectorTab::ResponseBody;
+                        view.status_note = Some(Ok(format!(
+                            "Sent -> HTTP {} ({} ms)",
+                            composed.status.unwrap_or(0),
+                            composed.elapsed_ms
+                        )));
+                    }
+                    Err(err) => {
+                        view.status_note = Some(Err(err.to_string()));
+                    }
+                }
                 cx.notify();
             });
         })
@@ -586,7 +762,7 @@ impl CaptureView {
         let filtered: Vec<&CapturedExchange> = snap
             .exchanges
             .iter()
-            .filter(|ex| self.action_filter.matches(ex.action))
+            .filter(|ex| self.action_filter.matches(ex))
             .filter(|ex| {
                 if query.is_empty() {
                     return true;
@@ -595,6 +771,7 @@ impl CaptureView {
                     || ex.host.to_ascii_lowercase().contains(&query)
                     || ex.method.to_ascii_lowercase().contains(&query)
                     || ex.client_ip.to_ascii_lowercase().contains(&query)
+                    || ex.source_label().to_ascii_lowercase().contains(&query)
                     || ex.status.is_some_and(|s| s.to_string().contains(&query))
             })
             .collect();
@@ -612,7 +789,7 @@ impl CaptureView {
             let count = snap
                 .exchanges
                 .iter()
-                .filter(|ex| filter.matches(ex.action))
+                .filter(|ex| filter.matches(ex))
                 .count();
             let text_label = if filter == ActionFilter::All {
                 format!("{label} ({count})")
@@ -825,6 +1002,20 @@ impl CaptureView {
                                                 .rounded_full()
                                                 .bg(action_dot_color),
                                         )
+                                        .when(ex.stream_kind != StreamKind::None, |r| {
+                                            r.child(
+                                                div()
+                                                    .flex_none()
+                                                    .px_1()
+                                                    .py(px(1.))
+                                                    .rounded(radius::BADGE)
+                                                    .bg(theme.primary.opacity(0.16))
+                                                    .text_size(text::BADGE)
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(theme.primary)
+                                                    .child(ex.stream_kind.label()),
+                                            )
+                                        })
                                         .child(
                                             data_text(format!("{}{}", ex.host, ex.path), cx)
                                                 .flex_1()
@@ -834,7 +1025,23 @@ impl CaptureView {
                                                 .text_size(text::COMPACT)
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(theme.foreground),
-                                        ),
+                                        )
+                                        .when_some(ex.client_process.clone(), |r, proc_name| {
+                                            r.child(
+                                                div()
+                                                    .flex_none()
+                                                    .max_w(px(96.))
+                                                    .px_1p5()
+                                                    .py(px(1.))
+                                                    .rounded(radius::BADGE)
+                                                    .bg(theme.muted)
+                                                    .text_size(text::BADGE)
+                                                    .text_color(theme.muted_foreground)
+                                                    .whitespace_nowrap()
+                                                    .truncate()
+                                                    .child(proc_name),
+                                            )
+                                        }),
                                 )
                                 .child(
                                     data_text(format!("{} ms", ex.elapsed_ms), cx)
@@ -920,7 +1127,14 @@ impl CaptureView {
         let url_expanded = self.url_expanded;
         let can_replay = !ex.method.eq_ignore_ascii_case("CONNECT");
         let ex_for_replay = ex.clone();
+        let ex_for_compose = ex.clone();
         let ex_for_mock = ex.clone();
+        let has_diff_peer = snap.exchanges.len() >= 2;
+        let default_diff_peer = snap
+            .exchanges
+            .iter()
+            .find(|other| other.id != ex.id)
+            .map(|other| other.id);
 
         // Airy pinned inspector header (2 calm lines, clickable URL to expand full text)
         let inspector_header = column()
@@ -975,6 +1189,20 @@ impl CaptureView {
                             .text_color(badge_fg)
                             .child(ex.action.label()),
                     )
+                    .when(ex.stream_kind != StreamKind::None, |r| {
+                        r.child(
+                            div()
+                                .flex_none()
+                                .px_1p5()
+                                .py(px(2.))
+                                .rounded(radius::BADGE)
+                                .bg(theme.primary.opacity(badge_alpha))
+                                .text_size(text::BADGE)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.primary)
+                                .child(ex.stream_kind.label()),
+                        )
+                    })
                     .child(
                         div()
                             .id("capture-url-expand")
@@ -1006,7 +1234,14 @@ impl CaptureView {
                             .gap_2p5()
                             .text_size(text::CAPTION)
                             .text_color(theme.muted_foreground)
-                            .child(data_text(ex.client_ip.clone(), cx))
+                            .child(
+                                data_text(ex.source_label(), cx)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.foreground.opacity(0.8)),
+                            )
+                            .when(ex.client_process.is_some(), |r| {
+                                r.child(data_text(ex.client_ip.clone(), cx))
+                            })
                             .child(data_text(ex.local_time.clone(), cx))
                             .child(data_text(format!("{} ms", ex.elapsed_ms), cx))
                             .child(data_text(
@@ -1028,6 +1263,7 @@ impl CaptureView {
                     .child(
                         row()
                             .flex_none()
+                            .flex_wrap()
                             .gap_1()
                             .when(show_add_mitm, |r| {
                                 r.child(
@@ -1067,6 +1303,18 @@ impl CaptureView {
                                         })),
                                 )
                                 .child(
+                                    Button::new("capture-compose-btn")
+                                        .small()
+                                        .ghost()
+                                        .h(height::CONTROL_SM)
+                                        .rounded(radius::CONTROL)
+                                        .icon(IconName::Pencil)
+                                        .label(t(locale, Text::ComposeAction))
+                                        .on_click(cx.listener(move |view, _, window, cx| {
+                                            view.open_compose(&ex_for_compose, window, cx);
+                                        })),
+                                )
+                                .child(
                                     Button::new("capture-create-mock-btn")
                                         .small()
                                         .ghost()
@@ -1076,6 +1324,26 @@ impl CaptureView {
                                         .label(t(locale, Text::CreateMockAction))
                                         .on_click(cx.listener(move |view, _, window, cx| {
                                             view.prefill_mock(&ex_for_mock, window, cx);
+                                        })),
+                                )
+                            })
+                            .when(has_diff_peer, |r| {
+                                r.child(
+                                    Button::new("capture-diff-btn")
+                                        .small()
+                                        .ghost()
+                                        .h(height::CONTROL_SM)
+                                        .rounded(radius::CONTROL)
+                                        .icon(IconName::ArrowLeftRight)
+                                        .label(t(locale, Text::CompareAction))
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            if view.diff_target_id.is_none()
+                                                || view.diff_target_id == view.selected_id
+                                            {
+                                                view.diff_target_id = default_diff_peer;
+                                            }
+                                            view.inspector_tab = InspectorTab::Diff;
+                                            cx.notify();
                                         })),
                                 )
                             })
@@ -1110,8 +1378,45 @@ impl CaptureView {
                     ),
             );
 
-        // Clean Apple underline inspector tabs (no extra gray pill box inside inspector)
+        // Clean Apple underline inspector tabs
         let headers_count = ex.request_headers.len() + ex.response_headers.len();
+        let mut inspector_tabs: Vec<(InspectorTab, String)> = vec![(
+            InspectorTab::Headers,
+            format!("{} ({headers_count})", t(locale, Text::HeadersTab)),
+        )];
+        if ex.is_stream() {
+            inspector_tabs.push((
+                InspectorTab::Frames,
+                format!("{} ({})", t(locale, Text::FramesTab), ex.frames.len()),
+            ));
+        }
+        inspector_tabs.push((
+            InspectorTab::ResponseBody,
+            t(locale, Text::ResponseBody).to_owned(),
+        ));
+        inspector_tabs.push((
+            InspectorTab::RequestBody,
+            t(locale, Text::RequestBody).to_owned(),
+        ));
+        inspector_tabs.push((InspectorTab::Raw, t(locale, Text::RawTab).to_owned()));
+        if self.inspector_tab == InspectorTab::Compose {
+            inspector_tabs.push((
+                InspectorTab::Compose,
+                t(locale, Text::ComposeAction).to_owned(),
+            ));
+        }
+        if self.inspector_tab == InspectorTab::Diff {
+            inspector_tabs.push((
+                InspectorTab::Diff,
+                t(locale, Text::CompareAction).to_owned(),
+            ));
+        }
+        let active_itab = if self.inspector_tab == InspectorTab::Frames && !ex.is_stream() {
+            InspectorTab::Headers
+        } else {
+            self.inspector_tab
+        };
+
         let mut tab_bar = row()
             .flex_none()
             .w_full()
@@ -1119,25 +1424,8 @@ impl CaptureView {
             .gap_5()
             .border_b_1()
             .border_color(theme.border);
-        for (idx, (itab, label)) in [
-            (
-                InspectorTab::Headers,
-                format!("{} ({headers_count})", t(locale, Text::HeadersTab)),
-            ),
-            (
-                InspectorTab::ResponseBody,
-                t(locale, Text::ResponseBody).to_owned(),
-            ),
-            (
-                InspectorTab::RequestBody,
-                t(locale, Text::RequestBody).to_owned(),
-            ),
-            (InspectorTab::Raw, t(locale, Text::RawTab).to_owned()),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let sel = self.inspector_tab == itab;
+        for (idx, (itab, label)) in inspector_tabs.into_iter().enumerate() {
+            let sel = active_itab == itab;
             tab_bar = tab_bar.child(
                 div()
                     .id(("capture-itab", idx))
@@ -1172,7 +1460,7 @@ impl CaptureView {
         }
 
         // Scrollable inspector content
-        let tab_body: AnyElement = match self.inspector_tab {
+        let tab_body: AnyElement = match active_itab {
             InspectorTab::Headers => {
                 let query_params = parse_query_params(&ex.url);
                 let req_pairs: Vec<(String, String)> = ex
@@ -1215,18 +1503,17 @@ impl CaptureView {
                     ))
                     .into_any_element()
             }
+            InspectorTab::Frames => render_stream_frames(ex, locale, cx).into_any_element(),
             InspectorTab::ResponseBody => {
                 let body = ex.formatted_response_body();
                 let content_type = header_value(&ex.response_headers, "content-type")
                     .unwrap_or("text/plain")
                     .to_owned();
-                let body_search = self.inputs.as_ref().map(|i| i.body_search.clone());
-                render_code_viewer(
+                self.render_body_viewer(
                     "resp-body",
                     &content_type,
                     ex.response_bytes,
                     &body,
-                    body_search.as_ref(),
                     locale,
                     cx,
                 )
@@ -1237,13 +1524,11 @@ impl CaptureView {
                 let content_type = header_value(&ex.request_headers, "content-type")
                     .unwrap_or("text/plain")
                     .to_owned();
-                let body_search = self.inputs.as_ref().map(|i| i.body_search.clone());
-                render_code_viewer(
+                self.render_body_viewer(
                     "req-body",
                     &content_type,
                     ex.request_bytes,
                     &body,
-                    body_search.as_ref(),
                     locale,
                     cx,
                 )
@@ -1264,6 +1549,10 @@ impl CaptureView {
                 )
                 .into_any_element()
             }
+            InspectorTab::Compose => self.render_compose_editor(locale, cx).into_any_element(),
+            InspectorTab::Diff => self
+                .render_diff_viewer(ex, snap, locale, cx)
+                .into_any_element(),
         };
 
         column()
@@ -1625,6 +1914,104 @@ impl CaptureView {
             )
             .child(host_chips);
 
+        if cfg!(target_os = "macos") && !self.simulators_loaded {
+            self.refresh_simulators(cx);
+        }
+
+        let simulator_card = cfg!(target_os = "macos").then(|| {
+            let mut sim_list = column().gap_1p5();
+            if self.simulators.is_empty() {
+                sim_list = sim_list.child(muted(t(locale, Text::NoBootedSimulator), cx));
+            } else {
+                for (idx, sim) in self.simulators.iter().enumerate() {
+                    let udid = sim.udid.clone();
+                    sim_list = sim_list.child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .px_3()
+                            .py_2()
+                            .rounded(radius::CONTROL)
+                            .bg(theme.muted.opacity(0.45))
+                            .child(
+                                row()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_size(text::COMPACT)
+                                            .child(sim.name.clone()),
+                                    )
+                                    .child(
+                                        data_text(sim.runtime.clone(), cx)
+                                            .text_size(text::CAPTION)
+                                            .text_color(theme.muted_foreground),
+                                    ),
+                            )
+                            .child(
+                                Button::new(("install-sim-ca-one", idx))
+                                    .small()
+                                    .outline()
+                                    .rounded(radius::CONTROL)
+                                    .icon(IconName::Shield)
+                                    .label(t(locale, Text::InstallSimCa))
+                                    .disabled(self.installing_sim_ca)
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.install_simulator_ca(Some(udid.clone()), cx);
+                                    })),
+                            ),
+                    );
+                }
+            }
+            card(cx)
+                .p_4()
+                .gap_2p5()
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(text::SECTION)
+                                .child(t(locale, Text::IosSimulatorTitle)),
+                        )
+                        .child(
+                            row()
+                                .gap_1p5()
+                                .child(
+                                    Button::new("refresh-ios-simulators")
+                                        .small()
+                                        .ghost()
+                                        .rounded(radius::CONTROL)
+                                        .icon(IconName::RefreshCw)
+                                        .label(t(locale, Text::RefreshSimulators))
+                                        .disabled(self.loading_simulators)
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.refresh_simulators(cx);
+                                        })),
+                                )
+                                .when(!self.simulators.is_empty(), |r| {
+                                    r.child(
+                                        Button::new("install-all-sim-ca")
+                                            .small()
+                                            .primary()
+                                            .rounded(radius::CONTROL)
+                                            .icon(IconName::Smartphone)
+                                            .label(t(locale, Text::InstallSimCa))
+                                            .disabled(self.installing_sim_ca)
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.install_simulator_ca(None, cx);
+                                            })),
+                                    )
+                                }),
+                        ),
+                )
+                .child(muted(t(locale, Text::IosSimulatorHint), cx))
+                .child(sim_list)
+        });
+
         column()
             .id("capture-mobile-scroll")
             .size_full()
@@ -1633,6 +2020,7 @@ impl CaptureView {
             .gap_3()
             .pr_1()
             .child(mobile_card)
+            .when_some(simulator_card, |c, card_el| c.child(card_el))
             .child(allowlist_card)
     }
 
@@ -2098,6 +2486,581 @@ impl CaptureView {
                     ),
             )
     }
+
+    fn render_body_viewer(
+        &self,
+        id: &'static str,
+        content_type: &str,
+        byte_len: usize,
+        body: &str,
+        locale: Locale,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = cx.theme().clone();
+        let body_search = self.inputs.as_ref().map(|i| i.body_search.clone());
+        let json_rows = flatten_json_tree(body, &self.collapsed_json);
+        let Some(rows) = json_rows else {
+            return render_code_viewer(
+                id,
+                content_type,
+                byte_len,
+                body,
+                body_search.as_ref(),
+                locale,
+                cx,
+            );
+        };
+
+        let mode_bar = row()
+            .w_full()
+            .justify_between()
+            .items_center()
+            .gap_2()
+            .child(
+                row()
+                    .gap_2()
+                    .child(
+                        div()
+                            .px_2()
+                            .py(px(2.))
+                            .rounded(radius::BADGE)
+                            .bg(theme.muted)
+                            .text_size(text::CAPTION)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.foreground)
+                            .child(content_type.to_owned()),
+                    )
+                    .child(
+                        data_text(bytes(byte_len as u64), cx)
+                            .text_size(text::COMPACT)
+                            .text_color(theme.muted_foreground),
+                    ),
+            )
+            .child(
+                row()
+                    .gap_1p5()
+                    .child(
+                        segment_group(cx)
+                            .child(
+                                segment_tab(
+                                    (id, 1000usize),
+                                    t(locale, Text::TreeView),
+                                    self.json_tree_mode,
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    |view, _, _, cx| {
+                                        view.json_tree_mode = true;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                segment_tab(
+                                    (id, 1001usize),
+                                    t(locale, Text::PrettyView),
+                                    !self.json_tree_mode,
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    |view, _, _, cx| {
+                                        view.json_tree_mode = false;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child({
+                        let copy_text = body.to_owned();
+                        Button::new((id, 1002usize))
+                            .small()
+                            .ghost()
+                            .h(height::CONTROL_SM)
+                            .rounded(radius::CONTROL)
+                            .icon(IconName::Copy)
+                            .label(t(locale, Text::CopyBody))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()))
+                            })
+                    }),
+            );
+
+        if !self.json_tree_mode {
+            return column()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .child(mode_bar)
+                .child(render_code_viewer(
+                    id,
+                    content_type,
+                    byte_len,
+                    body,
+                    body_search.as_ref(),
+                    locale,
+                    cx,
+                ));
+        }
+
+        let needle = body_search
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_ascii_lowercase())
+            .unwrap_or_default();
+
+        let mut tree_box = column()
+            .gap_0()
+            .w_full()
+            .min_w_0()
+            .rounded(radius::PANEL)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.muted.opacity(0.35))
+            .overflow_hidden();
+
+        for (idx, item) in rows.into_iter().enumerate() {
+            let matched = !needle.is_empty()
+                && (item
+                    .key
+                    .as_deref()
+                    .is_some_and(|k| k.to_ascii_lowercase().contains(&needle))
+                    || item.value_text.to_ascii_lowercase().contains(&needle));
+            let val_color = match item.value_kind {
+                JsonValueKind::String => theme.success,
+                JsonValueKind::Number => theme.primary,
+                JsonValueKind::Bool => theme.warning,
+                JsonValueKind::Null => theme.muted_foreground,
+                JsonValueKind::Object | JsonValueKind::Array => theme.muted_foreground,
+            };
+            let path_for_toggle = item.path.clone();
+            let collapsible = item.collapsible;
+            let val_for_copy = item.value_text.clone();
+            let indent = px((item.depth * 16 + 10) as f32);
+
+            tree_box = tree_box.child(
+                row()
+                    .id((id, idx + 2000))
+                    .w_full()
+                    .min_w_0()
+                    .h(px(26.))
+                    .pl(indent)
+                    .pr_3()
+                    .gap_1p5()
+                    .items_center()
+                    .when(matched, |r| r.bg(theme.accent))
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(if matched {
+                            theme.accent
+                        } else {
+                            theme.list_hover
+                        })
+                    })
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if collapsible {
+                            if !view.collapsed_json.remove(&path_for_toggle) {
+                                view.collapsed_json.insert(path_for_toggle.clone());
+                            }
+                            cx.notify();
+                        } else {
+                            cx.write_to_clipboard(ClipboardItem::new_string(val_for_copy.clone()));
+                        }
+                    }))
+                    .child(
+                        div()
+                            .w(px(14.))
+                            .flex_none()
+                            .text_size(text::CAPTION)
+                            .text_color(theme.muted_foreground)
+                            .child(if item.collapsible {
+                                if item.collapsed { "▸" } else { "▾" }
+                            } else {
+                                " "
+                            }),
+                    )
+                    .when_some(item.key, |r, key| {
+                        r.child(
+                            div()
+                                .flex_none()
+                                .text_size(text::COMPACT)
+                                .font_family(theme.mono_font_family.clone())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .child(format!("{key}:")),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(text::COMPACT)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(val_color)
+                            .child(item.value_text),
+                    ),
+            );
+        }
+
+        column()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .child(mode_bar)
+            .when_some(body_search, |col, input| {
+                col.child(
+                    div()
+                        .w(px(240.))
+                        .child(Input::new(&input).small().cleanable(true)),
+                )
+            })
+            .child(tree_box)
+    }
+
+    fn render_compose_editor(&self, locale: Locale, cx: &mut Context<Self>) -> Div {
+        let Some(inputs) = &self.inputs else {
+            return column();
+        };
+        let method_input = inputs.compose_method.clone();
+        let url_input = inputs.compose_url.clone();
+        let headers_input = inputs.compose_headers.clone();
+        let body_input = inputs.compose_body.clone();
+        let url_empty = url_input.read(cx).value().trim().is_empty();
+
+        column()
+            .w_full()
+            .min_w_0()
+            .gap_3()
+            .child(
+                row()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .flex_none()
+                            .child(Input::new(&method_input).small()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&url_input).small()),
+                    )
+                    .child(
+                        Button::new("compose-send-btn")
+                            .small()
+                            .primary()
+                            .rounded(radius::CONTROL)
+                            .icon(IconName::Play)
+                            .label(t(locale, Text::SendRequest))
+                            .disabled(self.composing || url_empty)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.send_composed_request(cx);
+                            })),
+                    ),
+            )
+            .child(
+                column()
+                    .w_full()
+                    .gap_1()
+                    .child(muted(t(locale, Text::RequestHeadersSection), cx))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(120.))
+                            .child(Editor::new(&headers_input).h_full()),
+                    ),
+            )
+            .child(
+                column()
+                    .w_full()
+                    .gap_1()
+                    .child(muted(t(locale, Text::RequestBody), cx))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(170.))
+                            .child(Editor::new(&body_input).h_full()),
+                    ),
+            )
+    }
+
+    fn render_diff_viewer(
+        &self,
+        left: &CapturedExchange,
+        snap: &vela_domain::CaptureSnapshot,
+        locale: Locale,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = cx.theme().clone();
+        let peers: Vec<&CapturedExchange> = snap
+            .exchanges
+            .iter()
+            .filter(|e| e.id != left.id)
+            .take(12)
+            .collect();
+        let right = self
+            .diff_target_id
+            .and_then(|id| peers.iter().copied().find(|e| e.id == id))
+            .or_else(|| peers.first().copied());
+
+        let mut peer_bar = row().w_full().flex_wrap().gap_1p5().items_center().child(
+            div()
+                .text_size(text::CAPTION)
+                .text_color(theme.muted_foreground)
+                .child(format!("{}:", t(locale, Text::CompareSelectHint))),
+        );
+        for peer in &peers {
+            let peer_id = peer.id;
+            let active = right.is_some_and(|r| r.id == peer_id);
+            peer_bar = peer_bar.child(
+                div()
+                    .id(("diff-peer", peer_id))
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(radius::CONTROL)
+                    .bg(if active { theme.accent } else { theme.muted })
+                    .text_size(text::CAPTION)
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if active {
+                        theme.accent_foreground
+                    } else {
+                        theme.foreground
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.diff_target_id = Some(peer_id);
+                        cx.notify();
+                    }))
+                    .child(format!("#{} {} {}", peer.id, peer.method, peer.host)),
+            );
+        }
+
+        let Some(right) = right else {
+            return column()
+                .w_full()
+                .gap_3()
+                .child(peer_bar)
+                .child(muted(t(locale, Text::Empty), cx));
+        };
+
+        let diff = diff_exchanges(left, right);
+        let mut out = column().w_full().min_w_0().gap_4().child(peer_bar);
+        if diff.total_changes() == 0 {
+            return out.child(muted(t(locale, Text::NoDiffChanges), cx));
+        }
+        out = out
+            .child(render_diff_section("Summary", &diff.summary, cx))
+            .child(render_diff_section(
+                t(locale, Text::RequestHeadersSection),
+                &diff.request_headers,
+                cx,
+            ))
+            .child(render_diff_section(
+                t(locale, Text::ResponseHeadersSection),
+                &diff.response_headers,
+                cx,
+            ))
+            .child(render_diff_section(
+                t(locale, Text::RequestBody),
+                &diff.request_body,
+                cx,
+            ))
+            .child(render_diff_section(
+                t(locale, Text::ResponseBody),
+                &diff.response_body,
+                cx,
+            ));
+        out
+    }
+}
+
+fn render_stream_frames(ex: &CapturedExchange, locale: Locale, cx: &App) -> Div {
+    let theme = cx.theme();
+    if ex.frames.is_empty() {
+        return div().p_4().child(muted(t(locale, Text::Empty), cx));
+    }
+    let mut list = column()
+        .gap_0()
+        .w_full()
+        .min_w_0()
+        .rounded(radius::PANEL)
+        .border_1()
+        .border_color(theme.border)
+        .overflow_hidden();
+
+    for (idx, frame) in ex.frames.iter().enumerate() {
+        let payload_copy = frame.payload.clone();
+        let dir_color = match frame.direction {
+            vela_domain::FrameDirection::Outbound => theme.primary,
+            vela_domain::FrameDirection::Inbound => theme.success,
+            vela_domain::FrameDirection::Event => theme.warning,
+        };
+        let label = frame
+            .event_type
+            .as_deref()
+            .unwrap_or(frame.opcode.as_str())
+            .to_owned();
+        let row_bg = if idx % 2 == 1 {
+            theme.muted.opacity(0.22)
+        } else {
+            theme.transparent
+        };
+        list = list.child(
+            row()
+                .id(("stream-frame", idx))
+                .w_full()
+                .min_w_0()
+                .px_3()
+                .py_2()
+                .gap_2p5()
+                .items_start()
+                .bg(row_bg)
+                .border_b_1()
+                .border_color(theme.border.opacity(0.45))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.list_hover))
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(payload_copy.clone()))
+                })
+                .child(
+                    data_text(format!("#{}", frame.seq), cx)
+                        .w(px(34.))
+                        .flex_none()
+                        .text_size(text::CAPTION)
+                        .text_color(theme.muted_foreground),
+                )
+                .child(
+                    div()
+                        .w(px(20.))
+                        .flex_none()
+                        .text_size(text::COMPACT)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(dir_color)
+                        .child(frame.direction.arrow()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded(radius::BADGE)
+                        .bg(dir_color.opacity(0.14))
+                        .text_size(text::BADGE)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(dir_color)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(text::COMPACT)
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(theme.foreground)
+                        .child(frame.payload.clone()),
+                )
+                .child(
+                    data_text(format!("+{}ms", frame.offset_ms), cx)
+                        .w(px(62.))
+                        .flex_none()
+                        .text_right()
+                        .text_size(text::CAPTION)
+                        .text_color(theme.muted_foreground),
+                ),
+        );
+    }
+    list
+}
+
+fn render_diff_section(title: &str, entries: &[DiffEntry], cx: &App) -> Div {
+    let theme = cx.theme();
+    let changed: Vec<&DiffEntry> = entries
+        .iter()
+        .filter(|e| e.kind != DiffKind::Same)
+        .collect();
+    if changed.is_empty() {
+        return div();
+    }
+    let mut table = column()
+        .gap_0()
+        .w_full()
+        .min_w_0()
+        .rounded(radius::PANEL)
+        .border_1()
+        .border_color(theme.border)
+        .overflow_hidden();
+
+    for entry in changed {
+        let (symbol, color, bg) = match entry.kind {
+            DiffKind::Added => ("+", theme.success, theme.success.opacity(0.08)),
+            DiffKind::Removed => ("-", theme.danger, theme.danger.opacity(0.08)),
+            DiffKind::Changed => ("~", theme.warning, theme.warning.opacity(0.08)),
+            DiffKind::Same => (" ", theme.muted_foreground, theme.transparent),
+        };
+        let detail = match (&entry.left, &entry.right) {
+            (Some(l), Some(r)) => format!("{l}  →  {r}"),
+            (Some(l), None) => l.clone(),
+            (None, Some(r)) => r.clone(),
+            (None, None) => String::new(),
+        };
+        table = table.child(
+            row()
+                .w_full()
+                .min_w_0()
+                .px_3()
+                .py_1p5()
+                .gap_2()
+                .items_start()
+                .bg(bg)
+                .border_b_1()
+                .border_color(theme.border.opacity(0.4))
+                .child(
+                    div()
+                        .w(px(14.))
+                        .flex_none()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(color)
+                        .child(symbol),
+                )
+                .child(
+                    data_text(entry.key.clone(), cx)
+                        .w(px(180.))
+                        .flex_none()
+                        .truncate()
+                        .text_size(text::COMPACT)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.foreground),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(text::COMPACT)
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(theme.foreground.opacity(0.9))
+                        .child(detail),
+                ),
+        );
+    }
+
+    column()
+        .w_full()
+        .min_w_0()
+        .gap_1()
+        .child(
+            div()
+                .text_size(text::COMPACT)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(title.to_owned()),
+        )
+        .child(table)
 }
 
 fn render_kv_table(

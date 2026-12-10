@@ -8,7 +8,10 @@ use semver::Version;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::path::Path;
-use vela_runtime::ipc::send_ipc_request;
+use vela_runtime::ipc::{
+    agent_skill_markdown, cli_install_status, control_socket_path, install_agent_skill,
+    send_ipc_request, send_ipc_stream,
+};
 
 const REPO_RELEASES_BASE: &str = "https://github.com/nick2781/vela/releases";
 
@@ -30,6 +33,17 @@ pub enum Command {
     Traffic {
         #[command(subcommand)]
         action: TrafficCmd,
+    },
+    /// Diagnose Vela desktop, Mihomo kernel, System Proxy/TUN, Capture, Root CA, and CLI health.
+    Doctor,
+    /// Install or print the Vela AI Agent Skill (`SKILL.md`) for Claude Code, Codex, Cursor, and Antigravity.
+    Skill {
+        /// Install `SKILL.md` into detected AI coding agent skill directories.
+        #[arg(long)]
+        install: bool,
+        /// Print the raw `SKILL.md` content to stdout.
+        #[arg(long)]
+        print: bool,
     },
     /// Check for updates or self-update the standalone `vela` CLI binary.
     Update {
@@ -84,6 +98,21 @@ pub enum RouteCmd {
 
 #[derive(Subcommand)]
 pub enum TrafficCmd {
+    /// Stream new live connections in real time (NDJSON when `--json` is set).
+    Watch {
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        process: Option<String>,
+        #[arg(long)]
+        policy: Option<String>,
+        /// Emit currently active connections first before watching new ones.
+        #[arg(long)]
+        existing: bool,
+        /// Stop automatically after emitting N events.
+        #[arg(long)]
+        count: Option<u64>,
+    },
     /// List active or closed network connections.
     Requests {
         #[arg(long)]
@@ -147,25 +176,73 @@ pub enum CaptureCmd {
     },
     /// Stop the HTTPS capture proxy.
     Off,
-    /// List captured HTTP/HTTPS exchanges.
+    /// Stream captured HTTP/HTTPS/SSE/WebSocket exchanges in real time (NDJSON with `--json`).
+    Watch {
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        method: Option<String>,
+        /// Exact status code (e.g. `500`) or status class (`2xx`, `4xx`, `5xx`).
+        #[arg(long)]
+        status: Option<String>,
+        /// Filter by client app/process name or IP.
+        #[arg(long)]
+        process: Option<String>,
+        /// Only emit SSE or WebSocket streaming exchanges.
+        #[arg(long)]
+        stream: bool,
+        /// Emit existing buffered exchanges first before watching new ones.
+        #[arg(long)]
+        existing: bool,
+        /// Stop automatically after emitting N events.
+        #[arg(long)]
+        count: Option<u64>,
+    },
+    /// List captured HTTP/HTTPS/SSE/WebSocket exchanges.
     List {
         #[arg(long)]
         host: Option<String>,
         #[arg(long)]
         method: Option<String>,
+        /// Exact status code (e.g. `500`) or status class (`2xx`, `4xx`, `5xx`).
         #[arg(long)]
-        status: Option<u16>,
+        status: Option<String>,
         #[arg(long)]
         action: Option<String>,
         #[arg(long)]
         client_ip: Option<String>,
+        /// Filter by client app/process name or source label.
+        #[arg(long)]
+        process: Option<String>,
+        /// Only list SSE / WebSocket streaming exchanges.
+        #[arg(long)]
+        stream: bool,
         #[arg(long, default_value_t = 30)]
         limit: u64,
     },
-    /// Inspect full headers, body, and cURL command for a captured exchange ID.
+    /// Inspect full headers, body, cURL command, and SSE/WS frames for a captured exchange ID.
     Show { id: u64 },
     /// Replay a captured HTTP/HTTPS exchange and return the new response.
     Replay { id: u64 },
+    /// Send a custom composed HTTP/HTTPS request through Vela and record the response.
+    Compose {
+        #[arg(short = 'X', long, default_value = "GET")]
+        method: String,
+        #[arg(long)]
+        url: String,
+        /// Request header in `Name: Value` format (repeatable).
+        #[arg(short = 'H', long = "header")]
+        headers: Vec<String>,
+        #[arg(short = 'd', long, default_value = "")]
+        body: String,
+    },
+    /// Diff two captured exchanges (summary, headers, and JSON/line body changes).
+    Diff { left_id: u64, right_id: u64 },
+    /// Detect booted iOS Simulators and install Vela Root CA with one command.
+    Simulator {
+        #[command(subcommand)]
+        action: SimulatorCmd,
+    },
     /// Clear captured exchanges.
     Clear,
     /// Export captured exchanges to HAR 1.2 (stdout if path omitted).
@@ -185,6 +262,17 @@ pub enum CaptureCmd {
         preset: String,
         #[arg(long)]
         target_ip: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SimulatorCmd {
+    /// List currently booted Xcode iOS Simulators.
+    List,
+    /// Install Vela Root CA into booted iOS Simulators (or a specific UDID).
+    InstallCa {
+        #[arg(long)]
+        udid: Option<String>,
     },
 }
 
@@ -245,36 +333,159 @@ pub fn run(command: Command, json_output: bool) -> Result<()> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let result = rt.block_on(dispatch_cli(command));
-    match result {
-        Ok((op, data)) => {
-            if json_output {
-                println!("{}", serde_json::to_string_pretty(&data)?);
-            } else {
-                print_human(&op, &data);
-            }
-            Ok(())
+    match command {
+        Command::Capture {
+            action:
+                CaptureCmd::Watch {
+                    host,
+                    method,
+                    status,
+                    process,
+                    stream,
+                    existing,
+                    count,
+                },
+        } => {
+            let params = json!({
+                "host": host,
+                "method": method,
+                "status": status,
+                "process": process,
+                "stream": stream,
+                "existing": existing,
+                "count": count,
+            });
+            rt.block_on(send_ipc_stream("capture.watch", params, |item| {
+                if json_output {
+                    if let Ok(line) = serde_json::to_string(&item) {
+                        println!("{line}");
+                    }
+                } else {
+                    print_capture_watch_line(&item);
+                }
+                true
+            }))
+            .map_err(|err| report_cli_error(err.into(), json_output))
         }
-        Err(err) => {
-            if json_output {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &json!({ "ok": false, "error": err.to_string() })
-                    )?
-                );
-            } else {
-                eprintln!("vela: {err}");
+        Command::Traffic {
+            action:
+                TrafficCmd::Watch {
+                    host,
+                    process,
+                    policy,
+                    existing,
+                    count,
+                },
+        } => {
+            let params = json!({
+                "host": host,
+                "process": process,
+                "policy": policy,
+                "existing": existing,
+                "count": count,
+            });
+            rt.block_on(send_ipc_stream("traffic.watch", params, |item| {
+                if json_output {
+                    if let Ok(line) = serde_json::to_string(&item) {
+                        println!("{line}");
+                    }
+                } else {
+                    println!(
+                        "{:<7} {:<16} {:<16} {}:{}",
+                        item["protocol"].as_str().unwrap_or(""),
+                        item["process"].as_str().unwrap_or("-"),
+                        item["policy"].as_str().unwrap_or(""),
+                        item["host"].as_str().unwrap_or(""),
+                        item["port"].as_u64().unwrap_or(0),
+                    );
+                }
+                true
+            }))
+            .map_err(|err| report_cli_error(err.into(), json_output))
+        }
+        other => {
+            let result = rt.block_on(dispatch_cli(other));
+            match result {
+                Ok((op, data)) => {
+                    if op == "skill.print" && !json_output {
+                        if let Some(md) = data["markdown"].as_str() {
+                            print!("{md}");
+                        }
+                    } else if json_output {
+                        println!("{}", serde_json::to_string_pretty(&data)?);
+                    } else {
+                        print_human(&op, &data);
+                    }
+                    Ok(())
+                }
+                Err(err) => Err(report_cli_error(err, json_output)),
             }
-            bail!("{err}")
         }
     }
 }
 
+fn report_cli_error(err: anyhow::Error, json_output: bool) -> anyhow::Error {
+    if json_output {
+        if let Ok(encoded) =
+            serde_json::to_string_pretty(&json!({ "ok": false, "error": err.to_string() }))
+        {
+            println!("{encoded}");
+        }
+    } else {
+        eprintln!("vela: {err}");
+    }
+    err
+}
+
+fn print_capture_watch_line(item: &Value) {
+    let status = item["status"]
+        .as_u64()
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "-".into());
+    let stream_tag = match item["stream_kind"].as_str().unwrap_or("none") {
+        "sse" => " [SSE]",
+        "web_socket" => " [WS]",
+        _ => "",
+    };
+    println!(
+        "#{} {:<4} {:<6} {:<14} {:<7} {:>6}ms {}{}",
+        item["id"].as_u64().unwrap_or(0),
+        status,
+        item["method"].as_str().unwrap_or(""),
+        item["source"].as_str().unwrap_or(""),
+        item["action"].as_str().unwrap_or(""),
+        item["elapsed_ms"].as_u64().unwrap_or(0),
+        item["url"].as_str().unwrap_or(""),
+        stream_tag,
+    );
+}
+
 async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
-    if let Command::Update { check } = command {
-        let data = run_self_update(check).await?;
-        return Ok(("update".to_owned(), data));
+    match command {
+        Command::Update { check } => {
+            let data = run_self_update(check).await?;
+            return Ok(("update".to_owned(), data));
+        }
+        Command::Skill { install, print } => {
+            if install {
+                let paths = install_agent_skill()?;
+                return Ok((
+                    "skill.install".to_owned(),
+                    json!({ "installed": true, "paths": paths }),
+                ));
+            }
+            if print || !install {
+                return Ok((
+                    "skill.print".to_owned(),
+                    json!({ "markdown": agent_skill_markdown() }),
+                ));
+            }
+        }
+        Command::Doctor => {
+            let data = run_doctor().await;
+            return Ok(("doctor".to_owned(), data));
+        }
+        _ => {}
     }
 
     let (op, params) = match command {
@@ -315,6 +526,8 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                 status,
                 action,
                 client_ip,
+                process,
+                stream,
                 limit,
             } => (
                 "capture.list",
@@ -324,11 +537,38 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                     "status": status,
                     "action": action,
                     "client_ip": client_ip,
+                    "process": process,
+                    "stream": stream,
                     "limit": limit,
                 }),
             ),
             CaptureCmd::Show { id } => ("capture.show", json!({ "id": id })),
             CaptureCmd::Replay { id } => ("capture.replay", json!({ "id": id })),
+            CaptureCmd::Compose {
+                method,
+                url,
+                headers,
+                body,
+            } => (
+                "capture.compose",
+                json!({
+                    "method": method,
+                    "url": url,
+                    "headers": headers,
+                    "body": body,
+                }),
+            ),
+            CaptureCmd::Diff { left_id, right_id } => (
+                "capture.diff",
+                json!({ "left_id": left_id, "right_id": right_id }),
+            ),
+            CaptureCmd::Simulator { action } => match action {
+                SimulatorCmd::List => ("capture.simulator.list", json!({})),
+                SimulatorCmd::InstallCa { udid } => {
+                    ("capture.simulator.install_ca", json!({ "udid": udid }))
+                }
+            },
+            CaptureCmd::Watch { .. } => unreachable!(),
             CaptureCmd::Clear => ("capture.clear", json!({})),
             CaptureCmd::Export { path } => ("capture.export_har", json!({ "path": path })),
             CaptureCmd::Mock { action } => match action {
@@ -377,11 +617,41 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                 }),
             ),
             TrafficCmd::History { days } => ("history", json!({ "days": days })),
+            TrafficCmd::Watch { .. } => unreachable!(),
         },
-        Command::Update { .. } => unreachable!(),
+        Command::Update { .. } | Command::Doctor | Command::Skill { .. } => unreachable!(),
     };
     let data = send_ipc_request(op, params).await?;
     Ok((op.to_owned(), data))
+}
+
+async fn run_doctor() -> Value {
+    match send_ipc_request("doctor", json!({})).await {
+        Ok(data) => data,
+        Err(err) => {
+            let sock = control_socket_path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "unknown".into());
+            let cli_path = cli_install_status();
+            json!({
+                "healthy": false,
+                "checks": [
+                    {
+                        "name": "desktop_ipc",
+                        "status": "fail",
+                        "detail": format!("Vela desktop is not running ({sock}): {err}"),
+                        "hint": "Launch Vela.app (or run `open -a Vela`) first."
+                    },
+                    {
+                        "name": "cli_path",
+                        "status": if cli_path.is_some() { "ok" } else { "warn" },
+                        "detail": cli_path.as_ref().map_or_else(|| "Not linked in /usr/local/bin or ~/.local/bin".into(), |p| p.display().to_string()),
+                        "hint": if cli_path.is_some() { Value::Null } else { json!("Install from Vela → Settings → Command-Line Tool.") }
+                    }
+                ]
+            })
+        }
+    }
 }
 
 fn parse_tag_from_release_url(url: &str) -> Option<String> {
@@ -613,6 +883,33 @@ fn print_human(op: &str, data: &Value) {
                 println!("vela CLI v{current} is up to date.");
             }
         }
+        "doctor" => {
+            if let Some(checks) = data["checks"].as_array() {
+                for check in checks {
+                    let badge = match check["status"].as_str().unwrap_or("") {
+                        "ok" => "[OK]  ",
+                        "warn" => "[WARN]",
+                        _ => "[FAIL]",
+                    };
+                    println!(
+                        "{badge} {:<16} {}",
+                        check["name"].as_str().unwrap_or(""),
+                        check["detail"].as_str().unwrap_or("")
+                    );
+                    if let Some(hint) = check["hint"].as_str() {
+                        println!("       -> {hint}");
+                    }
+                }
+            }
+        }
+        "skill.install" => {
+            if let Some(paths) = data["paths"].as_array() {
+                println!("Installed Vela AI Agent Skill:");
+                for p in paths {
+                    println!("  - {}", p.as_str().unwrap_or(""));
+                }
+            }
+        }
         "capture.list" => {
             if let Some(items) = data["items"].as_array() {
                 if items.is_empty() {
@@ -620,22 +917,29 @@ fn print_human(op: &str, data: &Value) {
                     return;
                 }
                 println!(
-                    "{:<5} {:<6} {:<7} {:<8} {:<8} URL",
-                    "ID", "STATUS", "METHOD", "MODE", "TIME"
+                    "{:<5} {:<6} {:<7} {:<14} {:<8} {:<8} URL",
+                    "ID", "STATUS", "METHOD", "SOURCE", "MODE", "TIME"
                 );
                 for item in items {
                     let status = item["status"]
                         .as_u64()
                         .map(|s| s.to_string())
                         .unwrap_or_else(|| "-".into());
+                    let stream_suffix = match item["stream_kind"].as_str().unwrap_or("none") {
+                        "sse" => " [SSE]",
+                        "web_socket" => " [WS]",
+                        _ => "",
+                    };
                     println!(
-                        "{:<5} {:<6} {:<7} {:<8} {:<8} {}",
+                        "{:<5} {:<6} {:<7} {:<14} {:<8} {:<8} {}{}",
                         item["id"].as_u64().unwrap_or(0),
                         status,
                         item["method"].as_str().unwrap_or(""),
+                        item["source"].as_str().unwrap_or(""),
                         item["action"].as_str().unwrap_or(""),
                         format!("{}ms", item["elapsed_ms"].as_u64().unwrap_or(0)),
                         item["url"].as_str().unwrap_or(""),
+                        stream_suffix,
                     );
                 }
             }
@@ -643,7 +947,7 @@ fn print_human(op: &str, data: &Value) {
         "capture.show" => {
             let ex = &data["exchange"];
             println!(
-                "#{} {} {} -> {} ({} ms) [{}]",
+                "#{} {} {} -> {} ({} ms) [{}] ({})",
                 ex["id"].as_u64().unwrap_or(0),
                 ex["method"].as_str().unwrap_or(""),
                 ex["url"].as_str().unwrap_or(""),
@@ -653,6 +957,10 @@ fn print_human(op: &str, data: &Value) {
                     .unwrap_or_else(|| "-".into()),
                 ex["elapsed_ms"].as_u64().unwrap_or(0),
                 ex["action"].as_str().unwrap_or(""),
+                ex["client_process"]
+                    .as_str()
+                    .or_else(|| ex["client_ip"].as_str())
+                    .unwrap_or(""),
             );
             if let Some(headers) = ex["request_headers"].as_array()
                 && !headers.is_empty()
@@ -678,11 +986,105 @@ fn print_human(op: &str, data: &Value) {
                     );
                 }
             }
+            if let Some(frames) = ex["frames"].as_array()
+                && !frames.is_empty()
+            {
+                println!("\n--- Stream Frames ({}) ---", frames.len());
+                for f in frames {
+                    let dir = match f["direction"].as_str().unwrap_or("") {
+                        "outbound" => "↑",
+                        "inbound" => "↓",
+                        _ => "⚡",
+                    };
+                    let ev = f["event_type"]
+                        .as_str()
+                        .or_else(|| f["opcode"].as_str())
+                        .unwrap_or("");
+                    println!(
+                        "#{} +{}ms {dir} [{ev}] {}",
+                        f["seq"].as_u64().unwrap_or(0),
+                        f["offset_ms"].as_u64().unwrap_or(0),
+                        f["payload"].as_str().unwrap_or(""),
+                    );
+                }
+            }
             if let Some(body) = data["pretty_response_body"].as_str()
                 && !body.is_empty()
             {
                 println!("\n--- Response Body ---\n{body}");
             }
+        }
+        "capture.compose" => {
+            let ex = &data["exchange"];
+            println!(
+                "Composed #{} {} {} -> {} ({} ms)",
+                ex["id"].as_u64().unwrap_or(0),
+                ex["method"].as_str().unwrap_or(""),
+                ex["url"].as_str().unwrap_or(""),
+                ex["status"]
+                    .as_u64()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "-".into()),
+                ex["elapsed_ms"].as_u64().unwrap_or(0),
+            );
+        }
+        "capture.diff" => {
+            let diff = &data["diff"];
+            println!(
+                "Diff: {}  vs  {}  ({} change(s))",
+                diff["left_label"].as_str().unwrap_or(""),
+                diff["right_label"].as_str().unwrap_or(""),
+                data["total_changes"].as_u64().unwrap_or(0),
+            );
+            for (title, key) in [
+                ("Summary", "summary"),
+                ("Request Headers", "request_headers"),
+                ("Response Headers", "response_headers"),
+                ("Request Body", "request_body"),
+                ("Response Body", "response_body"),
+            ] {
+                if let Some(rows) = diff[key].as_array() {
+                    let changed: Vec<_> = rows
+                        .iter()
+                        .filter(|r| r["kind"].as_str() != Some("same"))
+                        .collect();
+                    if changed.is_empty() {
+                        continue;
+                    }
+                    println!("\n--- {title} ---");
+                    for row in changed {
+                        let k = row["key"].as_str().unwrap_or("");
+                        match row["kind"].as_str().unwrap_or("") {
+                            "added" => println!("+ {k}: {}", row["right"].as_str().unwrap_or("")),
+                            "removed" => println!("- {k}: {}", row["left"].as_str().unwrap_or("")),
+                            _ => println!(
+                                "~ {k}: {}  ->  {}",
+                                row["left"].as_str().unwrap_or(""),
+                                row["right"].as_str().unwrap_or("")
+                            ),
+                        }
+                    }
+                }
+            }
+        }
+        "capture.simulator.list" => {
+            if let Some(devs) = data["devices"].as_array() {
+                if devs.is_empty() {
+                    println!("No booted iOS Simulator found.");
+                } else {
+                    for d in devs {
+                        println!(
+                            "{} ({}) [{}]",
+                            d["name"].as_str().unwrap_or(""),
+                            d["runtime"].as_str().unwrap_or(""),
+                            d["udid"].as_str().unwrap_or(""),
+                        );
+                    }
+                }
+            }
+        }
+        "capture.simulator.install_ca" => {
+            println!("{}", data["message"].as_str().unwrap_or("Installed."));
         }
         "requests.list" => {
             if let Some(items) = data["items"].as_array() {

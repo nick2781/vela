@@ -50,8 +50,8 @@ Modern desktop and mobile apps generate hundreds of background connections every
 - **Menu Bar Live Monitor**: Unobtrusive Retina vector tray icon with `R / G / D` mode badge and optional dual-line `KB/s` / `MB/s` rates. Click any active process to jump directly to its connections.
 
 ### 2. Inspect — HTTPS MITM Capture, Debugging & Diagnostics
-- **Local & Mobile HTTPS Capture (Pure Rust MITM)**: Built-in `rcgen` + `rustls` capture proxy toggled right from the top bar or menu bar (`⇧⌘C`). Scan the QR code or visit `http://vela.ca` on iOS/Android to download the Root CA (`.crt` / `.cer`), install & trust the Root CA on your Mac in one click, optionally route macOS System Proxy through Capture Proxy for desktop apps, and control decryption via a safe domain allowlist (or one-click `Decrypt All (*)`).
-- **Tabular Request & Headers Inspector**: Resizable split view with fast keyword/mode filtering, structured **Query**, **Request Headers**, and **Response Headers** KV tables (click any row to copy), line-numbered **Response / Request Body** (auto gzip decode, JSON pretty-print, inline search) and **Raw HTTP** viewers, one-click **`Replay`**, **`Create Mock`**, `Copy URL`, `Copy as cURL`, and standard **HAR 1.2** export.
+- **Local, Mobile & iOS Simulator HTTPS Capture (Pure Rust MITM)**: Built-in `rcgen` + `rustls` capture proxy toggled right from the top bar or menu bar (`⇧⌘C`). Scan the QR code or visit `http://vela.ca` on iOS/Android to download the Root CA (`.crt` / `.cer`), install & trust the Root CA on your Mac or running **Xcode iOS Simulators** in one click, attribute local captures to their source Mac app/process, and control decryption via a safe domain allowlist (or one-click `Decrypt All (*)`).
+- **SSE / WebSocket Streams, JSON Tree, Compose & Diff**: Resizable split view with **SSE (`text/event-stream`)** and **WebSocket** frame capture (`Frames` tab), interactive collapsible **JSON Tree / Pretty** viewer, inline **Compose (Edit & Replay)** request editor, side-by-side structured **Diff** (headers + recursive JSON path changes), one-click **`Replay`**, **`Create Mock`**, `Copy as cURL`, and **HAR 1.2** export.
 - **Map Local, Rewrite & Weak Network Simulation**: Mock API responses locally, inject/override request & response headers or URL redirects, and throttle bandwidth/latency/packet loss (`Fast 4G`, `Slow 3G`, `Lossy Mobile`) globally or scoped to a single mobile device IP.
 - **Connectivity Diagnostics**: Dedicated diagnostic workspace comparing **Proxy vs. Direct** exit IP, ASN, and geolocation, testing any specific policy group or node, checking 12 categorized services, probing custom URLs, and copying structured diagnostic reports.
 
@@ -70,8 +70,9 @@ Modern desktop and mobile apps generate hundreds of background connections every
 Install the `vela` command into your `PATH` with one click from **Settings → Command-Line Tool**, or download the standalone CLI binary (`vela-cli-<version>-macos-<arch>`) directly from [GitHub Releases](https://github.com/nick2781/vela/releases/latest). Talk to your running Vela instance from terminal scripts or AI coding agents with clean `--json` output, zero duplicate processes, and built-in SHA-256 verified self-updates (`vela update`):
 
 ```bash
-# Overview
+# Overview & Health Diagnostics
 vela status --json
+vela doctor --json
 
 # Routing (mode, proxy, TUN, policies, rules, DNS, connectivity)
 vela route mode rule
@@ -81,18 +82,23 @@ vela route rule test example.com --json
 vela route dns query github.com --json
 vela route check --url https://api.github.com --json
 
-# Capture (HTTPS MITM, inspect, replay, mock, throttle)
+# Capture (HTTPS/SSE/WS MITM, live watch, inspect, compose, diff, mock, iOS Simulator CA)
 vela capture on --takeover
-vela capture list --host api.example.com --status 500 --json
-vela capture show 4 --json
-vela capture replay 4 --json
+vela capture watch --host api.example.com --status 5xx --json
+vela capture list --stream --process Cursor --json
+vela capture show 6 --json
+vela capture compose -X POST --url https://api.example.com/v1/test -H "Content-Type: application/json" -d '{"ok":true}' --json
+vela capture diff 4 3 --json
+vela capture simulator install-ca --json
 vela capture mock add "*/v1/flags*" --body '{"beta":true}'
 
-# Traffic (live connections & history)
+# Traffic (live watch, connections & history)
+vela traffic watch --process curl --json
 vela traffic requests --process curl --json
 vela traffic history --days 7 --json
 
-# Self-update standalone CLI (with SHA-256 verification)
+# AI Agent Skill & Self-Update
+vela skill --install
 vela update --check --json
 vela update
 ```

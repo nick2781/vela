@@ -50,8 +50,8 @@
 - **菜单栏实时监控**：Retina 矢量托盘图标叠加 `R / G / D` 模式角标，可选双行 `KB/s` / `MB/s` 实时速率；点击任意活跃进程即可直达其连接详情。
 
 ### 2. 抓包与诊断（Inspect）—— HTTPS MITM、改写模拟与连通性检测
-- **桌面 & 手机 HTTPS 抓包（纯 Rust MITM）**：内置 `rcgen` + `rustls` 本地抓包代理，支持在顶栏或菜单栏（`⇧⌘C`）一键启停。手机扫码或访问 `http://vela.ca` 下载 `.crt` / `.cer` 根证书，支持本机 macOS 一键安装并信任根证书、一键接管本机系统代理捕获桌面 App 流量，以及按域名白名单精准解密（或一键 `解密全部 (*)`）。
-- **表格化请求与 Headers 检视器**：支持可拖动分栏、关键词与模式快捷筛选，结构化呈现 **Query**、**Request Headers**、**Response Headers** 键值表（点击整行即复制）、带行号与关键词搜索的 **Response / Request Body**（自动 gzip 解压与 JSON 格式化）及 **Raw HTTP** 原始报文，支持一键 **`Replay` 重放**、**一键转为 Mock**、`复制 URL`、`复制为 cURL` 与标准 **HAR 1.2** 导出。
+- **桌面、手机 & iOS 模拟器 HTTPS 抓包（纯 Rust MITM）**：内置 `rcgen` + `rustls` 本地抓包代理，支持顶栏或菜单栏（`⇧⌘C`）一键启停。手机扫码或访问 `http://vela.ca` 下载 `.crt` / `.cer` 根证书，支持本机 macOS 与运行中的 **Xcode iOS 模拟器**一键安装信任根证书、自动识别抓包来源的本机 App 进程，以及按域名白名单精准解密（或一键 `解密全部 (*)`）。
+- **SSE / WebSocket 流帧、JSON 树形折叠、Compose 与 Diff**：支持 **SSE (`text/event-stream`)** 与 **WebSocket** 逐帧捕获（`Frames` 视图）、交互式可折叠 **JSON 树形 / 文本**检视、内置 **Compose 编辑重放**、结构化 **Diff 差异对比**（Header 与 JSON 路径递归对比），以及一键 **`Replay`**、**转为 Mock**、`复制为 cURL` 与 **HAR 1.2** 导出。
 - **Map Local、Rewrite 与弱网模拟**：支持本地 Mock 响应、注入/修改请求与响应头、URL 重定向，以及按预设（`常规 4G`、`弱网 3G`、`高丢包移动网`）对全设备或指定手机 IP 模拟延迟、限速与丢包。
 - **连通性诊断（Connectivity）**：独立诊断页面，并排对比 **Proxy vs. Direct** 出口 IP、ASN 与归属地，支持指定任意策略组或节点测速、12 项分类服务连通性矩阵、自定义 URL 探测与一键复制诊断报告。
 
@@ -70,8 +70,9 @@
 在 **设置 → 命令行工具** 中一键将 `vela` 链接至 `PATH`，或直接从 [GitHub Releases](https://github.com/nick2781/vela/releases/latest) 下载独立的 `vela-cli-<version>-macos-<arch>` 命令行二进制。在终端、自动化脚本或 AI 编程助手中直接与运行中的 Vela 通信，全面支持 `--json` 结构化输出、不重复启动内核，并内置带 SHA-256 校验的 `vela update` 自更新能力：
 
 ```bash
-# 运行状态总览
+# 运行状态与环境体检
 vela status --json
+vela doctor --json
 
 # 分流与代理（模式、系统代理、TUN、策略、规则、DNS、连通性）
 vela route mode rule
@@ -81,18 +82,23 @@ vela route rule test example.com --json
 vela route dns query github.com --json
 vela route check --url https://api.github.com --json
 
-# 抓包与调试（HTTPS MITM、查看、重放、Mock、弱网）
+# 抓包与调试（HTTPS/SSE/WS、实时监听、Compose、Diff、Mock、iOS 模拟器 CA）
 vela capture on --takeover
-vela capture list --host api.example.com --status 500 --json
-vela capture show 4 --json
-vela capture replay 4 --json
+vela capture watch --host api.example.com --status 5xx --json
+vela capture list --stream --process Cursor --json
+vela capture show 6 --json
+vela capture compose -X POST --url https://api.example.com/v1/test -H "Content-Type: application/json" -d '{"ok":true}' --json
+vela capture diff 4 3 --json
+vela capture simulator install-ca --json
 vela capture mock add "*/v1/flags*" --body '{"beta":true}'
 
-# 流量分析（实时连接与历史统计）
+# 流量分析（实时流式监听、连接列表与历史统计）
+vela traffic watch --process curl --json
 vela traffic requests --process curl --json
 vela traffic history --days 7 --json
 
-# 独立 CLI 自更新（自动校验 SHA-256）
+# AI Agent Skill 一键安装与独立 CLI 自更新
+vela skill --install
 vela update --check --json
 vela update
 ```

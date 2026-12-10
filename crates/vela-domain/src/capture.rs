@@ -1,8 +1,131 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub const CAPTURE_CAPACITY: usize = 500;
 pub const MAX_CAPTURED_BODY_BYTES: usize = 256 * 1024;
+pub const MAX_CAPTURED_FRAMES: usize = 200;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamKind {
+    #[default]
+    None,
+    Sse,
+    WebSocket,
+}
+
+impl StreamKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Sse => "SSE",
+            Self::WebSocket => "WS",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameDirection {
+    #[default]
+    Inbound,
+    Outbound,
+    Event,
+}
+
+impl FrameDirection {
+    pub fn arrow(self) -> &'static str {
+        match self {
+            Self::Inbound => "↓",
+            Self::Outbound => "↑",
+            Self::Event => "⚡",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamFrame {
+    pub seq: u64,
+    pub offset_ms: u64,
+    pub direction: FrameDirection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_type: Option<String>,
+    pub opcode: String,
+    pub payload: String,
+    pub bytes: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimulatorDevice {
+    pub udid: String,
+    pub name: String,
+    pub runtime: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComposeRequest {
+    pub method: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<CaptureHeader>,
+    #[serde(default)]
+    pub body: String,
+}
+
+impl ComposeRequest {
+    pub fn from_exchange(ex: &CapturedExchange) -> Self {
+        Self {
+            method: if ex.method.eq_ignore_ascii_case("CONNECT") {
+                "GET".into()
+            } else {
+                ex.method.clone()
+            },
+            url: ex.url.clone(),
+            headers: ex
+                .request_headers
+                .iter()
+                .filter(|h| {
+                    !matches!(
+                        h.name.to_ascii_lowercase().as_str(),
+                        "host" | "content-length" | "proxy-connection" | "connection"
+                    )
+                })
+                .cloned()
+                .collect(),
+            body: ex.request_body.clone(),
+        }
+    }
+}
+
+pub fn parse_headers_text(raw: &str) -> Vec<CaptureHeader> {
+    raw.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                return None;
+            }
+            let (name, value) = trimmed.split_once(':')?;
+            let name = name.trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some(CaptureHeader {
+                name: name.to_owned(),
+                value: value.trim().to_owned(),
+            })
+        })
+        .collect()
+}
+
+pub fn format_headers_text(headers: &[CaptureHeader]) -> String {
+    headers
+        .iter()
+        .map(|h| format!("{}: {}", h.name, h.value))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureHeader {
@@ -43,6 +166,8 @@ pub struct CapturedExchange {
     pub started_at_ms: i64,
     pub local_time: String,
     pub client_ip: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_process: Option<String>,
     pub method: String,
     pub scheme: String,
     pub host: String,
@@ -57,10 +182,30 @@ pub struct CapturedExchange {
     pub request_bytes: usize,
     pub response_bytes: usize,
     pub action: CaptureAction,
+    #[serde(default)]
+    pub stream_kind: StreamKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<StreamFrame>,
     pub note: Option<String>,
 }
 
 impl CapturedExchange {
+    pub fn source_label(&self) -> String {
+        if let Some(proc_name) = self.client_process.as_deref()
+            && !proc_name.trim().is_empty()
+        {
+            return proc_name.to_owned();
+        }
+        if matches!(self.client_ip.as_str(), "127.0.0.1" | "::1" | "localhost") {
+            "This Mac".into()
+        } else {
+            self.client_ip.clone()
+        }
+    }
+
+    pub fn is_stream(&self) -> bool {
+        self.stream_kind != StreamKind::None || !self.frames.is_empty()
+    }
     pub fn to_curl(&self) -> String {
         let mut out = format!("curl -X {} {}", self.method, shell_quote(&self.url));
         for header in &self.request_headers {
@@ -376,6 +521,450 @@ pub fn host_matches_mitm(host: &str, patterns: &[String]) -> bool {
     })
 }
 
+/// Parse an SSE (`text/event-stream`) payload into structured frames.
+pub fn parse_sse_frames(raw: &str) -> Vec<StreamFrame> {
+    let mut frames = Vec::new();
+    let normalized = raw.replace("\r\n", "\n");
+    for block in normalized.split("\n\n") {
+        let trimmed = block.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut event_type: Option<String> = None;
+        let mut data_lines = Vec::new();
+        for line in trimmed.lines() {
+            if line.starts_with(':') {
+                continue;
+            }
+            if let Some(ev) = line.strip_prefix("event:") {
+                let ev = ev.trim();
+                if !ev.is_empty() {
+                    event_type = Some(ev.to_owned());
+                }
+            } else if let Some(data) = line.strip_prefix("data:") {
+                data_lines.push(data.strip_prefix(' ').unwrap_or(data));
+            }
+        }
+        if data_lines.is_empty() && event_type.is_none() {
+            continue;
+        }
+        let payload = data_lines.join("\n");
+        let bytes = payload.len();
+        frames.push(StreamFrame {
+            seq: (frames.len() + 1) as u64,
+            offset_ms: 0,
+            direction: FrameDirection::Event,
+            event_type: event_type.or_else(|| Some("message".into())),
+            opcode: "sse".into(),
+            payload,
+            bytes,
+        });
+        if frames.len() >= MAX_CAPTURED_FRAMES {
+            break;
+        }
+    }
+    frames
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiffKind {
+    Same,
+    Added,
+    Removed,
+    Changed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffEntry {
+    pub key: String,
+    pub kind: DiffKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExchangeDiff {
+    pub left_id: u64,
+    pub right_id: u64,
+    pub left_label: String,
+    pub right_label: String,
+    pub summary: Vec<DiffEntry>,
+    pub request_headers: Vec<DiffEntry>,
+    pub response_headers: Vec<DiffEntry>,
+    pub request_body: Vec<DiffEntry>,
+    pub response_body: Vec<DiffEntry>,
+}
+
+impl ExchangeDiff {
+    pub fn total_changes(&self) -> usize {
+        let count = |list: &[DiffEntry]| {
+            list.iter()
+                .filter(|item| item.kind != DiffKind::Same)
+                .count()
+        };
+        count(&self.summary)
+            + count(&self.request_headers)
+            + count(&self.response_headers)
+            + count(&self.request_body)
+            + count(&self.response_body)
+    }
+}
+
+pub fn diff_exchanges(left: &CapturedExchange, right: &CapturedExchange) -> ExchangeDiff {
+    let mut summary = Vec::new();
+    push_field_diff(&mut summary, "Method", &left.method, &right.method);
+    push_field_diff(&mut summary, "URL", &left.url, &right.url);
+    push_field_diff(
+        &mut summary,
+        "Status",
+        &left
+            .status
+            .map_or_else(|| "—".into(), |code| code.to_string()),
+        &right
+            .status
+            .map_or_else(|| "—".into(), |code| code.to_string()),
+    );
+    push_field_diff(
+        &mut summary,
+        "Duration",
+        &format!("{} ms", left.elapsed_ms),
+        &format!("{} ms", right.elapsed_ms),
+    );
+    push_field_diff(
+        &mut summary,
+        "Source",
+        &left.source_label(),
+        &right.source_label(),
+    );
+
+    ExchangeDiff {
+        left_id: left.id,
+        right_id: right.id,
+        left_label: format!("#{} {} {}", left.id, left.method, left.path),
+        right_label: format!("#{} {} {}", right.id, right.method, right.path),
+        summary,
+        request_headers: diff_headers(&left.request_headers, &right.request_headers),
+        response_headers: diff_headers(&left.response_headers, &right.response_headers),
+        request_body: diff_bodies(&left.request_body, &right.request_body),
+        response_body: diff_bodies(&left.response_body, &right.response_body),
+    }
+}
+
+fn push_field_diff(out: &mut Vec<DiffEntry>, key: &str, left: &str, right: &str) {
+    let kind = if left == right {
+        DiffKind::Same
+    } else {
+        DiffKind::Changed
+    };
+    out.push(DiffEntry {
+        key: key.to_owned(),
+        kind,
+        left: Some(left.to_owned()),
+        right: Some(right.to_owned()),
+    });
+}
+
+fn diff_headers(left: &[CaptureHeader], right: &[CaptureHeader]) -> Vec<DiffEntry> {
+    let mut left_map: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for h in left {
+        left_map.insert(
+            h.name.to_ascii_lowercase(),
+            (h.name.clone(), h.value.clone()),
+        );
+    }
+    let mut right_map: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for h in right {
+        right_map.insert(
+            h.name.to_ascii_lowercase(),
+            (h.name.clone(), h.value.clone()),
+        );
+    }
+    let keys: BTreeSet<String> = left_map.keys().chain(right_map.keys()).cloned().collect();
+    let mut out = Vec::new();
+    for key in keys {
+        match (left_map.get(&key), right_map.get(&key)) {
+            (Some((name, lv)), Some((_, rv))) => {
+                if lv != rv {
+                    out.push(DiffEntry {
+                        key: name.clone(),
+                        kind: DiffKind::Changed,
+                        left: Some(lv.clone()),
+                        right: Some(rv.clone()),
+                    });
+                }
+            }
+            (Some((name, lv)), None) => out.push(DiffEntry {
+                key: name.clone(),
+                kind: DiffKind::Removed,
+                left: Some(lv.clone()),
+                right: None,
+            }),
+            (None, Some((name, rv))) => out.push(DiffEntry {
+                key: name.clone(),
+                kind: DiffKind::Added,
+                left: None,
+                right: Some(rv.clone()),
+            }),
+            (None, None) => {}
+        }
+    }
+    out
+}
+
+fn diff_bodies(left: &str, right: &str) -> Vec<DiffEntry> {
+    if left.trim().is_empty() && right.trim().is_empty() {
+        return Vec::new();
+    }
+    if let (Ok(lv), Ok(rv)) = (
+        serde_json::from_str::<Value>(left.trim()),
+        serde_json::from_str::<Value>(right.trim()),
+    ) {
+        let mut out = Vec::new();
+        diff_json_values("$", &lv, &rv, &mut out);
+        return out;
+    }
+    let left_lines: Vec<&str> = left.lines().collect();
+    let right_lines: Vec<&str> = right.lines().collect();
+    let max_len = left_lines.len().max(right_lines.len()).min(200);
+    let mut out = Vec::new();
+    for idx in 0..max_len {
+        match (left_lines.get(idx), right_lines.get(idx)) {
+            (Some(l), Some(r)) if l != r => out.push(DiffEntry {
+                key: format!("line {}", idx + 1),
+                kind: DiffKind::Changed,
+                left: Some((*l).to_owned()),
+                right: Some((*r).to_owned()),
+            }),
+            (Some(l), None) => out.push(DiffEntry {
+                key: format!("line {}", idx + 1),
+                kind: DiffKind::Removed,
+                left: Some((*l).to_owned()),
+                right: None,
+            }),
+            (None, Some(r)) => out.push(DiffEntry {
+                key: format!("line {}", idx + 1),
+                kind: DiffKind::Added,
+                left: None,
+                right: Some((*r).to_owned()),
+            }),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn diff_json_values(path: &str, left: &Value, right: &Value, out: &mut Vec<DiffEntry>) {
+    if left == right || out.len() >= 200 {
+        return;
+    }
+    match (left, right) {
+        (Value::Object(lm), Value::Object(rm)) => {
+            let keys: BTreeSet<&String> = lm.keys().chain(rm.keys()).collect();
+            for key in keys {
+                let child_path = format!("{path}.{key}");
+                match (lm.get(key), rm.get(key)) {
+                    (Some(lv), Some(rv)) => diff_json_values(&child_path, lv, rv, out),
+                    (Some(lv), None) => out.push(DiffEntry {
+                        key: child_path,
+                        kind: DiffKind::Removed,
+                        left: Some(compact_json_preview(lv)),
+                        right: None,
+                    }),
+                    (None, Some(rv)) => out.push(DiffEntry {
+                        key: child_path,
+                        kind: DiffKind::Added,
+                        left: None,
+                        right: Some(compact_json_preview(rv)),
+                    }),
+                    (None, None) => {}
+                }
+            }
+        }
+        (Value::Array(la), Value::Array(ra)) => {
+            let max_len = la.len().max(ra.len());
+            for idx in 0..max_len {
+                let child_path = format!("{path}[{idx}]");
+                match (la.get(idx), ra.get(idx)) {
+                    (Some(lv), Some(rv)) => diff_json_values(&child_path, lv, rv, out),
+                    (Some(lv), None) => out.push(DiffEntry {
+                        key: child_path,
+                        kind: DiffKind::Removed,
+                        left: Some(compact_json_preview(lv)),
+                        right: None,
+                    }),
+                    (None, Some(rv)) => out.push(DiffEntry {
+                        key: child_path,
+                        kind: DiffKind::Added,
+                        left: None,
+                        right: Some(compact_json_preview(rv)),
+                    }),
+                    (None, None) => {}
+                }
+            }
+        }
+        _ => out.push(DiffEntry {
+            key: path.to_owned(),
+            kind: DiffKind::Changed,
+            left: Some(compact_json_preview(left)),
+            right: Some(compact_json_preview(right)),
+        }),
+    }
+}
+
+fn compact_json_preview(value: &Value) -> String {
+    let raw = serde_json::to_string(value).unwrap_or_default();
+    if raw.len() > 140 {
+        format!("{}…", raw.chars().take(139).collect::<String>())
+    } else {
+        raw
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsonValueKind {
+    Object,
+    Array,
+    String,
+    Number,
+    Bool,
+    Null,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JsonTreeRow {
+    pub path: String,
+    pub depth: usize,
+    pub key: Option<String>,
+    pub value_text: String,
+    pub collapsible: bool,
+    pub collapsed: bool,
+    pub value_kind: JsonValueKind,
+}
+
+/// Flatten a JSON document into interactive collapsible tree rows.
+/// Returns `None` if `raw` is not valid JSON.
+pub fn flatten_json_tree(raw: &str, collapsed: &HashSet<String>) -> Option<Vec<JsonTreeRow>> {
+    let trimmed = raw.trim();
+    if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
+        return None;
+    }
+    let val: Value = serde_json::from_str(trimmed).ok()?;
+    let mut rows = Vec::new();
+    flatten_json_node("$", 0, None, &val, collapsed, &mut rows);
+    Some(rows)
+}
+
+fn flatten_json_node(
+    path: &str,
+    depth: usize,
+    key: Option<String>,
+    val: &Value,
+    collapsed: &HashSet<String>,
+    rows: &mut Vec<JsonTreeRow>,
+) {
+    if rows.len() >= 400 {
+        return;
+    }
+    match val {
+        Value::Object(map) => {
+            let is_collapsed = collapsed.contains(path);
+            let count = map.len();
+            rows.push(JsonTreeRow {
+                path: path.to_owned(),
+                depth,
+                key,
+                value_text: if is_collapsed {
+                    format!("{{ … {count} keys }}")
+                } else if count == 0 {
+                    "{}".into()
+                } else {
+                    format!("{{ {count} }}")
+                },
+                collapsible: count > 0,
+                collapsed: is_collapsed,
+                value_kind: JsonValueKind::Object,
+            });
+            if !is_collapsed {
+                for (k, v) in map {
+                    let child_path = format!("{path}.{k}");
+                    flatten_json_node(&child_path, depth + 1, Some(k.clone()), v, collapsed, rows);
+                }
+            }
+        }
+        Value::Array(items) => {
+            let is_collapsed = collapsed.contains(path);
+            let count = items.len();
+            rows.push(JsonTreeRow {
+                path: path.to_owned(),
+                depth,
+                key,
+                value_text: if is_collapsed {
+                    format!("[ … {count} items ]")
+                } else if count == 0 {
+                    "[]".into()
+                } else {
+                    format!("[ {count} ]")
+                },
+                collapsible: count > 0,
+                collapsed: is_collapsed,
+                value_kind: JsonValueKind::Array,
+            });
+            if !is_collapsed {
+                for (idx, item) in items.iter().enumerate() {
+                    let child_path = format!("{path}[{idx}]");
+                    flatten_json_node(
+                        &child_path,
+                        depth + 1,
+                        Some(format!("[{idx}]")),
+                        item,
+                        collapsed,
+                        rows,
+                    );
+                }
+            }
+        }
+        Value::String(s) => rows.push(JsonTreeRow {
+            path: path.to_owned(),
+            depth,
+            key,
+            value_text: format!("{s:?}"),
+            collapsible: false,
+            collapsed: false,
+            value_kind: JsonValueKind::String,
+        }),
+        Value::Number(n) => rows.push(JsonTreeRow {
+            path: path.to_owned(),
+            depth,
+            key,
+            value_text: n.to_string(),
+            collapsible: false,
+            collapsed: false,
+            value_kind: JsonValueKind::Number,
+        }),
+        Value::Bool(b) => rows.push(JsonTreeRow {
+            path: path.to_owned(),
+            depth,
+            key,
+            value_text: b.to_string(),
+            collapsible: false,
+            collapsed: false,
+            value_kind: JsonValueKind::Bool,
+        }),
+        Value::Null => rows.push(JsonTreeRow {
+            path: path.to_owned(),
+            depth,
+            key,
+            value_text: "null".into(),
+            collapsible: false,
+            collapsed: false,
+            value_kind: JsonValueKind::Null,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,6 +983,7 @@ mod tests {
             started_at_ms: 1_700_000_000_000,
             local_time: "12:00:00".into(),
             client_ip: "192.168.1.42".into(),
+            client_process: Some("Cursor".into()),
             method: "POST".into(),
             scheme: "https".into(),
             host: "api.example.com".into(),
@@ -414,12 +1004,44 @@ mod tests {
             request_bytes: 11,
             response_bytes: 15,
             action: CaptureAction::Mitm,
+            stream_kind: StreamKind::None,
+            frames: Vec::new(),
             note: None,
         };
         let curl = ex.to_curl();
         assert!(curl.contains("curl -X POST 'https://api.example.com/v1/items'"));
         assert!(curl.contains("--data-raw '{\"ok\":true}'"));
         assert!(ex.formatted_response_body().contains('\n'));
+        assert_eq!(ex.source_label(), "Cursor");
+
+        let mut ex2 = ex.clone();
+        ex2.id = 2;
+        ex2.status = Some(500);
+        ex2.response_body = r#"{"items":[1,3],"error":"timeout"}"#.into();
+        let diff = diff_exchanges(&ex, &ex2);
+        assert!(diff.total_changes() >= 3);
+        assert!(
+            diff.response_body
+                .iter()
+                .any(|d| d.key == "$.items[1]" && d.kind == DiffKind::Changed)
+        );
+        assert!(
+            diff.response_body
+                .iter()
+                .any(|d| d.key == "$.error" && d.kind == DiffKind::Added)
+        );
+
+        let sse = parse_sse_frames("event: delta\ndata: {\"text\":\"hi\"}\n\ndata: [DONE]\n\n");
+        assert_eq!(sse.len(), 2);
+        assert_eq!(sse[0].event_type.as_deref(), Some("delta"));
+        assert_eq!(sse[1].payload, "[DONE]");
+
+        let mut collapsed = HashSet::new();
+        let expanded_rows = flatten_json_tree(&ex.response_body, &collapsed).unwrap_or_default();
+        assert_eq!(expanded_rows.len(), 4);
+        collapsed.insert("$.items".into());
+        let folded_rows = flatten_json_tree(&ex.response_body, &collapsed).unwrap_or_default();
+        assert_eq!(folded_rows.len(), 2);
 
         let har = export_har(&[ex]);
         let parsed: Value = serde_json::from_str(&har).unwrap_or_default();
