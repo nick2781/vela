@@ -138,12 +138,8 @@ mv -f "$staging/Vela.dmg" "$image"
 cat "$image.sha256"
 
 MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release -p vela-cli --bin vela-cli --target "$target"
-cli_stage="$staging/cli"
-mkdir -p "$cli_stage"
-install -m 755 "${CARGO_TARGET_DIR:-target}/$target/release/vela-cli" "$cli_stage/vela"
-codesign --force --sign "$identity" "$cli_stage/vela"
-cli_archive="$output/vela-$version-$core.tar.gz"
-COPYFILE_DISABLE=1 tar -C "$cli_stage" -czf "$staging/vela-cli.tar.gz" vela
-mv -f "$staging/vela-cli.tar.gz" "$cli_archive"
-(cd "$output" && shasum -a 256 "$(basename "$cli_archive")" > "$(basename "$cli_archive").sha256")
-cat "$cli_archive.sha256"
+cli_bin="$output/vela-$version-$core"
+install -m 755 "${CARGO_TARGET_DIR:-target}/$target/release/vela-cli" "$cli_bin"
+codesign --force --sign "$identity" "$cli_bin"
+(cd "$output" && shasum -a 256 "$(basename "$cli_bin")" > "$(basename "$cli_bin").sha256")
+cat "$cli_bin.sha256"

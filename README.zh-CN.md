@@ -67,7 +67,7 @@
 - **内置多标签配置编辑器**：同屏编辑基础 YAML、Merge 覆写与 JavaScript 覆写脚本，实时预览生效配置，保存前内核校验并在失败时自动保持原配置，支持只读迁移 Clash Verge Rev 配置。
 
 ### 5. AI-Friendly 命令行工具（`vela` CLI）
-在 **设置 → 命令行工具** 中一键将 `vela` 链接至 `PATH`，或直接从 [GitHub Releases](https://github.com/nick2781/vela/releases/latest) 下载独立的 `vela-<version>-macos-<arch>.tar.gz` 命令行二进制。在终端、自动化脚本或 AI 编程助手中直接与运行中的 Vela 通信，全面支持 `--json` 结构化输出、不重复启动内核，并内置带 SHA-256 校验的 `vela update` 自更新能力：
+在 **设置 → 命令行工具** 中一键将 `vela` 链接至 `PATH`，或直接从 [GitHub Releases](https://github.com/nick2781/vela/releases/latest) 下载独立的 `vela-<version>-macos-<arch>` 命令行二进制。在终端、自动化脚本或 AI 编程助手中直接与运行中的 Vela 通信，全面支持 `--json` 结构化输出、不重复启动内核，并内置带 SHA-256 校验的 `vela update` 自更新能力：
 
 ```bash
 # 运行状态总览
@@ -119,9 +119,9 @@ vela update
 
 ## 快速开始
 
-1. 前往 [GitHub Releases](https://github.com/nick2781/vela/releases/latest) 下载对应架构的 macOS 安装包（或独立 CLI 二进制包）：
-   - **Apple Silicon（M1 / M2 / M3 / M4）**：`Vela-<version>-macos-arm64.dmg` · 独立 CLI：`vela-<version>-macos-arm64.tar.gz`
-   - **Intel Mac**：`Vela-<version>-macos-x64.dmg` · 独立 CLI：`vela-<version>-macos-x64.tar.gz`
+1. 前往 [GitHub Releases](https://github.com/nick2781/vela/releases/latest) 下载对应架构的 macOS 安装包（或独立 CLI 二进制）：
+   - **Apple Silicon（M1 / M2 / M3 / M4）**：`Vela-<version>-macos-arm64.dmg` · 独立 CLI：`vela-<version>-macos-arm64`
+   - **Intel Mac**：`Vela-<version>-macos-x64.dmg` · 独立 CLI：`vela-<version>-macos-x64`
 2. 打开 DMG 并将 **Vela** 拖入 **Applications（应用程序）**，启动后内置分流内核会自动就绪。
 3. 在 **Profiles（配置）** 中导入本地 YAML 或远程配置，并在顶部栏或菜单栏开启 **System Proxy** 或 **TUN Mode** 即可开始捕获与分析流量。
 4. 按下 `⌘⇧D` 打开 **Vela Dashboard** 进行深度实时请求分析。

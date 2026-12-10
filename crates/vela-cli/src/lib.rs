@@ -7,7 +7,7 @@ use clap::{Subcommand, ValueEnum};
 use semver::Version;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use vela_runtime::ipc::send_ipc_request;
 
 const REPO_RELEASES_BASE: &str = "https://github.com/nick2781/vela/releases";
@@ -406,7 +406,7 @@ fn cli_asset_name(version: &str) -> Result<String> {
     )))]
     let suffix: &str = bail!("Self-update is currently supported on macOS (arm64 / x64).");
 
-    Ok(format!("vela-{version}-{suffix}.tar.gz"))
+    Ok(format!("vela-{version}-{suffix}"))
 }
 
 fn parse_sha256_file(contents: &str, expected_filename: &str) -> Option<String> {
@@ -468,12 +468,12 @@ async fn run_self_update(check_only: bool) -> Result<Value> {
     let update_available = latest_ver > current_ver;
     let asset_name = cli_asset_name(&latest_str)?;
     let sha_name = format!("{asset_name}.sha256");
-    let archive_url = format!("{REPO_RELEASES_BASE}/download/{tag_name}/{asset_name}");
+    let binary_url = format!("{REPO_RELEASES_BASE}/download/{tag_name}/{asset_name}");
     let sha_url = format!("{REPO_RELEASES_BASE}/download/{tag_name}/{sha_name}");
 
     if check_only || !update_available {
         let asset_available = no_redirect
-            .head(&archive_url)
+            .head(&binary_url)
             .send()
             .await
             .map(|r| r.status().is_success() || r.status().is_redirection())
@@ -516,45 +516,24 @@ async fn run_self_update(check_only: bool) -> Result<Value> {
     let expected_sha = parse_sha256_file(&expected_sha_raw, &asset_name)
         .context("invalid SHA-256 checksum file")?;
 
-    let archive_bytes = client
-        .get(&archive_url)
+    let binary_bytes = client
+        .get(&binary_url)
         .send()
         .await
-        .context("download CLI archive")?
+        .context("download CLI binary")?
         .error_for_status()
         .with_context(|| {
-            format!("release {tag_name} does not contain standalone CLI archive `{asset_name}`")
+            format!("release {tag_name} does not contain standalone CLI binary `{asset_name}`")
         })?
         .bytes()
         .await?;
 
-    let actual_sha = format!("{:x}", Sha256::digest(&archive_bytes));
+    let actual_sha = format!("{:x}", Sha256::digest(&binary_bytes));
     if actual_sha != expected_sha {
         bail!("SHA-256 mismatch for {asset_name}: expected {expected_sha}, got {actual_sha}");
     }
 
-    let staging = tempfile::tempdir().context("create staging directory")?;
-    let archive_path = staging.path().join(&asset_name);
-    std::fs::write(&archive_path, &archive_bytes)?;
-
-    let extract_dir = staging.path().join("extracted");
-    std::fs::create_dir_all(&extract_dir)?;
-    let status = tokio::process::Command::new("/usr/bin/tar")
-        .arg("-xzf")
-        .arg(&archive_path)
-        .arg("-C")
-        .arg(&extract_dir)
-        .status()
-        .await
-        .context("extract CLI archive")?;
-    if !status.success() {
-        bail!("failed to extract {asset_name}");
-    }
-
-    let new_bin = find_extracted_binary(&extract_dir)
-        .context("extracted archive does not contain `vela` binary")?;
-
-    replace_executable(&canonical_exe, &new_bin)?;
+    replace_executable_bytes(&canonical_exe, &binary_bytes)?;
 
     Ok(json!({
         "current": current_str,
@@ -568,22 +547,12 @@ async fn run_self_update(check_only: bool) -> Result<Value> {
     }))
 }
 
-fn find_extracted_binary(dir: &Path) -> Option<PathBuf> {
-    for candidate in ["vela", "vela-cli"] {
-        let p = dir.join(candidate);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
-}
-
-fn replace_executable(target: &Path, new_bin: &Path) -> Result<()> {
+fn replace_executable_bytes(target: &Path, binary_bytes: &[u8]) -> Result<()> {
     let parent = target
         .parent()
         .context("resolve parent directory of current executable")?;
     let staged = parent.join(format!(".vela-update-{}", std::process::id()));
-    std::fs::copy(new_bin, &staged).with_context(|| {
+    std::fs::write(&staged, binary_bytes).with_context(|| {
         format!(
             "cannot write updated binary into {} (check write permissions)",
             parent.display()
@@ -749,12 +718,12 @@ mod tests {
     #[test]
     fn parses_standard_sha256_checksum_file() {
         let digest = "a".repeat(64);
-        let content = format!("{digest}  vela-0.8.0-macos-arm64.tar.gz\n");
+        let content = format!("{digest}  vela-0.8.0-macos-arm64\n");
         assert_eq!(
-            parse_sha256_file(&content, "vela-0.8.0-macos-arm64.tar.gz").as_deref(),
+            parse_sha256_file(&content, "vela-0.8.0-macos-arm64").as_deref(),
             Some(digest.as_str())
         );
-        assert!(parse_sha256_file(&content, "other.tar.gz").is_none());
+        assert!(parse_sha256_file(&content, "other").is_none());
     }
 
     #[test]
