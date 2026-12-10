@@ -8738,18 +8738,17 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vela-app"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "clap",
  "gpui-kit",
- "serde",
- "serde_json",
  "sys-locale",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "url",
+ "vela-cli",
  "vela-domain",
  "vela-platform",
  "vela-runtime",
@@ -8757,8 +8756,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "vela-cli"
+version = "0.8.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "reqwest",
+ "semver",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "vela-runtime",
+]
+
+[[package]]
 name = "vela-config"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "boa_engine",
  "reqwest",
@@ -8773,7 +8787,7 @@ dependencies = [
 
 [[package]]
 name = "vela-domain"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -8782,7 +8796,7 @@ dependencies = [
 
 [[package]]
 name = "vela-mihomo"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "axum",
  "bytes",
@@ -8803,7 +8817,7 @@ dependencies = [
 
 [[package]]
 name = "vela-platform"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "block2 0.6.2",
  "image",
@@ -8820,7 +8834,7 @@ dependencies = [
 
 [[package]]
 name = "vela-runtime"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "flate2",
  "futures-util",
@@ -8848,7 +8862,7 @@ dependencies = [
 
 [[package]]
 name = "vela-service"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "clash_verge_service_ipc",
  "flate2",
@@ -8864,7 +8878,7 @@ dependencies = [
 
 [[package]]
 name = "vela-ui"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "gpui-kit",
  "vela-domain",

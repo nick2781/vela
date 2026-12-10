@@ -1,14 +1,19 @@
-//! AI-friendly CLI subcommands (`vela <status|route|capture|traffic> [--json]`).
+//! AI-friendly CLI subcommands (`vela <status|route|capture|traffic|update> [--json]`).
 //!
 //! Talks to the running Vela desktop instance over its private Unix domain socket
 //! (`vela-ctl.sock`) without initializing GPUI or spawning a second Mihomo core.
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use clap::{Subcommand, ValueEnum};
+use semver::Version;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use std::path::{Path, PathBuf};
 use vela_runtime::ipc::send_ipc_request;
 
+const REPO_RELEASES_BASE: &str = "https://github.com/nick2781/vela/releases";
+
 #[derive(Subcommand)]
-pub(crate) enum Command {
+pub enum Command {
     /// Show Vela status, active mode, ports, throughput, and capture state.
     Status,
     /// Control routing mode, system proxy, TUN, policies, rules, DNS, and connectivity checks.
@@ -26,10 +31,16 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: TrafficCmd,
     },
+    /// Check for updates or self-update the standalone `vela` CLI binary.
+    Update {
+        /// Only check if a newer release is available without modifying the binary.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[derive(Subcommand)]
-pub(crate) enum RouteCmd {
+pub enum RouteCmd {
     /// Switch outbound routing mode (rule, global, direct).
     Mode {
         #[arg(value_enum)]
@@ -72,7 +83,7 @@ pub(crate) enum RouteCmd {
 }
 
 #[derive(Subcommand)]
-pub(crate) enum TrafficCmd {
+pub enum TrafficCmd {
     /// List active or closed network connections.
     Requests {
         #[arg(long)]
@@ -95,7 +106,7 @@ pub(crate) enum TrafficCmd {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-pub(crate) enum ModeArg {
+pub enum ModeArg {
     Rule,
     Global,
     Direct,
@@ -112,7 +123,7 @@ impl ModeArg {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-pub(crate) enum ToggleArg {
+pub enum ToggleArg {
     On,
     Off,
 }
@@ -124,7 +135,7 @@ impl ToggleArg {
 }
 
 #[derive(Subcommand)]
-pub(crate) enum CaptureCmd {
+pub enum CaptureCmd {
     /// Start the HTTPS capture proxy.
     On {
         /// Optional listening port (default 9098).
@@ -178,7 +189,7 @@ pub(crate) enum CaptureCmd {
 }
 
 #[derive(Subcommand)]
-pub(crate) enum MockCmd {
+pub enum MockCmd {
     List,
     Add {
         pattern: String,
@@ -195,21 +206,21 @@ pub(crate) enum MockCmd {
 }
 
 #[derive(Subcommand)]
-pub(crate) enum MitmCmd {
+pub enum MitmCmd {
     List,
     Add { host: String },
     Remove { host: String },
 }
 
 #[derive(Subcommand)]
-pub(crate) enum PolicyCmd {
+pub enum PolicyCmd {
     List,
     Select { group: String, node: String },
     Test { name: Option<String> },
 }
 
 #[derive(Subcommand)]
-pub(crate) enum RuleCmd {
+pub enum RuleCmd {
     /// Preview which routing rule matches a domain or IP.
     Test { target: String },
     /// Add a quick Mihomo rule (e.g. "DOMAIN-SUFFIX,example.com,DIRECT") and reload.
@@ -217,7 +228,7 @@ pub(crate) enum RuleCmd {
 }
 
 #[derive(Subcommand)]
-pub(crate) enum DnsCmd {
+pub enum DnsCmd {
     Query {
         name: String,
         #[arg(long, default_value = "A")]
@@ -230,7 +241,7 @@ pub(crate) enum DnsCmd {
     },
 }
 
-pub(crate) fn run(command: Command, json_output: bool) -> Result<()> {
+pub fn run(command: Command, json_output: bool) -> Result<()> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -261,6 +272,11 @@ pub(crate) fn run(command: Command, json_output: bool) -> Result<()> {
 }
 
 async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
+    if let Command::Update { check } = command {
+        let data = run_self_update(check).await?;
+        return Ok(("update".to_owned(), data));
+    }
+
     let (op, params) = match command {
         Command::Status => ("status", json!({})),
         Command::Route { action } => match action {
@@ -362,9 +378,227 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
             ),
             TrafficCmd::History { days } => ("history", json!({ "days": days })),
         },
+        Command::Update { .. } => unreachable!(),
     };
     let data = send_ipc_request(op, params).await?;
     Ok((op.to_owned(), data))
+}
+
+fn parse_tag_from_release_url(url: &str) -> Option<String> {
+    let base = url.split(['?', '#']).next()?.trim_end_matches('/');
+    let (_, tag) = base.rsplit_once("/releases/tag/")?;
+    let tag = tag.trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.to_owned())
+    }
+}
+
+fn cli_asset_name(version: &str) -> Result<String> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let suffix = "macos-arm64";
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    let suffix = "macos-x64";
+    #[cfg(not(all(
+        target_os = "macos",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )))]
+    let suffix: &str = bail!("Self-update is currently supported on macOS (arm64 / x64).");
+
+    Ok(format!("vela-{version}-{suffix}.tar.gz"))
+}
+
+fn parse_sha256_file(contents: &str, expected_filename: &str) -> Option<String> {
+    for line in contents.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let filename = parts.next().map(|f| f.trim_start_matches('*'));
+        let matches = hash.len() == 64
+            && hash.chars().all(|c| c.is_ascii_hexdigit())
+            && (filename.is_none() || filename == Some(expected_filename));
+        if matches {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn is_bundled_in_app(exe: &Path) -> bool {
+    exe.to_string_lossy().contains(".app/Contents/MacOS")
+}
+
+async fn run_self_update(check_only: bool) -> Result<Value> {
+    let current_str = env!("CARGO_PKG_VERSION");
+    let current_ver = Version::parse(current_str)?;
+    let exe_path = std::env::current_exe().context("resolve current executable path")?;
+    let canonical_exe = std::fs::canonicalize(&exe_path).unwrap_or_else(|_| exe_path.clone());
+    let bundled = is_bundled_in_app(&canonical_exe);
+
+    let no_redirect = reqwest::Client::builder()
+        .user_agent(format!("vela-cli/{current_str}"))
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(20))
+        .build()?;
+    let client = reqwest::Client::builder()
+        .user_agent(format!("vela-cli/{current_str}"))
+        .timeout(std::time::Duration::from_secs(60))
+        .build()?;
+
+    let latest_url = format!("{REPO_RELEASES_BASE}/latest");
+    let latest_resp = no_redirect
+        .head(&latest_url)
+        .send()
+        .await
+        .context("check latest GitHub release")?;
+    let location = latest_resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .context("GitHub latest release did not return a redirect location")?;
+    let tag_name = parse_tag_from_release_url(location)
+        .with_context(|| format!("could not parse release tag from `{location}`"))?;
+    let release_url = format!("{REPO_RELEASES_BASE}/tag/{tag_name}");
+
+    let latest_str = tag_name.trim_start_matches('v').to_owned();
+    let latest_ver = Version::parse(&latest_str)
+        .with_context(|| format!("invalid release version: {tag_name}"))?;
+    let update_available = latest_ver > current_ver;
+    let asset_name = cli_asset_name(&latest_str)?;
+    let sha_name = format!("{asset_name}.sha256");
+    let archive_url = format!("{REPO_RELEASES_BASE}/download/{tag_name}/{asset_name}");
+    let sha_url = format!("{REPO_RELEASES_BASE}/download/{tag_name}/{sha_name}");
+
+    if check_only || !update_available {
+        let asset_available = no_redirect
+            .head(&archive_url)
+            .send()
+            .await
+            .map(|r| r.status().is_success() || r.status().is_redirection())
+            .unwrap_or(false);
+        return Ok(json!({
+            "current": current_str,
+            "latest": latest_str,
+            "update_available": update_available,
+            "updated": false,
+            "bundled_in_app": bundled,
+            "executable": canonical_exe,
+            "release_url": release_url,
+            "asset": asset_name,
+            "asset_available": asset_available,
+        }));
+    }
+
+    if bundled {
+        return Ok(json!({
+            "current": current_str,
+            "latest": latest_str,
+            "update_available": true,
+            "updated": false,
+            "bundled_in_app": true,
+            "executable": canonical_exe,
+            "release_url": release_url,
+            "message": "This `vela` CLI is linked to Vela.app. Update via Vela → Check for Updates, or download the standalone CLI binary.",
+        }));
+    }
+
+    let expected_sha_raw = client
+        .get(&sha_url)
+        .send()
+        .await
+        .context("download CLI checksum")?
+        .error_for_status()
+        .with_context(|| format!("release {tag_name} is missing checksum `{sha_name}`"))?
+        .text()
+        .await?;
+    let expected_sha = parse_sha256_file(&expected_sha_raw, &asset_name)
+        .context("invalid SHA-256 checksum file")?;
+
+    let archive_bytes = client
+        .get(&archive_url)
+        .send()
+        .await
+        .context("download CLI archive")?
+        .error_for_status()
+        .with_context(|| {
+            format!("release {tag_name} does not contain standalone CLI archive `{asset_name}`")
+        })?
+        .bytes()
+        .await?;
+
+    let actual_sha = format!("{:x}", Sha256::digest(&archive_bytes));
+    if actual_sha != expected_sha {
+        bail!("SHA-256 mismatch for {asset_name}: expected {expected_sha}, got {actual_sha}");
+    }
+
+    let staging = tempfile::tempdir().context("create staging directory")?;
+    let archive_path = staging.path().join(&asset_name);
+    std::fs::write(&archive_path, &archive_bytes)?;
+
+    let extract_dir = staging.path().join("extracted");
+    std::fs::create_dir_all(&extract_dir)?;
+    let status = tokio::process::Command::new("/usr/bin/tar")
+        .arg("-xzf")
+        .arg(&archive_path)
+        .arg("-C")
+        .arg(&extract_dir)
+        .status()
+        .await
+        .context("extract CLI archive")?;
+    if !status.success() {
+        bail!("failed to extract {asset_name}");
+    }
+
+    let new_bin = find_extracted_binary(&extract_dir)
+        .context("extracted archive does not contain `vela` binary")?;
+
+    replace_executable(&canonical_exe, &new_bin)?;
+
+    Ok(json!({
+        "current": current_str,
+        "latest": latest_str,
+        "update_available": true,
+        "updated": true,
+        "bundled_in_app": false,
+        "executable": canonical_exe,
+        "sha256": actual_sha,
+        "release_url": release_url,
+    }))
+}
+
+fn find_extracted_binary(dir: &Path) -> Option<PathBuf> {
+    for candidate in ["vela", "vela-cli"] {
+        let p = dir.join(candidate);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn replace_executable(target: &Path, new_bin: &Path) -> Result<()> {
+    let parent = target
+        .parent()
+        .context("resolve parent directory of current executable")?;
+    let staged = parent.join(format!(".vela-update-{}", std::process::id()));
+    std::fs::copy(new_bin, &staged).with_context(|| {
+        format!(
+            "cannot write updated binary into {} (check write permissions)",
+            parent.display()
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
+    }
+    if let Err(err) = std::fs::rename(&staged, target) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(err).with_context(|| format!("replace {}", target.display()));
+    }
+    Ok(())
 }
 
 fn print_human(op: &str, data: &Value) {
@@ -390,6 +624,25 @@ fn print_human(op: &str, data: &Value) {
                     .unwrap_or("-"),
                 data["capture"]["buffered"].as_u64().unwrap_or(0),
             );
+        }
+        "update" => {
+            let current = data["current"].as_str().unwrap_or("?");
+            let latest = data["latest"].as_str().unwrap_or("?");
+            if data["updated"].as_bool().unwrap_or(false) {
+                println!(
+                    "Updated vela CLI: v{current} -> v{latest} ({})",
+                    data["executable"].as_str().unwrap_or("")
+                );
+            } else if let Some(msg) = data["message"].as_str() {
+                println!("Update available: v{current} -> v{latest}\n{msg}");
+            } else if data["update_available"].as_bool().unwrap_or(false) {
+                println!(
+                    "Update available: v{current} -> v{latest} ({})",
+                    data["release_url"].as_str().unwrap_or("")
+                );
+            } else {
+                println!("vela CLI v{current} is up to date.");
+            }
         }
         "capture.list" => {
             if let Some(items) = data["items"].as_array() {
@@ -486,5 +739,46 @@ fn print_human(op: &str, data: &Value) {
                 println!("{pretty}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_standard_sha256_checksum_file() {
+        let digest = "a".repeat(64);
+        let content = format!("{digest}  vela-0.8.0-macos-arm64.tar.gz\n");
+        assert_eq!(
+            parse_sha256_file(&content, "vela-0.8.0-macos-arm64.tar.gz").as_deref(),
+            Some(digest.as_str())
+        );
+        assert!(parse_sha256_file(&content, "other.tar.gz").is_none());
+    }
+
+    #[test]
+    fn parses_release_tag_from_redirect_location() {
+        assert_eq!(
+            parse_tag_from_release_url("https://github.com/nick2781/vela/releases/tag/v0.8.0")
+                .as_deref(),
+            Some("v0.8.0")
+        );
+        assert_eq!(
+            parse_tag_from_release_url(
+                "https://github.com/nick2781/vela/releases/tag/v0.8.0/?foo=bar"
+            )
+            .as_deref(),
+            Some("v0.8.0")
+        );
+        assert!(parse_tag_from_release_url("https://github.com/nick2781/vela/releases").is_none());
+    }
+
+    #[test]
+    fn detects_app_bundled_executable_paths() {
+        assert!(is_bundled_in_app(Path::new(
+            "/Applications/Vela.app/Contents/MacOS/vela"
+        )));
+        assert!(!is_bundled_in_app(Path::new("/usr/local/bin/vela")));
     }
 }

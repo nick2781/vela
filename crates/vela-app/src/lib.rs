@@ -1,6 +1,5 @@
 extern crate gpui_kit as gpui;
 
-mod cli;
 mod subscription_link;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod tray;
@@ -65,7 +64,7 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
-    command: Option<cli::Command>,
+    command: Option<vela_cli::Command>,
 }
 
 actions!(
@@ -469,7 +468,7 @@ fn run_standalone_dashboard(cli: Cli) -> Result<()> {
 pub fn run(default_dashboard: bool) -> Result<()> {
     let cli = Cli::parse();
     if let Some(command) = cli.command {
-        return cli::run(command, cli.json);
+        return vela_cli::run(command, cli.json);
     }
     #[cfg(target_os = "macos")]
     if let Some(stage) = &cli.apply_update_dir {

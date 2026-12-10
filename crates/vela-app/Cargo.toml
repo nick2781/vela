@@ -19,6 +19,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+vela-cli.workspace = true
 vela-runtime.workspace = true
 vela-domain.workspace = true
 vela-platform.workspace = true
@@ -28,8 +29,6 @@ anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 clap.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 sys-locale.workspace = true
 tokio.workspace = true
 url.workspace = true

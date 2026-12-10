@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "GPL-3.0-or-later"
@@ -16,6 +16,7 @@ vela-service = { path = "crates/vela-service" }
 vela-config = { path = "crates/vela-config" }
 vela-platform = { path = "crates/vela-platform" }
 vela-runtime = { path = "crates/vela-runtime" }
+vela-cli = { path = "crates/vela-cli" }
 vela-ui = { path = "crates/vela-ui" }
 gpui-kit = { version = "0.13.0", features = ["tree-sitter-yaml", "tree-sitter-javascript"] }
 anyhow = "1"
