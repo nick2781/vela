@@ -1,4 +1,4 @@
-use super::{Locale, Text, card, column, data_text, error_text, muted, row, t};
+use super::{Locale, Text, column, data_text, error_text, muted, row, t};
 use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
@@ -54,52 +54,67 @@ impl Render for EgressView {
         let state = self.stores.settings.read(cx).snapshot.clone();
         let sharing = state.lan_proxy.is_some();
         let stores = self.stores.clone();
-        let mut panel = card(cx).p_4().gap_3().flex_none().child(
-            row()
-                .justify_between()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(15.))
-                        .child(t(locale, Text::Egress)),
-                )
-                .child(
-                    row()
-                        .child(
-                            Button::new("lan-share")
-                                .small()
-                                .ghost()
-                                .icon(IconName::QrCode)
-                                .label(t(
-                                    locale,
-                                    if sharing {
-                                        Text::LanStop
-                                    } else {
-                                        Text::LanStart
-                                    },
-                                ))
-                                .disabled(state.busy || !state.connected)
-                                .on_click(move |_, _, cx| {
-                                    stores.send(AppCommand::SetLanSharing(!sharing), cx)
-                                }),
-                        )
-                        .child(
-                            Button::new("check-egress")
-                                .small()
-                                .icon(IconName::Radar)
-                                .label(t(
-                                    locale,
-                                    if self.pending {
-                                        Text::Working
-                                    } else {
-                                        Text::CheckEgress
-                                    },
-                                ))
-                                .disabled(self.pending || !state.connected)
-                                .on_click(cx.listener(|view, _, _, cx| view.check(cx))),
-                        ),
-                ),
-        );
+        let mut panel = column()
+            .w_full()
+            .gap_3()
+            .flex_none()
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(14.5))
+                            .child(t(locale, Text::Egress)),
+                    )
+                    .child(
+                        row()
+                            .flex_none()
+                            .gap_2()
+                            .child(
+                                Button::new("lan-share")
+                                    .small()
+                                    .ghost()
+                                    .icon(IconName::QrCode)
+                                    .label(t(
+                                        locale,
+                                        if sharing {
+                                            Text::LanStop
+                                        } else {
+                                            Text::LanStart
+                                        },
+                                    ))
+                                    .disabled(state.busy || !state.connected)
+                                    .on_click(move |_, _, cx| {
+                                        stores.send(AppCommand::SetLanSharing(!sharing), cx)
+                                    }),
+                            )
+                            .child(
+                                Button::new("check-egress")
+                                    .small()
+                                    .icon(IconName::Radar)
+                                    .label(t(
+                                        locale,
+                                        if self.pending {
+                                            Text::Working
+                                        } else {
+                                            Text::CheckEgress
+                                        },
+                                    ))
+                                    .disabled(self.pending || !state.connected)
+                                    .on_click(cx.listener(|view, _, _, cx| view.check(cx))),
+                            ),
+                    ),
+            )
+            .child(
+                muted(t(locale, Text::EgressHint), cx)
+                    .w_full()
+                    .text_size(px(12.5)),
+            );
         if let Some(proxy) = &state.lan_proxy {
             panel = panel.child(
                 lan_details(proxy, locale, cx)
@@ -147,10 +162,12 @@ fn lan_details(proxy: &LanProxy, locale: Locale, cx: &App) -> Div {
     let url = proxy.url();
     row()
         .items_start()
-        .p_2()
+        .p_3()
         .gap_3()
         .rounded(px(6.))
-        .bg(cx.theme().muted)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().group_box)
         .child(div().flex_none().child(code))
         .child(
             column()
@@ -260,8 +277,10 @@ fn report_result(report: &EgressReport, locale: Locale, cx: &App) -> Div {
                 .p_3()
                 .min_w(px(140.))
                 .flex_1()
-                .rounded(px(8.))
-                .bg(cx.theme().muted)
+                .rounded(px(6.))
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().group_box)
                 .child(
                     div()
                         .text_size(px(13.5))

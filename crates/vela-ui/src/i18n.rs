@@ -220,6 +220,7 @@ labels! {
     DataHint => ("Independent Vela storage · VELA_HOME supported", "独立 Vela 数据目录 · 支持 VELA_HOME"),
     OpenDataDirectory => ("Open Data Folder", "打开数据目录"),
     Egress => ("Exit IP & Service Access", "出口 IP 与服务检测"),
+    ExitLan => ("Exit & LAN", "出口与共享"),
     CheckEgress => ("Run Check", "开始检测"),
     EgressHint => ("Checks run through Vela's mixed proxy. Service results describe endpoint responses. Playback and account access depend on the service.", "通过 Vela 代理执行检测。服务状态对应端点响应，播放与账号权限取决于各服务。"),
     ExitAddress => ("Exit IP", "出口 IP"),

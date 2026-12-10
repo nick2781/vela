@@ -404,7 +404,9 @@ pub(super) fn segment_group(cx: &App) -> Div {
     row()
         .gap_0p5()
         .p(px(2.))
-        .rounded(px(8.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(cx.theme().border)
         .bg(cx.theme().tab_bar_segmented)
 }
 
@@ -421,7 +423,11 @@ pub(super) fn segment_control(cx: &App, selected: bool) -> ButtonCustomVariant {
         } else {
             theme.tab_foreground
         })
-        .hover_foreground(theme.foreground)
+        .hover_foreground(if selected {
+            theme.tab_active_foreground
+        } else {
+            theme.foreground
+        })
         .hover(if selected {
             theme.tab_active
         } else {

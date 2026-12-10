@@ -380,7 +380,7 @@ impl DashboardWindow {
             .gap_0()
             .border_1()
             .border_color(cx.theme().border)
-            .rounded(px(9.))
+            .rounded(px(6.))
             .overflow_hidden()
             .bg(cx.theme().group_box)
             .child(
@@ -478,7 +478,7 @@ fn rank_row(cx: &App) -> Div {
         .px_3()
         .h(px(40.))
         .border_b_1()
-        .border_color(cx.theme().border)
+        .border_color(cx.theme().table_row_border)
 }
 
 struct DashboardStatus {
@@ -565,7 +565,7 @@ impl Render for DashboardWindow {
                 .clone()
         });
         let theme = cx.theme().clone();
-        let mut nav_tabs = row().h_full().gap_1().items_center();
+        let mut nav_tabs = row().h_full().gap_3().items_center();
         for (index, (tab, label)) in DashboardTab::ALL.into_iter().enumerate() {
             let selected = self.tab == tab;
             let tab_variant = ButtonCustomVariant::new(cx)
@@ -581,7 +581,11 @@ impl Render for DashboardWindow {
                 } else {
                     theme.list_hover
                 })
-                .active(theme.list_hover);
+                .active(if selected {
+                    theme.transparent
+                } else {
+                    theme.list_hover
+                });
             nav_tabs = nav_tabs.child(
                 div()
                     .h_full()
@@ -591,14 +595,14 @@ impl Render for DashboardWindow {
                     .child(
                         Button::new(("dashboard-tab", index))
                             .small()
-                            .h(px(30.))
-                            .px_2p5()
-                            .rounded(px(6.))
-                            .text_size(px(14.))
+                            .h(px(34.))
+                            .px_1()
+                            .rounded(px(4.))
+                            .text_size(px(13.5))
                             .font_weight(if selected {
                                 FontWeight::SEMIBOLD
                             } else {
-                                FontWeight::MEDIUM
+                                FontWeight::NORMAL
                             })
                             .custom(tab_variant)
                             .label(t(locale, label))
@@ -621,8 +625,8 @@ impl Render for DashboardWindow {
                         slot.child(
                             div()
                                 .absolute()
-                                .left_2()
-                                .right_2()
+                                .left_0()
+                                .right_0()
                                 .bottom_0()
                                 .h(px(2.))
                                 .rounded_full()
@@ -670,7 +674,7 @@ impl Render for DashboardWindow {
                         .px_2()
                         .flex()
                         .items_center()
-                        .rounded(px(7.))
+                        .rounded(px(6.))
                         .bg(theme.group_box)
                         .border_1()
                         .border_color(theme.border)

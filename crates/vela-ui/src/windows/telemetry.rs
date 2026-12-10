@@ -1,6 +1,5 @@
 use super::{
-    Locale, Text, appearance::segment_control, bytes, card, column, data_text, row, t,
-    tabular_figures,
+    Locale, Text, appearance::segment_control, bytes, column, data_text, row, t, tabular_figures,
 };
 use crate::stores::AppStores;
 use gpui_kit::{
@@ -78,14 +77,6 @@ fn metric(value: &str, label: Text, icon: IconName, color: Hsla, locale: Locale,
         )
 }
 
-fn shade(color: Hsla, opacity: f32) -> Background {
-    linear_gradient(
-        180.,
-        linear_color_stop(color.opacity(opacity), 0.),
-        linear_color_stop(color.opacity(0.01), 1.),
-    )
-}
-
 fn time_ago(seconds: usize, locale: Locale) -> String {
     if seconds == 0 {
         return t(locale, Text::Now).into();
@@ -109,11 +100,10 @@ impl Render for TelemetryPanel {
         let mut metrics = row()
             .w_full()
             .gap_0()
-            .py_0p5()
-            .bg(cx.theme().muted)
-            .border_1()
-            .border_color(cx.theme().border.opacity(0.75))
-            .rounded(px(8.));
+            .py_1()
+            .border_t_1()
+            .border_b_1()
+            .border_color(cx.theme().border);
         for (index, (value, label, icon, color)) in [
             (
                 rate(data.traffic.download),
@@ -174,12 +164,16 @@ impl Render for TelemetryPanel {
             .x(|point| point.0.clone())
             .y(|point| point.1 as f64)
             .stroke(download)
-            .fill(shade(download, 0.30))
+            .fill(download.opacity(if cx.theme().mode.is_dark() {
+                0.055
+            } else {
+                0.035
+            }))
             .linear()
             .name(t(locale, Text::Download))
             .y(|point| point.2 as f64)
             .stroke(upload)
-            .fill(shade(upload, 0.18))
+            .fill(cx.theme().transparent)
             .linear()
             .name(t(locale, Text::Upload))
             .y_domain(0., ceiling as f64)
@@ -197,10 +191,10 @@ impl Render for TelemetryPanel {
         let mut ranges = row()
             .gap_0()
             .p(px(2.))
-            .rounded(px(7.))
+            .rounded(px(6.))
             .border_1()
-            .border_color(cx.theme().border.opacity(0.75))
-            .bg(cx.theme().muted);
+            .border_color(cx.theme().border)
+            .bg(cx.theme().tab_bar_segmented);
         for (seconds, label) in [(60, Text::OneMinute), (300, Text::FiveMinutes)] {
             let selected = seconds == self.seconds;
             ranges = ranges.child(
@@ -234,10 +228,12 @@ impl Render for TelemetryPanel {
                     .text_color(upload),
             );
 
-        card(cx)
-            .p_4()
+        column()
+            .pb_3()
             .gap_3()
             .flex_shrink_0()
+            .border_b_1()
+            .border_color(cx.theme().border)
             .child(
                 row()
                     .flex_wrap()

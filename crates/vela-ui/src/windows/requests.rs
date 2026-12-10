@@ -731,6 +731,8 @@ impl Columns {
         .h(px(38.))
         .flex_none()
         .text_size(px(14.5))
+        .border_b_1()
+        .border_color(theme.table_row_border)
         .bg(background)
         .when(selected, |row| {
             row.child(
