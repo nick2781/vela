@@ -1,5 +1,7 @@
 use super::profile_editor::SaveProfileDocument;
-use super::{MainWindow, Page, muted, open_about, open_dashboard, open_update_check};
+use super::{
+    MainWindow, Page, muted, open_about, open_dashboard, open_shortcuts, open_update_check,
+};
 use crate::{
     i18n::{Locale, Text, t},
     stores::AppStores,
@@ -15,7 +17,7 @@ use gpui_kit::{
 use std::rc::Rc;
 use vela_domain::{AppCommand, OutboundMode};
 
-actions!(vela, [OpenPalette, OpenConnectivityTool]);
+actions!(vela, [OpenPalette, OpenConnectivityTool, OpenShortcuts]);
 
 #[derive(Action, Clone, PartialEq)]
 #[action(namespace = vela, no_json)]
@@ -54,19 +56,37 @@ pub fn install_shortcuts(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx:
                 .map(|(key, page)| KeyBinding::new(key, NavigatePage(page), None)),
         ),
     );
-    cx.bind_keys([KeyBinding::new(
-        if cfg!(target_os = "macos") {
-            "cmd-s"
-        } else {
-            "ctrl-s"
-        },
-        SaveProfileDocument,
-        None,
-    )]);
+    cx.bind_keys([
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-s"
+            } else {
+                "ctrl-s"
+            },
+            SaveProfileDocument,
+            None,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-/"
+            } else {
+                "ctrl-/"
+            },
+            OpenShortcuts,
+            None,
+        ),
+    ]);
     cx.on_action(|_: &OpenPalette, cx| {
         if let Some(active) = crate::stores::active_window(cx).or_else(|| cx.active_window()) {
             cx.defer(move |cx| {
                 let _ = active.update(cx, |_, window, cx| open(window, cx));
+            });
+        }
+    });
+    cx.on_action(|_: &OpenShortcuts, cx| {
+        if let Some(active) = crate::stores::active_window(cx).or_else(|| cx.active_window()) {
+            cx.defer(move |cx| {
+                let _ = active.update(cx, |_, window, cx| open_shortcuts(window, cx));
             });
         }
     });
@@ -114,6 +134,7 @@ pub fn install_shortcuts(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx:
 enum Choice {
     Page(Page),
     Dashboard,
+    Shortcuts,
     CheckForUpdates,
     AboutVela,
     SystemProxy,
@@ -132,6 +153,10 @@ impl Choice {
             }
             Self::Dashboard => {
                 open_dashboard(cx);
+                return;
+            }
+            Self::Shortcuts => {
+                open_shortcuts(window, cx);
                 return;
             }
             Self::CheckForUpdates => {
@@ -209,6 +234,17 @@ fn entries(stores: &AppStores, locale: Locale, cx: &App) -> Vec<Entry> {
             IconName::Gauge,
             Choice::Dashboard,
         ),
+        Entry::new(
+            locale,
+            &[Text::KeyboardShortcuts],
+            IconName::Command,
+            Choice::Shortcuts,
+        )
+        .detail(if cfg!(target_os = "macos") {
+            "⌘/"
+        } else {
+            "Ctrl+/"
+        }),
         Entry::new(
             locale,
             &[Text::CheckForUpdates],

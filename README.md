@@ -5,6 +5,14 @@
 <h1 align="center">Vela</h1>
 
 <p align="center">
+  <a href="https://github.com/nick2781/vela/releases/latest"><img src="https://img.shields.io/github/v/release/nick2781/vela?style=flat-square&color=0a84ff" height="20" alt="Latest Release" /></a>
+  <a href="https://github.com/nick2781/vela/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/nick2781/vela/ci.yml?style=flat-square&label=CI" height="20" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/macOS-arm64%20%7C%20x64-111827?style=flat-square&logo=apple&logoColor=white" height="20" alt="macOS arm64 | x64" />
+  <img src="https://img.shields.io/badge/Rust-GPUI-dea584?style=flat-square&logo=rust&logoColor=white" height="20" alt="Rust + GPUI" />
+  <img src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square" height="20" alt="GPL-3.0-or-later" />
+</p>
+
+<p align="center">
   <strong>Native Desktop Network Toolbox &amp; Real-Time Traffic Analyzer</strong>
 </p>
 
@@ -17,6 +25,14 @@
   <a href="https://github.com/nick2781/vela/releases">Release Notes</a> ·
   <a href="docs/SPEC.md">Architecture</a> ·
   <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/activity-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/activity-light.png" />
+    <img src="docs/screenshots/activity-light.png" width="100%" alt="Vela Activity Overview" />
+  </picture>
 </p>
 
 > **Active Development**: Vela is under active development and evolving rapidly. Signed macOS releases (Apple Silicon & Intel) are ready for daily use — covering traffic analysis, local/mobile HTTPS capture & rewriting, connectivity diagnostics, and Mihomo routing — while additional deep analysis capabilities and full Windows desktop support remain in active development.
@@ -50,12 +66,30 @@ Modern desktop and mobile apps generate hundreds of background connections every
 - **Menu Bar Live Monitor**: Unobtrusive Retina vector tray icon with `R / G / D` mode badge and optional dual-line `KB/s` / `MB/s` rates. Click any active process to jump directly to its connections.
 
 ### 2. Inspect — HTTPS MITM Capture, Debugging & Diagnostics
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/capture-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/capture-light.png" />
+    <img src="docs/screenshots/capture-light.png" width="100%" alt="Vela Capture & MITM Inspector" />
+  </picture>
+</p>
+
 - **Local, Mobile & iOS Simulator HTTPS Capture (Pure Rust MITM)**: Built-in `rcgen` + `rustls` capture proxy toggled right from the top bar or menu bar (`⇧⌘C`). Scan the QR code or visit `http://vela.ca` on iOS/Android to download the Root CA (`.crt` / `.cer`), install & trust the Root CA on your Mac or running **Xcode iOS Simulators** in one click, attribute local captures to their source Mac app/process, and control decryption via a safe domain allowlist (or one-click `Decrypt All (*)`).
 - **SSE / WebSocket Streams, JSON Tree, Breakpoints, Compose & Diff**: Resizable split view with **SSE (`text/event-stream`)** and **WebSocket** frame capture (`Frames` tab), **GraphQL `operationName`** badges, structured **Cookies**, **Form Data**, and inline **Image** previews, interactive collapsible **JSON Tree / Pretty** viewer, live **Breakpoints** (pause & modify requests/responses), inline **Compose (Edit & Replay)** editor, structured **Diff**, global **Privacy** redaction toggle, one-click redacted diagnostic **Bundle**, and **HAR 1.2** import/export.
 - **Map Local, Rewrite Groups & Weak Network Simulation**: Mock API responses locally, inject/override headers or URL redirects organized into one-click toggleable **Rule Groups** with JSON import/export, and throttle bandwidth/latency/packet loss (`Fast 4G`, `Slow 3G`, `Lossy Mobile`) globally or scoped to a single mobile device IP.
 - **Connectivity Diagnostics**: Dedicated diagnostic workspace comparing **Proxy vs. Direct** exit IP, ASN, and geolocation, testing any specific policy group or node, checking 12 categorized services, probing custom URLs, and copying structured diagnostic reports.
 
 ### 3. Independent Vela Dashboard (`⌘⇧D`)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/dashboard-light.png" />
+    <img src="docs/screenshots/dashboard-light.png" width="100%" alt="Independent Vela Dashboard" />
+  </picture>
+</p>
+
 - **Dedicated App & Dock Presence**: Runs with its own Dock icon (`Vela Dashboard`) and independent window lifecycle — featuring **Recent**, **Active**, **Capture**, **Traffic**, **DNS & cache**, and **Logs** tabs.
 - **15 Customizable, Drag-Reorderable Columns**: Toggle **Outbound**, **Rule Payload**, **Total Traffic**, **Inbound**, **Dest IP**, **Source**, and more, and drag any column header to reorder with automatic persistence.
 - **Protocol Classification & Structured Filtering**: Automatically tags **HTTPS**, **HTTP**, **QUIC**, **DNS**, **TCP**, and **UDP** traffic with structured queries (`host:`, `process:`, `rule:`, `policy:`) and instant stream pause.
@@ -125,6 +159,7 @@ vela update
 | `⇧⌘D` | Open / Focus independent **Vela Dashboard** |
 | `⇧⌘P` / `⇧⌘T` / `⇧⌘C` | Toggle **System Proxy** / **TUN Mode** / **Capture Proxy** |
 | `⌘,` | Open Settings |
+| `⌘/` | Open Keyboard Shortcuts reference |
 | `⌘W` | Close active window (Vela stays running quietly in the menu bar / tray) |
 
 - **Cross-Platform Rust + GPUI Foundation**: Single native codebase targeting macOS today and expanding to Windows.
@@ -139,7 +174,7 @@ vela update
    - **Apple Silicon (M1 / M2 / M3 / M4)**: `Vela-<version>-macos-arm64.dmg` · CLI only: `vela-cli-<version>-macos-arm64`
    - **Intel Mac**: `Vela-<version>-macos-x64.dmg` · CLI only: `vela-cli-<version>-macos-x64`
 2. Open the DMG and drag **Vela** into **Applications**. The routing engine is bundled and starts automatically.
-3. Add a configuration in **Profiles** (local YAML or remote URL), then enable **System Proxy** or **TUN Mode** from the top bar or menu bar to start capturing and analyzing traffic.
+3. Start local or mobile HTTPS debugging immediately from **Capture & MITM** (no routing profile required), or import a local YAML / remote URL in **Profiles** and enable **System Proxy** or **TUN Mode** from the top bar or menu bar.
 4. Press `⌘⇧D` to launch **Vela Dashboard** for deep live request inspection.
 
 ---

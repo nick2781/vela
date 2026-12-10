@@ -8,6 +8,7 @@ use gpui_kit::{
     component::{
         ActiveTheme, Disableable, Icon, InteractiveElementExt as _, Selectable, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
+        menu::{DropdownMenu as _, PopupMenuItem},
         switch::Switch,
         theme::{Theme, ThemeMode, ThemeRegistry},
     },
@@ -75,6 +76,19 @@ pub(super) fn desktop_controls(
         ("English", LanguagePreference::En),
         ("简体中文", LanguagePreference::ZhCn),
     ];
+    let current_theme = themes
+        .iter()
+        .find(|(_, mode)| *mode == settings.theme)
+        .map_or(t(locale, Text::MatchSystem), |(label, _)| *label);
+    let current_language = languages
+        .iter()
+        .find(|(_, lang)| *lang == settings.language)
+        .map_or(t(locale, Text::MatchSystem), |(label, _)| *label);
+    let selected_theme = settings.theme;
+    let selected_language = settings.language;
+    let theme_stores = stores.clone();
+    let lang_stores = stores.clone();
+
     let mut panel = card(cx)
         .gap_2()
         .child(
@@ -85,36 +99,82 @@ pub(super) fn desktop_controls(
         .child(
             column()
                 .gap_0()
-                .child(setting_row(t(locale, Text::AppearanceMode), cx).child(
-                    row().gap_1().children(themes.into_iter().enumerate().map(
-                        |(i, (label, mode))| {
-                            setting_button(
-                                ("desktop-theme", i),
-                                label,
-                                settings.theme == mode,
-                                DesktopSetting::Theme(mode),
-                                stores,
-                                cx,
+                .child(
+                    setting_row(t(locale, Text::AppearanceMode), cx).child(
+                        Button::new("desktop-theme-dropdown")
+                            .small()
+                            .outline()
+                            .h(height::CONTROL_SM)
+                            .min_w(px(136.))
+                            .rounded(radius::CONTROL)
+                            .child(
+                                row()
+                                    .w_full()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(current_theme)
+                                    .child(
+                                        Icon::new(IconName::ChevronDown)
+                                            .size(px(13.))
+                                            .text_color(cx.theme().muted_foreground),
+                                    ),
                             )
-                        },
-                    )),
-                ))
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                themes.into_iter().fold(menu, |menu, (label, mode)| {
+                                    let stores = theme_stores.clone();
+                                    menu.item(
+                                        PopupMenuItem::new(label)
+                                            .checked(selected_theme == mode)
+                                            .on_click(move |_, _, cx| {
+                                                stores.send(
+                                                    AppCommand::UpdateDesktop(
+                                                        DesktopSetting::Theme(mode),
+                                                    ),
+                                                    cx,
+                                                )
+                                            }),
+                                    )
+                                })
+                            }),
+                    ),
+                )
                 .child(
                     setting_row(t(locale, Text::InterfaceLanguage), cx).child(
-                        row()
-                            .gap_1()
-                            .children(languages.into_iter().enumerate().map(
-                                |(i, (label, language))| {
-                                    setting_button(
-                                        ("desktop-language", i),
-                                        label,
-                                        settings.language == language,
-                                        DesktopSetting::Language(language),
-                                        stores,
-                                        cx,
+                        Button::new("desktop-language-dropdown")
+                            .small()
+                            .outline()
+                            .h(height::CONTROL_SM)
+                            .min_w(px(136.))
+                            .rounded(radius::CONTROL)
+                            .child(
+                                row()
+                                    .w_full()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(current_language)
+                                    .child(
+                                        Icon::new(IconName::ChevronDown)
+                                            .size(px(13.))
+                                            .text_color(cx.theme().muted_foreground),
+                                    ),
+                            )
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                languages.into_iter().fold(menu, |menu, (label, language)| {
+                                    let stores = lang_stores.clone();
+                                    menu.item(
+                                        PopupMenuItem::new(label)
+                                            .checked(selected_language == language)
+                                            .on_click(move |_, _, cx| {
+                                                stores.send(
+                                                    AppCommand::UpdateDesktop(
+                                                        DesktopSetting::Language(language),
+                                                    ),
+                                                    cx,
+                                                )
+                                            }),
                                     )
-                                },
-                            )),
+                                })
+                            }),
                     ),
                 ),
         );
@@ -490,23 +550,6 @@ pub(super) fn service_controls(
         section = section.child(muted(t(locale, Text::ServiceCoreOutdated), cx));
     }
     section
-}
-
-fn setting_button(
-    id: impl Into<ElementId>,
-    label: &'static str,
-    selected: bool,
-    setting: DesktopSetting,
-    stores: &AppStores,
-    cx: &App,
-) -> Button {
-    let stores = stores.clone();
-    Button::new(id)
-        .small()
-        .label(label)
-        .selected(selected)
-        .custom(control(cx, selected, cx.theme().accent_foreground))
-        .on_click(move |_, _, cx| stores.send(AppCommand::UpdateDesktop(setting), cx))
 }
 
 pub(super) fn segment_group(cx: &App) -> Div {

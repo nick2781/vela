@@ -5,6 +5,14 @@
 <h1 align="center">Vela</h1>
 
 <p align="center">
+  <a href="https://github.com/nick2781/vela/releases/latest"><img src="https://img.shields.io/github/v/release/nick2781/vela?style=flat-square&color=0a84ff" height="20" alt="Latest Release" /></a>
+  <a href="https://github.com/nick2781/vela/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/nick2781/vela/ci.yml?style=flat-square&label=CI" height="20" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/macOS-arm64%20%7C%20x64-111827?style=flat-square&logo=apple&logoColor=white" height="20" alt="macOS arm64 | x64" />
+  <img src="https://img.shields.io/badge/Rust-GPUI-dea584?style=flat-square&logo=rust&logoColor=white" height="20" alt="Rust + GPUI" />
+  <img src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square" height="20" alt="GPL-3.0-or-later" />
+</p>
+
+<p align="center">
   <strong>原生桌面网络工具箱与实时流量分析器</strong>
 </p>
 
@@ -17,6 +25,14 @@
   <a href="https://github.com/nick2781/vela/releases">更新日志</a> ·
   <a href="docs/SPEC.md">架构文档</a> ·
   <a href="README.md">English</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/activity-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/activity-light.png" />
+    <img src="docs/screenshots/activity-light.png" width="100%" alt="Vela Activity 实时流量概览" />
+  </picture>
 </p>
 
 > **正在积极开发中**：Vela 目前仍处于快速迭代阶段。macOS（Apple Silicon 与 Intel）签名版已可用于日常使用，覆盖流量分析、桌面/手机 HTTPS 抓包与改写、连通性诊断及 Mihomo 规则分流；更多深度分析能力与完整的 Windows 桌面端支持仍在持续完善中。
@@ -50,12 +66,30 @@
 - **菜单栏实时监控**：Retina 矢量托盘图标叠加 `R / G / D` 模式角标，可选双行 `KB/s` / `MB/s` 实时速率；点击任意活跃进程即可直达其连接详情。
 
 ### 2. 抓包与诊断（Inspect）—— HTTPS MITM、改写模拟与连通性检测
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/capture-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/capture-light.png" />
+    <img src="docs/screenshots/capture-light.png" width="100%" alt="Vela Capture & MITM 抓包与解密工作台" />
+  </picture>
+</p>
+
 - **桌面、手机 & iOS 模拟器 HTTPS 抓包（纯 Rust MITM）**：内置 `rcgen` + `rustls` 本地抓包代理，支持顶栏或菜单栏（`⇧⌘C`）一键启停。手机扫码或访问 `http://vela.ca` 下载 `.crt` / `.cer` 根证书，支持本机 macOS 与运行中的 **Xcode iOS 模拟器**一键安装信任根证书、自动识别抓包来源的本机 App 进程，以及按域名白名单精准解密（或一键 `解密全部 (*)`）。
 - **SSE / WebSocket 流帧、JSON 树形、断点拦截、Compose 与 Diff**：支持 **SSE (`text/event-stream`)** 与 **WebSocket** 逐帧捕获（`Frames` 视图）、**GraphQL `operationName`** 自动识别、结构化 **Cookies** / **Form Data** 表格与内联**图片预览**、交互式可折叠 **JSON 树形**、实时 **Breakpoints 断点拦截改写**、内置 **Compose 编辑重放**、结构化 **Diff**、全局 **Privacy 脱敏模式**、一键复制脱敏诊断 **Bundle** 与 **HAR 1.2** 导入导出。
 - **Map Local、规则分组与弱网模拟**：支持本地 Mock 响应、请求/响应头改写与 URL 重定向，支持按**分组（Rule Groups）**一键启停整组规则及 JSON 导入导出，以及按预设对全设备或指定手机 IP 模拟延迟、限速与丢包。
 - **连通性诊断（Connectivity）**：独立诊断页面，并排对比 **Proxy vs. Direct** 出口 IP、ASN 与归属地，支持指定任意策略组或节点测速、12 项分类服务连通性矩阵、自定义 URL 探测与一键复制诊断报告。
 
 ### 3. 独立 Vela Dashboard（`⌘⇧D`）
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/dashboard-light.png" />
+    <img src="docs/screenshots/dashboard-light.png" width="100%" alt="Vela Dashboard 独立实时监控窗口" />
+  </picture>
+</p>
+
 - **专属应用与 Dock 图标**：独立进程运行并拥有专属 Dock 图标（`Vela Dashboard`），集成 **Recent**、**Active**、**Capture**、**Traffic**、**DNS & cache** 与 **Logs** 视图。
 - **15 列自由开关与拖拽排序**：自由勾选**出站节点**、**规则匹配内容**、**总流量**、**入站方式**、**目标 IP**、**来源地址**等列，直接拖拽表头调整顺序并自动记忆。
 - **协议识别与结构化检索**：自动高亮 **HTTPS**、**HTTP**、**QUIC**、**DNS**、**TCP**、**UDP** 标签，支持 `host:`、`process:`、`rule:`、`policy:` 检索与一键暂停流式刷新。
@@ -125,6 +159,7 @@ vela update
 | `⇧⌘D` | 打开 / 聚焦独立 **Vela Dashboard** |
 | `⇧⌘P` / `⇧⌘T` / `⇧⌘C` | 快速切换 **系统代理** / **TUN 模式** / **抓包代理** |
 | `⌘,` | 打开设置 |
+| `⌘/` | 打开快捷键速查弹窗 |
 | `⌘W` | 关闭当前窗口（Vela 继续常驻菜单栏 / 托盘运行） |
 
 - **跨平台 Rust + GPUI 原生底座**：单一原生代码库，当前优先交付 macOS 体验并持续推进 Windows 平台完善。
@@ -139,7 +174,7 @@ vela update
    - **Apple Silicon（M1 / M2 / M3 / M4）**：`Vela-<version>-macos-arm64.dmg` · 独立 CLI：`vela-cli-<version>-macos-arm64`
    - **Intel Mac**：`Vela-<version>-macos-x64.dmg` · 独立 CLI：`vela-cli-<version>-macos-x64`
 2. 打开 DMG 并将 **Vela** 拖入 **Applications（应用程序）**，启动后内置分流内核会自动就绪。
-3. 在 **Profiles（配置）** 中导入本地 YAML 或远程配置，并在顶部栏或菜单栏开启 **System Proxy** 或 **TUN Mode** 即可开始捕获与分析流量。
+3. 无需导入任何订阅即可直接在 **Capture & MITM** 开启本机或手机 HTTPS 抓包调试；若需要规则分流，可在 **Profiles（配置）** 中导入本地 YAML 或远程配置，并在顶部栏或菜单栏开启 **System Proxy** 或 **TUN Mode**。
 4. 按下 `⌘⇧D` 打开 **Vela Dashboard** 进行深度实时请求分析。
 
 ---

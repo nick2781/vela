@@ -460,6 +460,9 @@ fn run_standalone_dashboard(cli: Cli) -> Result<()> {
         } else {
             open_dashboard(cx);
         }
+        if cli.mock {
+            apply_mock_preview_overrides(None, cx);
+        }
         cx.activate(true);
     });
     Ok(())
@@ -728,6 +731,9 @@ pub fn run(default_dashboard: bool) -> Result<()> {
             tracing::info!("main window opened");
             if !cli.smoke_test {
                 result.store(true, Ordering::Relaxed);
+                if cli.mock {
+                    cx.update(|cx| apply_mock_preview_overrides(Some(&main), cx));
+                }
             }
             if cli.smoke_test {
                 cx.update(open_dashboard);
@@ -901,6 +907,54 @@ pub fn run(default_dashboard: bool) -> Result<()> {
         "application startup or native smoke failed"
     );
     Ok(())
+}
+
+fn apply_mock_preview_overrides(main: Option<&Entity<MainWindow>>, cx: &mut App) {
+    let stores = cx.global::<AppStores>().clone();
+    if let Ok(theme) = std::env::var("VELA_MOCK_THEME") {
+        let pref = match theme.trim().to_ascii_lowercase().as_str() {
+            "light" => Some(vela_domain::ThemePreference::Light),
+            "dark" => Some(vela_domain::ThemePreference::Dark),
+            _ => None,
+        };
+        if let Some(pref) = pref {
+            stores.send(
+                vela_domain::AppCommand::UpdateDesktop(vela_domain::DesktopSetting::Theme(pref)),
+                cx,
+            );
+        }
+    }
+    if let Ok(lang) = std::env::var("VELA_MOCK_LOCALE") {
+        let pref = match lang.trim().to_ascii_lowercase().as_str() {
+            "en" | "english" => Some(vela_domain::LanguagePreference::En),
+            "zh" | "zh-cn" => Some(vela_domain::LanguagePreference::ZhCn),
+            _ => None,
+        };
+        if let Some(pref) = pref {
+            stores.send(
+                vela_domain::AppCommand::UpdateDesktop(vela_domain::DesktopSetting::Language(pref)),
+                cx,
+            );
+        }
+    }
+    if let (Some(main), Ok(page)) = (main, std::env::var("VELA_MOCK_PAGE")) {
+        let target = match page.trim().to_ascii_lowercase().as_str() {
+            "overview" | "activity" => Some(Page::Overview),
+            "requests" => Some(Page::Requests),
+            "history" => Some(Page::History),
+            "capture" => Some(Page::Capture),
+            "connectivity" => Some(Page::Connectivity),
+            "policy" => Some(Page::Policy),
+            "rules" => Some(Page::Rules),
+            "profiles" => Some(Page::Profiles),
+            "logs" => Some(Page::Logs),
+            "settings" => Some(Page::Settings),
+            _ => None,
+        };
+        if let Some(target) = target {
+            main.update(cx, |view, cx| view.navigate(target, cx));
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]

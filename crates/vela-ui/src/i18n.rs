@@ -208,7 +208,7 @@ labels! {
     LightTheme => ("Light", "浅色"),
     DarkTheme => ("Dark", "深色"),
     AppearanceMode => ("Theme", "主题"),
-    InterfaceLanguage => ("Interface language", "界面语言"),
+    InterfaceLanguage => ("Language", "语言"),
     KeepRunning => ("Keep Vela running when the main window closes", "关闭主窗口后继续运行 Vela"),
     MenuBarRates => ("Show transfer rates in the menu bar", "在菜单栏显示实时速率"),
     HideDock => ("Hide Vela in the Dock when closed", "关闭主窗口后隐藏 Dock 图标"),
@@ -518,6 +518,11 @@ labels! {
     ExportRulesJson => ("Export JSON", "导出规则"),
     ImportRulesJson => ("Import JSON", "导入规则"),
     StartCaptureNow => ("Start Capturing This Mac", "一键开启本机抓包"),
+    KeyboardShortcuts => ("Keyboard Shortcuts", "快捷键速查"),
+    OnboardingTitle => ("Get Started with Vela", "快速开始使用 Vela"),
+    OnboardingHint => ("Inspect HTTPS, SSE & WebSocket traffic right away without any subscription, or import a Mihomo profile for smart routing.", "无需任何代理订阅即可直接开启本机/手机 HTTPS、SSE 与 WebSocket 抓包调试，或导入 Mihomo 配置开启智能分流。"),
+    OnboardingCaptureAction => ("Start HTTPS Capture", "直接开启 HTTPS 抓包"),
+    OnboardingProfileAction => ("Import Profile", "导入分流配置"),
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 use super::{
-    Text, bytes, card, column, data_text, egress::EgressView, muted, open_dashboard,
-    open_process_dashboard, process_icon, rate, row, segment_group, segment_tab, status_dot, t,
+    Page, Text, bytes, card, column, data_text, egress::EgressView, muted, open_dashboard,
+    open_process_dashboard, palette::NavigatePage, process_icon, rate, row, segment_group,
+    segment_tab, status_dot, t,
 };
 use crate::{stores::AppStores, tokens::text};
 use gpui_kit::{
@@ -44,6 +45,7 @@ pub(super) struct ActivityView {
     egress: Entity<EgressView>,
     rank_tab: RankTab,
     window_seconds: usize,
+    onboarding_dismissed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -62,6 +64,7 @@ impl ActivityView {
             egress,
             rank_tab: RankTab::Process,
             window_seconds: 60,
+            onboarding_dismissed: false,
             _subscriptions: subscriptions,
         }
     }
@@ -755,9 +758,79 @@ impl Render for ActivityView {
                     .child(self.egress.clone()),
             );
 
+        let show_onboarding =
+            !self.onboarding_dismissed && profiles.profiles.is_empty() && !settings.mock;
+        let onboarding_card = show_onboarding.then(|| {
+            let cap_stores = self.stores.clone();
+            let cap_cfg = self.stores.capture.read(cx).0.config.clone();
+            card(cx)
+                .w_full()
+                .p_4()
+                .gap_2p5()
+                .border_color(theme.primary.opacity(0.35))
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(t(locale, Text::OnboardingTitle)),
+                        )
+                        .child(
+                            Button::new("dismiss-onboarding")
+                                .xsmall()
+                                .ghost()
+                                .icon(IconName::CircleX)
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.onboarding_dismissed = true;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(muted(t(locale, Text::OnboardingHint), cx))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .gap_2()
+                        .pt_1()
+                        .child(
+                            Button::new("onboarding-start-capture")
+                                .small()
+                                .primary()
+                                .icon(IconName::Bug)
+                                .label(t(locale, Text::OnboardingCaptureAction))
+                                .on_click(move |_, window, cx| {
+                                    let mut next = cap_cfg.clone();
+                                    next.enabled = true;
+                                    next.mitm_enabled = true;
+                                    next.takeover_system_proxy = true;
+                                    cap_stores.update_capture_config(next, cx);
+                                    window
+                                        .dispatch_action(Box::new(NavigatePage(Page::Capture)), cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("onboarding-import-profile")
+                                .small()
+                                .outline()
+                                .icon(IconName::FileText)
+                                .label(t(locale, Text::OnboardingProfileAction))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(NavigatePage(Page::Profiles)),
+                                        cx,
+                                    );
+                                }),
+                        ),
+                )
+        });
+
         column()
             .w_full()
             .gap_3p5()
+            .when_some(onboarding_card, |col, card_el| col.child(card_el))
             .child(hero_card)
             .child(mid_row)
             .child(bottom_row)

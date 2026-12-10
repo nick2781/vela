@@ -2,6 +2,15 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [1.0.1] - 2026-12-10
+### Added
+- **First-Run Onboarding Card**: Dismissible quick-start card on **Activity** when no profiles are configured yet, letting users jump directly into **Start HTTPS Capture** (no subscription required) or **Import Profile**.
+- **Keyboard Shortcuts Reference (`⌘/`)**: Grouped keyboard shortcut cheat-sheet dialog accessible via `⌘/`, the `⌘K` Command Palette, and **Settings**.
+- **Light & Dark README Showcase**: Real Retina Light/Dark screenshots of **Activity**, **Capture & MITM**, and **Vela Dashboard** with automatic theme-aware `<picture>` switching and status badges in `README.md` and `README.zh-CN.md`.
+
+### Changed
+- **Settings → Appearance**: Replaced flat Theme and Language buttons with clean macOS-style dropdown menus and shortened `"Interface language"` to **`"Language"`** (`"语言"`).
+
 ## [1.0.0] - 2026-12-10
 ### Added
 - **Interactive Breakpoints**: Pause matching HTTP/HTTPS requests or responses live in the proxy, edit Status/URL/Headers/Body in place, and resume or abort (`Capture & MITM → Breakpoints` & `vela capture breakpoint`).

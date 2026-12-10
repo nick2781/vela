@@ -5,6 +5,7 @@ use gpui_kit::{
         ActiveTheme, Disableable, WindowExt,
         button::{Button, ButtonVariants},
     },
+    prelude::FluentBuilder as _,
     *,
 };
 use std::sync::{Arc, LazyLock};
@@ -65,6 +66,130 @@ pub fn open_about(window: &mut Window, cx: &mut App) {
                         ),
                 ),
         )
+    });
+}
+
+pub fn open_shortcuts(window: &mut Window, cx: &mut App) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    let locale = cx.global::<AppStores>().locale(cx);
+    let sections: [(&str, Vec<(&str, &str)>); 3] = [
+        (
+            if locale == Locale::ZhCn {
+                "导航与面板"
+            } else {
+                "Navigation"
+            },
+            vec![
+                ("⌘K", t(locale, Text::CommandPalette)),
+                (
+                    "⌘1 – ⌘9",
+                    if locale == Locale::ZhCn {
+                        "快速切换侧边栏页面"
+                    } else {
+                        "Switch sidebar pages"
+                    },
+                ),
+                ("⌘,", t(locale, Text::Settings)),
+                ("⌘/", t(locale, Text::KeyboardShortcuts)),
+                (
+                    "⌘S",
+                    if locale == Locale::ZhCn {
+                        "保存当前配置编辑"
+                    } else {
+                        "Save profile document"
+                    },
+                ),
+            ],
+        ),
+        (
+            if locale == Locale::ZhCn {
+                "窗口与托盘"
+            } else {
+                "Windows & Menu Bar"
+            },
+            vec![
+                ("⌘O", t(locale, Text::OpenMain)),
+                ("⇧⌘D", t(locale, Text::Dashboard)),
+                (
+                    "⌘W",
+                    if locale == Locale::ZhCn {
+                        "关闭窗口（继续常驻菜单栏）"
+                    } else {
+                        "Close window (stay in menu bar)"
+                    },
+                ),
+                ("⌘Q", t(locale, Text::Quit)),
+            ],
+        ),
+        (
+            if locale == Locale::ZhCn {
+                "快捷开关"
+            } else {
+                "Quick Toggles"
+            },
+            vec![
+                ("⇧⌘P", t(locale, Text::SystemProxy)),
+                ("⇧⌘T", t(locale, Text::Tun)),
+                ("⇧⌘C", t(locale, Text::CaptureProxy)),
+            ],
+        ),
+    ];
+
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let theme = cx.theme();
+        let mut body = column().w_full().gap_4().py_2();
+        for (title, items) in &sections {
+            let mut list = column()
+                .w_full()
+                .gap_0()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .overflow_hidden();
+            let last = items.len().saturating_sub(1);
+            for (idx, (keys, label)) in items.iter().enumerate() {
+                list = list.child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .px_3()
+                        .py_2()
+                        .when(idx < last, |r| {
+                            r.border_b_1().border_color(theme.border.opacity(0.5))
+                        })
+                        .child(div().text_size(px(13.5)).child((*label).to_owned()))
+                        .child(
+                            data_text((*keys).to_owned(), cx)
+                                .px_2()
+                                .py(px(2.))
+                                .rounded(px(5.))
+                                .bg(theme.muted)
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground),
+                        ),
+                );
+            }
+            body = body.child(
+                column()
+                    .w_full()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child(title.to_uppercase()),
+                    )
+                    .child(list),
+            );
+        }
+        dialog
+            .w(px(460.))
+            .title(t(locale, Text::KeyboardShortcuts))
+            .child(body)
     });
 }
 

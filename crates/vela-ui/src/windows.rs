@@ -15,7 +15,7 @@ mod profile_editor;
 mod requests;
 mod rule_management;
 mod telemetry;
-pub use app_info::{RestartForAppUpdate, open_about, open_update_check};
+pub use app_info::{RestartForAppUpdate, open_about, open_shortcuts, open_update_check};
 pub use appearance::install_appearance;
 pub(crate) use appearance::{apply_theme, apply_theme_preference};
 pub use dashboard::{
@@ -1516,19 +1516,41 @@ impl Render for PageView {
                         cx,
                     ))
                     .child(
-                        card(cx).child(
+                        card(cx).p_4().child(
                             row()
                                 .justify_between()
+                                .gap_2()
                                 .child(
                                     data_text(app_info::version_label(locale), cx)
                                         .text_sm()
                                         .text_color(cx.theme().muted_foreground),
                                 )
                                 .child(
-                                    Button::new("check-app-updates")
-                                        .small()
-                                        .label(t(locale, Text::CheckForUpdates))
-                                        .on_click(|_, window, cx| open_update_check(window, cx)),
+                                    row()
+                                        .gap_1p5()
+                                        .child(
+                                            Button::new("open-keyboard-shortcuts")
+                                                .small()
+                                                .ghost()
+                                                .rounded(radius::CONTROL)
+                                                .label(format!(
+                                                    "{} (⌘/)",
+                                                    t(locale, Text::KeyboardShortcuts)
+                                                ))
+                                                .on_click(|_, window, cx| {
+                                                    open_shortcuts(window, cx)
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new("check-app-updates")
+                                                .small()
+                                                .outline()
+                                                .rounded(radius::CONTROL)
+                                                .label(t(locale, Text::CheckForUpdates))
+                                                .on_click(|_, window, cx| {
+                                                    open_update_check(window, cx)
+                                                }),
+                                        ),
                                 ),
                         ),
                     )
