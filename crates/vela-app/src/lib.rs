@@ -1,5 +1,6 @@
 extern crate gpui_kit as gpui;
 
+mod cli;
 mod subscription_link;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod tray;
@@ -60,6 +61,11 @@ struct Cli {
     #[cfg(target_os = "macos")]
     #[arg(long, hide = true, requires = "apply_update_dir")]
     update_version: Option<String>,
+    /// Output machine-readable JSON (for CLI subcommands & AI agents).
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Option<cli::Command>,
 }
 
 actions!(
@@ -71,7 +77,10 @@ actions!(
         Settings,
         AboutVela,
         CheckForUpdates,
-        OpenMainWindow
+        OpenMainWindow,
+        ToggleSystemProxy,
+        ToggleTunMode,
+        ToggleCaptureProxy
     ]
 );
 #[cfg(target_os = "macos")]
@@ -459,6 +468,9 @@ fn run_standalone_dashboard(cli: Cli) -> Result<()> {
 
 pub fn run(default_dashboard: bool) -> Result<()> {
     let cli = Cli::parse();
+    if let Some(command) = cli.command {
+        return cli::run(command, cli.json);
+    }
     #[cfg(target_os = "macos")]
     if let Some(stage) = &cli.apply_update_dir {
         vela_runtime::finish_app_update(
@@ -550,6 +562,28 @@ pub fn run(default_dashboard: bool) -> Result<()> {
         cx.on_action(|_: &RestartForAppUpdate, cx| request_quit(cx));
         cx.on_action(|_: &Dashboard, cx| cx.defer(open_dashboard));
         cx.on_action(|_: &OpenMainWindow, cx| cx.defer(show_main));
+        cx.on_action(|_: &ToggleSystemProxy, cx| {
+            let stores = cx.global::<AppStores>().clone();
+            let snapshot = &stores.settings.read(cx).snapshot;
+            if !snapshot.busy && (snapshot.connected || snapshot.system_proxy) {
+                let next = !snapshot.system_proxy;
+                stores.send(vela_domain::AppCommand::SetSystemProxy(next), cx);
+            }
+        });
+        cx.on_action(|_: &ToggleTunMode, cx| {
+            let stores = cx.global::<AppStores>().clone();
+            let snapshot = &stores.settings.read(cx).snapshot;
+            if snapshot.can_toggle_tun() {
+                let next = !snapshot.tun;
+                stores.send(vela_domain::AppCommand::SetTun(next), cx);
+            }
+        });
+        cx.on_action(|_: &ToggleCaptureProxy, cx| {
+            let stores = cx.global::<AppStores>().clone();
+            let mut next = stores.capture.read(cx).0.config.clone();
+            next.enabled = !next.enabled;
+            stores.update_capture_config(next, cx);
+        });
         cx.on_action(|_: &Settings, cx| {
             cx.defer(|cx| show_main_menu(MainMenuAction::Settings, cx));
         });
@@ -594,6 +628,42 @@ pub fn run(default_dashboard: bool) -> Result<()> {
                     "ctrl-w"
                 },
                 CloseWindow,
+                None,
+            ),
+            KeyBinding::new(
+                if cfg!(target_os = "macos") {
+                    "cmd-o"
+                } else {
+                    "ctrl-o"
+                },
+                OpenMainWindow,
+                None,
+            ),
+            KeyBinding::new(
+                if cfg!(target_os = "macos") {
+                    "cmd-shift-p"
+                } else {
+                    "ctrl-shift-p"
+                },
+                ToggleSystemProxy,
+                None,
+            ),
+            KeyBinding::new(
+                if cfg!(target_os = "macos") {
+                    "cmd-shift-t"
+                } else {
+                    "ctrl-shift-t"
+                },
+                ToggleTunMode,
+                None,
+            ),
+            KeyBinding::new(
+                if cfg!(target_os = "macos") {
+                    "cmd-shift-c"
+                } else {
+                    "ctrl-shift-c"
+                },
+                ToggleCaptureProxy,
                 None,
             ),
             KeyBinding::new(

@@ -279,6 +279,61 @@ pub(super) fn proxy_guard_controls(
         ))
 }
 
+pub(super) fn cli_controls(stores: &AppStores, locale: Locale, cx: &App) -> Div {
+    let installed = stores.runtime.cli_install_status();
+    let runtime = stores.runtime.clone();
+    let status_text = installed
+        .as_ref()
+        .map(|p| format!("Installed: {}  ·  Try: vela status --json", p.display()))
+        .unwrap_or_else(|| "Not linked in PATH yet  ·  vela status --json".to_owned());
+    let install_label = if installed.is_some() {
+        t(locale, Text::ReinstallCli)
+    } else {
+        t(locale, Text::InstallCli)
+    };
+    let settings_store = stores.settings.clone();
+
+    card(cx)
+        .p_4()
+        .gap_2()
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t(locale, Text::CliToolTitle)),
+                )
+                .child(
+                    Button::new("install-vela-cli")
+                        .small()
+                        .primary()
+                        .rounded(radius::CONTROL)
+                        .icon(IconName::SquareTerminal)
+                        .label(install_label)
+                        .on_click(move |_, _, cx| {
+                            if let Err(err) = runtime.install_cli() {
+                                settings_store.update(cx, |s, cx| {
+                                    Arc::make_mut(&mut s.snapshot).error = Some(err.to_string());
+                                    cx.notify();
+                                });
+                            } else {
+                                settings_store.update(cx, |_, cx| cx.notify());
+                            }
+                        }),
+                ),
+        )
+        .child(muted(t(locale, Text::CliToolHint), cx))
+        .child(
+            data_text(status_text, cx)
+                .text_size(text::CAPTION)
+                .text_color(cx.theme().muted_foreground),
+        )
+}
+
 pub(super) fn service_controls(
     stores: &AppStores,
     state: &SettingsSnapshot,

@@ -1,6 +1,9 @@
 //! Native OS packaging icon and menu. Construct and poll only on the UI thread.
 //! This icon never renders inside an application window.
-use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use muda::{
+    CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
+    accelerator::{Accelerator, Code, Modifiers},
+};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use vela_domain::{OutboundMode, ProfileSnapshot, ProxyGroup, TrafficRank, VelaError};
 
@@ -14,6 +17,7 @@ pub struct TrayLabels<'a> {
     pub dashboard: &'a str,
     pub proxy: &'a str,
     pub tun: &'a str,
+    pub capture: &'a str,
     pub shell: &'a str,
     pub mode: &'a str,
     pub direct: &'a str,
@@ -32,6 +36,7 @@ pub enum TrayAction {
     ShowProcess(String),
     ToggleProxy,
     ToggleTun,
+    ToggleCapture,
     CopyShellProxy,
     SelectMode(OutboundMode),
     RefreshProfile,
@@ -50,6 +55,7 @@ pub struct PlatformTray {
     dashboard: MenuItem,
     proxy: CheckMenuItem,
     tun: CheckMenuItem,
+    capture: CheckMenuItem,
     shell: MenuItem,
     mode: Submenu,
     modes: [CheckMenuItem; 3],
@@ -71,11 +77,45 @@ struct PolicyMenu {
 
 impl PlatformTray {
     pub fn new(labels: TrayLabels<'_>) -> Result<Self, VelaError> {
-        let open = MenuItem::new(labels.open, true, None);
-        let settings = MenuItem::new(labels.settings, true, None);
-        let dashboard = MenuItem::new(labels.dashboard, true, None);
-        let proxy = CheckMenuItem::new(labels.proxy, true, false, None);
-        let tun = CheckMenuItem::new(labels.tun, false, false, None);
+        let primary = if cfg!(target_os = "macos") {
+            Modifiers::SUPER
+        } else {
+            Modifiers::CONTROL
+        };
+        let primary_shift = primary | Modifiers::SHIFT;
+        let open = MenuItem::new(
+            labels.open,
+            true,
+            Some(Accelerator::new(Some(primary), Code::KeyO)),
+        );
+        let settings = MenuItem::new(
+            labels.settings,
+            true,
+            Some(Accelerator::new(Some(primary), Code::Comma)),
+        );
+        let dashboard = MenuItem::new(
+            labels.dashboard,
+            true,
+            Some(Accelerator::new(Some(primary_shift), Code::KeyD)),
+        );
+        let proxy = CheckMenuItem::new(
+            labels.proxy,
+            true,
+            false,
+            Some(Accelerator::new(Some(primary_shift), Code::KeyP)),
+        );
+        let tun = CheckMenuItem::new(
+            labels.tun,
+            false,
+            false,
+            Some(Accelerator::new(Some(primary_shift), Code::KeyT)),
+        );
+        let capture = CheckMenuItem::new(
+            labels.capture,
+            true,
+            false,
+            Some(Accelerator::new(Some(primary_shift), Code::KeyC)),
+        );
         let shell = MenuItem::new(labels.shell, false, None);
         let modes = [labels.direct, labels.rule, labels.global]
             .map(|label| CheckMenuItem::new(label, true, false, None));
@@ -92,7 +132,11 @@ impl PlatformTray {
             .collect();
         mode.append_items(&[&modes[0], &modes[1], &modes[2]])
             .map_err(|_| VelaError::Unavailable("native tray mode menu failed".into()))?;
-        let quit = MenuItem::new(labels.quit, true, None);
+        let quit = MenuItem::new(
+            labels.quit,
+            true,
+            Some(Accelerator::new(Some(primary), Code::KeyQ)),
+        );
         let menu = Menu::new();
         menu.append_items(&[
             &open,
@@ -104,6 +148,7 @@ impl PlatformTray {
             &dashboard,
             &proxy,
             &tun,
+            &capture,
             &shell,
             &PredefinedMenuItem::separator(),
             &profiles,
@@ -139,6 +184,7 @@ impl PlatformTray {
             dashboard,
             proxy,
             tun,
+            capture,
             shell,
             mode,
             modes,
@@ -180,11 +226,14 @@ impl PlatformTray {
         labels: TrayLabels<'_>,
         tun: bool,
         can_toggle_tun: bool,
+        capture: bool,
         can_copy_shell: bool,
     ) {
         self.tun.set_text(labels.tun);
         self.tun.set_checked(tun);
         self.tun.set_enabled(can_toggle_tun);
+        self.capture.set_text(labels.capture);
+        self.capture.set_checked(capture);
         self.shell.set_text(labels.shell);
         self.shell.set_enabled(can_copy_shell);
         #[cfg(target_os = "macos")]
@@ -388,6 +437,9 @@ impl PlatformTray {
             }
             if event.id == *self.tun.id() {
                 return Some(TrayAction::ToggleTun);
+            }
+            if event.id == *self.capture.id() {
+                return Some(TrayAction::ToggleCapture);
             }
             if event.id == *self.shell.id() {
                 return Some(TrayAction::CopyShellProxy);

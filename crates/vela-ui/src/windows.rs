@@ -1548,6 +1548,7 @@ impl Render for PageView {
                                 locale,
                                 cx,
                             ))
+                            .child(appearance::cli_controls(&self.stores, locale, cx))
                     })
                     .children(self.network_settings.clone())
                     .child(

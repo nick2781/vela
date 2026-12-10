@@ -286,6 +286,7 @@ impl ThrottleConfig {
 pub struct CaptureConfig {
     pub enabled: bool,
     pub mitm_enabled: bool,
+    pub takeover_system_proxy: bool,
     pub listen_port: u16,
     pub mitm_hosts: Vec<String>,
     pub mock_rules: Vec<MockRule>,
@@ -298,6 +299,7 @@ impl Default for CaptureConfig {
         Self {
             enabled: false,
             mitm_enabled: true,
+            takeover_system_proxy: false,
             listen_port: 9098,
             mitm_hosts: vec!["httpbin.org".into(), "api.github.com".into()],
             mock_rules: Vec::new(),

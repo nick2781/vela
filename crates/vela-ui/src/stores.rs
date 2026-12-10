@@ -348,7 +348,7 @@ impl AppStores {
         .detach();
     }
 
-    pub(crate) fn update_capture_config(&self, config: CaptureConfig, cx: &mut App) {
+    pub fn update_capture_config(&self, config: CaptureConfig, cx: &mut App) {
         let stores = self.clone();
         cx.spawn(async move |cx| {
             if let Err(error) = stores.runtime.update_capture_config(config).await {

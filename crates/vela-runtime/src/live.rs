@@ -313,7 +313,29 @@ pub(super) async fn run(
                     }
                     RuntimeCommand::UpdateCaptureConfig { config, reply } => {
                         live.capture.set_upstream_port(live.settings.mixed_port);
-                        let _ = reply.send(live.capture.update_config(config).await);
+                        let want_takeover = config.enabled && config.takeover_system_proxy;
+                        let capture_port = config.listen_port;
+                        let result = live.capture.update_config(config).await;
+                        if result.is_ok() {
+                            live.sync_capture_system_proxy(want_takeover, capture_port).await;
+                        }
+                        let _ = reply.send(result);
+                        continue;
+                    }
+                    RuntimeCommand::ReplayCapture { exchange, reply } => {
+                        live.capture.set_upstream_port(live.settings.mixed_port);
+                        let state = live.capture.replay_state();
+                        let exchange = *exchange;
+                        tokio::spawn(async move {
+                            let _ = reply.send(super::capture::replay_exchange(state, exchange).await);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::InstallMacCa { reply } => {
+                        let cert_path = live.capture.ca_cert_path();
+                        tokio::spawn(async move {
+                            let _ = reply.send(super::capture::install_mac_root_ca(cert_path).await);
+                        });
                         continue;
                     }
                     RuntimeCommand::ClearCaptures => {
@@ -903,6 +925,32 @@ impl Live {
         self.settings.system_proxy = false;
         self.settings.proxy_guard_paused = false;
         Ok(())
+    }
+
+    async fn sync_capture_system_proxy(&mut self, takeover: bool, capture_port: u16) {
+        if takeover && capture_port != 0 {
+            let address = ProxyAddress {
+                host: "127.0.0.1".into(),
+                port: capture_port,
+                bypass: self.settings.proxy_bypass.effective_domains(),
+            };
+            let proxy = self.proxy.clone();
+            let repo = self.repo.clone();
+            let _ =
+                disk(move || proxy.enable(&address, &|data| repo.save_proxy_journal(data))).await;
+        } else if self.settings.system_proxy && self.settings.mixed_port != 0 {
+            let address = ProxyAddress {
+                host: "127.0.0.1".into(),
+                port: self.settings.mixed_port,
+                bypass: self.settings.proxy_bypass.effective_domains(),
+            };
+            let proxy = self.proxy.clone();
+            let repo = self.repo.clone();
+            let _ =
+                disk(move || proxy.enable(&address, &|data| repo.save_proxy_journal(data))).await;
+        } else {
+            let _ = self.restore_system_proxy().await;
+        }
     }
 
     async fn enable_system_proxy(&mut self) -> Result<(), VelaError> {

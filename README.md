@@ -50,8 +50,8 @@ Modern desktop and mobile apps generate hundreds of background connections every
 - **Menu Bar Live Monitor**: Unobtrusive Retina vector tray icon with `R / G / D` mode badge and optional dual-line `KB/s` / `MB/s` rates. Click any active process to jump directly to its connections.
 
 ### 2. Inspect — HTTPS MITM Capture, Debugging & Diagnostics
-- **Local & Mobile HTTPS Capture (Pure Rust MITM)**: Built-in `rcgen` + `rustls` capture proxy toggled right from the top bar. Scan the QR code or visit `http://vela.ca` on iOS/Android to download the Root CA (`.crt` / `.cer`), configure editable proxy port, and control decryption via a safe domain allowlist (or one-click `Decrypt All (*)`).
-- **Tabular Request & Headers Inspector**: Resizable split view with fast keyword/mode filtering, structured **Query**, **Request Headers**, and **Response Headers** KV tables (click any row to copy), line-numbered **Response / Request Body** (auto gzip decode & JSON pretty-print) and **Raw HTTP** viewers, one-click `Copy URL` / `Copy as cURL`, and standard **HAR 1.2** export.
+- **Local & Mobile HTTPS Capture (Pure Rust MITM)**: Built-in `rcgen` + `rustls` capture proxy toggled right from the top bar or menu bar (`⇧⌘C`). Scan the QR code or visit `http://vela.ca` on iOS/Android to download the Root CA (`.crt` / `.cer`), install & trust the Root CA on your Mac in one click, optionally route macOS System Proxy through Capture Proxy for desktop apps, and control decryption via a safe domain allowlist (or one-click `Decrypt All (*)`).
+- **Tabular Request & Headers Inspector**: Resizable split view with fast keyword/mode filtering, structured **Query**, **Request Headers**, and **Response Headers** KV tables (click any row to copy), line-numbered **Response / Request Body** (auto gzip decode, JSON pretty-print, inline search) and **Raw HTTP** viewers, one-click **`Replay`**, **`Create Mock`**, `Copy URL`, `Copy as cURL`, and standard **HAR 1.2** export.
 - **Map Local, Rewrite & Weak Network Simulation**: Mock API responses locally, inject/override request & response headers or URL redirects, and throttle bandwidth/latency/packet loss (`Fast 4G`, `Slow 3G`, `Lossy Mobile`) globally or scoped to a single mobile device IP.
 - **Connectivity Diagnostics**: Dedicated diagnostic workspace comparing **Proxy vs. Direct** exit IP, ASN, and geolocation, testing any specific policy group or node, checking 12 categorized services, probing custom URLs, and copying structured diagnostic reports.
 
@@ -66,6 +66,22 @@ Modern desktop and mobile apps generate hundreds of background connections every
 - **Live DNS Stream, Cache & Hosts**: Observe real-time DNS queries, run ad-hoc lookups, flush FakeIP / DNS caches, edit local Hosts overrides, and stream or export filtered engine logs.
 - **Side-by-Side Profile Editor**: Edit base YAML, global/per-profile merge overrides, and JavaScript transform scripts with live effective-YAML preview, pre-apply validation with rollback safety, and read-only Clash Verge Rev import.
 
+### 5. AI-Friendly CLI (`vela`)
+Install the `vela` command into your `PATH` with one click from **Settings → Command-Line Tool**, then control your running Vela instance and inspect live captures from terminal scripts or AI coding agents — with clean `--json` output and zero duplicate processes:
+
+```bash
+vela status --json
+vela capture on --takeover
+vela capture list --host api.example.com --status 500 --json
+vela capture show 4 --json
+vela capture replay 4 --json
+vela capture mock add "*/v1/flags*" --body '{"beta":true}'
+vela requests --process curl --json
+vela rule test example.com --json
+vela dns query github.com --json
+vela check --url https://api.github.com --json
+```
+
 ---
 
 ## Native Desktop Experience
@@ -74,7 +90,9 @@ Modern desktop and mobile apps generate hundreds of background connections every
 | --- | --- |
 | `⌘K` | Open Command Palette (switch pages, modes, profiles, and actions) |
 | `⌘1`–`⌘9` | Jump directly between Analysis, Inspect, and Routing pages |
-| `⌘⇧D` | Open / Focus independent **Vela Dashboard** |
+| `⌘O` | Open / Focus Main Window (also shown in menu bar) |
+| `⇧⌘D` | Open / Focus independent **Vela Dashboard** |
+| `⇧⌘P` / `⇧⌘T` / `⇧⌘C` | Toggle **System Proxy** / **TUN Mode** / **Capture Proxy** |
 | `⌘,` | Open Settings |
 | `⌘W` | Close active window (Vela stays running quietly in the menu bar / tray) |
 

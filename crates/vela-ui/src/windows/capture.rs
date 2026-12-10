@@ -90,6 +90,7 @@ enum RewriteDraftKind {
 
 struct CaptureInputs {
     search: Entity<InputState>,
+    body_search: Entity<InputState>,
     listen_port: Entity<InputState>,
     mitm_host: Entity<InputState>,
     mock_pattern: Entity<InputState>,
@@ -108,9 +109,12 @@ pub(super) struct CaptureView {
     inspector_tab: InspectorTab,
     action_filter: ActionFilter,
     selected_id: Option<u64>,
+    url_expanded: bool,
     rw_kind: RewriteDraftKind,
     inputs: Option<CaptureInputs>,
     exporting: bool,
+    replaying: bool,
+    installing_ca: bool,
     status_note: Option<Result<String, String>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -132,9 +136,12 @@ impl CaptureView {
             inspector_tab: InspectorTab::Headers,
             action_filter: ActionFilter::All,
             selected_id: None,
+            url_expanded: false,
             rw_kind: RewriteDraftKind::SetResponseHeader,
             inputs: None,
             exporting: false,
+            replaying: false,
+            installing_ca: false,
             status_note: None,
             _subscriptions: subscriptions,
         }
@@ -153,6 +160,7 @@ impl CaptureView {
                 entity
             };
             let search = make(cx);
+            let body_search = make(cx);
             let listen_port = make(cx);
             let mitm_host = make(cx);
             let mock_pattern = make(cx);
@@ -174,6 +182,7 @@ impl CaptureView {
             }
             self.inputs = Some(CaptureInputs {
                 search,
+                body_search,
                 listen_port,
                 mitm_host,
                 mock_pattern,
@@ -199,6 +208,9 @@ impl CaptureView {
         inputs.locale = locale;
         inputs.search.update(cx, |s, cx| {
             s.set_placeholder(t(locale, Text::FilterCapturePlaceholder), window, cx)
+        });
+        inputs.body_search.update(cx, |s, cx| {
+            s.set_placeholder(t(locale, Text::SearchBodyPlaceholder), window, cx)
         });
         inputs.mitm_host.update(cx, |s, cx| {
             s.set_placeholder(t(locale, Text::MitmHostPlaceholder), window, cx)
@@ -247,6 +259,81 @@ impl CaptureView {
             let _ = view.update(cx, |view, cx| {
                 view.exporting = false;
                 view.status_note = result;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn replay_exchange(&mut self, exchange: CapturedExchange, cx: &mut Context<Self>) {
+        if self.replaying {
+            return;
+        }
+        let runtime = self.stores.runtime.clone();
+        self.replaying = true;
+        self.status_note = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = runtime.replay_capture(exchange).await;
+            let _ = view.update(cx, |view, cx| {
+                view.replaying = false;
+                match result {
+                    Ok(replayed) => {
+                        view.selected_id = Some(replayed.id);
+                        view.status_note = Some(Ok(format!(
+                            "Replayed -> HTTP {} ({} ms)",
+                            replayed.status.unwrap_or(0),
+                            replayed.elapsed_ms
+                        )));
+                    }
+                    Err(err) => {
+                        view.status_note = Some(Err(err.to_string()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn prefill_mock(
+        &mut self,
+        exchange: &CapturedExchange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path_only = exchange.path.split('?').next().unwrap_or(&exchange.path);
+        let pattern = format!("*{}{}*", exchange.host, path_only);
+        let body = if exchange.response_body.trim().is_empty() {
+            r#"{"ok":true}"#.to_owned()
+        } else {
+            exchange.response_body.clone()
+        };
+        if let Some(inputs) = &self.inputs {
+            inputs
+                .mock_pattern
+                .update(cx, |s, cx| s.set_value(pattern, window, cx));
+            inputs
+                .mock_body
+                .update(cx, |s, cx| s.set_value(body, window, cx));
+        }
+        self.tab = CaptureTab::RewriteMock;
+        cx.notify();
+    }
+
+    fn install_mac_ca(&mut self, cx: &mut Context<Self>) {
+        if self.installing_ca {
+            return;
+        }
+        let runtime = self.stores.runtime.clone();
+        self.installing_ca = true;
+        self.status_note = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = runtime.install_mac_ca().await;
+            let _ = view.update(cx, |view, cx| {
+                view.installing_ca = false;
+                view.status_note = Some(result.map_err(|e| e.to_string()));
                 cx.notify();
             });
         })
@@ -345,6 +432,7 @@ impl Render for CaptureView {
                                         Switch::new("capture-mitm-switch")
                                             .small()
                                             .checked(config.mitm_enabled)
+                                            .tooltip(t(locale, Text::MitmTooltip))
                                             .accessibility_label(t(locale, Text::MitmHttps))
                                             .on_click(move |next, _, cx| {
                                                 let mut next_cfg = cfg_mitm.clone();
@@ -829,7 +917,12 @@ impl CaptureView {
         let dark = theme.mode.is_dark();
         let badge_alpha = if dark { 0.22 } else { 0.14 };
 
-        // Airy pinned inspector header (2 calm lines, no stacked green alert banner)
+        let url_expanded = self.url_expanded;
+        let can_replay = !ex.method.eq_ignore_ascii_case("CONNECT");
+        let ex_for_replay = ex.clone();
+        let ex_for_mock = ex.clone();
+
+        // Airy pinned inspector header (2 calm lines, clickable URL to expand full text)
         let inspector_header = column()
             .flex_none()
             .w_full()
@@ -883,12 +976,21 @@ impl CaptureView {
                             .child(ex.action.label()),
                     )
                     .child(
-                        data_text(ex.url.clone(), cx)
+                        div()
+                            .id("capture-url-expand")
                             .flex_1()
                             .min_w_0()
-                            .text_size(text::BODY)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate(),
+                            .cursor_pointer()
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.url_expanded = !view.url_expanded;
+                                cx.notify();
+                            }))
+                            .child(
+                                data_text(ex.url.clone(), cx)
+                                    .text_size(text::BODY)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .when(!url_expanded, |d| d.truncate()),
+                            ),
                     ),
             )
             .child(
@@ -948,6 +1050,33 @@ impl CaptureView {
                                                 stores_mitm.update_capture_config(next_cfg, cx);
                                             }
                                         }),
+                                )
+                            })
+                            .when(can_replay, |r| {
+                                r.child(
+                                    Button::new("capture-replay-btn")
+                                        .small()
+                                        .ghost()
+                                        .h(height::CONTROL_SM)
+                                        .rounded(radius::CONTROL)
+                                        .icon(IconName::RefreshCw)
+                                        .label(t(locale, Text::ReplayAction))
+                                        .disabled(self.replaying)
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.replay_exchange(ex_for_replay.clone(), cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("capture-create-mock-btn")
+                                        .small()
+                                        .ghost()
+                                        .h(height::CONTROL_SM)
+                                        .rounded(radius::CONTROL)
+                                        .icon(IconName::Plus)
+                                        .label(t(locale, Text::CreateMockAction))
+                                        .on_click(cx.listener(move |view, _, window, cx| {
+                                            view.prefill_mock(&ex_for_mock, window, cx);
+                                        })),
                                 )
                             })
                             .child(
@@ -1091,11 +1220,13 @@ impl CaptureView {
                 let content_type = header_value(&ex.response_headers, "content-type")
                     .unwrap_or("text/plain")
                     .to_owned();
+                let body_search = self.inputs.as_ref().map(|i| i.body_search.clone());
                 render_code_viewer(
                     "resp-body",
                     &content_type,
                     ex.response_bytes,
                     &body,
+                    body_search.as_ref(),
                     locale,
                     cx,
                 )
@@ -1106,11 +1237,13 @@ impl CaptureView {
                 let content_type = header_value(&ex.request_headers, "content-type")
                     .unwrap_or("text/plain")
                     .to_owned();
+                let body_search = self.inputs.as_ref().map(|i| i.body_search.clone());
                 render_code_viewer(
                     "req-body",
                     &content_type,
                     ex.request_bytes,
                     &body,
+                    body_search.as_ref(),
                     locale,
                     cx,
                 )
@@ -1119,8 +1252,17 @@ impl CaptureView {
             InspectorTab::Raw => {
                 let raw_text = build_raw_http(ex);
                 let total_len = raw_text.len();
-                render_code_viewer("raw-http", "message/http", total_len, &raw_text, locale, cx)
-                    .into_any_element()
+                let body_search = self.inputs.as_ref().map(|i| i.body_search.clone());
+                render_code_viewer(
+                    "raw-http",
+                    "message/http",
+                    total_len,
+                    &raw_text,
+                    body_search.as_ref(),
+                    locale,
+                    cx,
+                )
+                .into_any_element()
             }
         };
 
@@ -1328,16 +1470,69 @@ impl CaptureView {
                             )
                             .child(
                                 row()
+                                    .flex_wrap()
+                                    .justify_between()
                                     .gap_2()
-                                    .child(muted(t(locale, Text::CaFingerprint), cx))
                                     .child(
-                                        data_text(snap.ca_fingerprint.clone(), cx)
-                                            .text_size(px(12.5))
-                                            .text_color(theme.muted_foreground),
-                                    ),
+                                        row()
+                                            .gap_2()
+                                            .child(muted(t(locale, Text::CaFingerprint), cx))
+                                            .child(
+                                                data_text(snap.ca_fingerprint.clone(), cx)
+                                                    .text_size(text::CAPTION)
+                                                    .text_color(theme.muted_foreground),
+                                            ),
+                                    )
+                                    .when(cfg!(target_os = "macos"), |r| {
+                                        r.child(
+                                            Button::new("install-mac-root-ca")
+                                                .small()
+                                                .outline()
+                                                .rounded(radius::CONTROL)
+                                                .icon(IconName::Shield)
+                                                .label(t(locale, Text::InstallMacCa))
+                                                .disabled(self.installing_ca)
+                                                .on_click(cx.listener(|view, _, _, cx| {
+                                                    view.install_mac_ca(cx);
+                                                })),
+                                        )
+                                    }),
                             ),
                     ),
-            );
+            )
+            .when(cfg!(target_os = "macos"), |c| {
+                let cfg_takeover = snap.config.clone();
+                let stores_takeover = self.stores.clone();
+                c.child(div().h(px(1.)).bg(theme.border)).child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            column()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_size(text::BODY)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(t(locale, Text::TakeoverMacProxy)),
+                                )
+                                .child(muted(t(locale, Text::TakeoverMacProxyHint), cx)),
+                        )
+                        .child(
+                            Switch::new("capture-takeover-sysproxy")
+                                .checked(snap.config.takeover_system_proxy)
+                                .accessibility_label(t(locale, Text::TakeoverMacProxy))
+                                .on_click(move |next, _, cx| {
+                                    let mut next_cfg = cfg_takeover.clone();
+                                    next_cfg.takeover_system_proxy = *next;
+                                    stores_takeover.update_capture_config(next_cfg, cx);
+                                }),
+                        ),
+                )
+            });
 
         let mut host_chips = row().w_full().flex_wrap().gap_2();
         for (idx, host) in snap.config.mitm_hosts.iter().enumerate() {
@@ -2102,6 +2297,7 @@ fn render_code_viewer(
     content_type: &str,
     byte_len: usize,
     body: &str,
+    search_input: Option<&Entity<InputState>>,
     locale: Locale,
     cx: &App,
 ) -> Div {
@@ -2112,9 +2308,20 @@ fn render_code_viewer(
     } else {
         body.lines().count()
     };
+    let needle = search_input
+        .map(|input| input.read(cx).value().trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let match_count = if needle.is_empty() {
+        0
+    } else {
+        body.lines()
+            .filter(|line| line.to_ascii_lowercase().contains(&needle))
+            .count()
+    };
 
     let header = row()
         .w_full()
+        .flex_wrap()
         .justify_between()
         .gap_2()
         .child(
@@ -2133,15 +2340,31 @@ fn render_code_viewer(
                 )
                 .child(
                     data_text(
-                        format!("{} · {} lines", bytes(byte_len as u64), line_count),
+                        if !needle.is_empty() {
+                            format!(
+                                "{} · {} lines · {} matches",
+                                bytes(byte_len as u64),
+                                line_count,
+                                match_count
+                            )
+                        } else {
+                            format!("{} · {} lines", bytes(byte_len as u64), line_count)
+                        },
                         cx,
                     )
                     .text_size(text::COMPACT)
                     .text_color(theme.muted_foreground),
                 ),
         )
-        .when(!body.is_empty(), |r| {
-            r.child(
+        .child(row().gap_1p5().when(!body.is_empty(), |r| {
+            r.when_some(search_input, |r, input| {
+                r.child(
+                    div()
+                        .w(px(190.))
+                        .child(Input::new(input).small().cleanable(true)),
+                )
+            })
+            .child(
                 Button::new((id, 0usize))
                     .small()
                     .ghost()
@@ -2153,7 +2376,7 @@ fn render_code_viewer(
                         cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()))
                     }),
             )
-        });
+        }));
 
     let mut box_el = column()
         .gap_0()
@@ -2169,12 +2392,20 @@ fn render_code_viewer(
         box_el = box_el.child(div().p_4().child(muted(t(locale, Text::Empty), cx)));
     } else {
         for (idx, line) in body.lines().take(500).enumerate() {
+            let matched = !needle.is_empty() && line.to_ascii_lowercase().contains(&needle);
             box_el = box_el.child(
                 row()
                     .w_full()
                     .min_w_0()
                     .items_start()
-                    .hover(|s| s.bg(theme.list_hover))
+                    .when(matched, |r| r.bg(theme.accent))
+                    .hover(|s| {
+                        s.bg(if matched {
+                            theme.accent
+                        } else {
+                            theme.list_hover
+                        })
+                    })
                     .child(
                         div()
                             .w(px(38.))

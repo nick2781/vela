@@ -50,8 +50,8 @@
 - **菜单栏实时监控**：Retina 矢量托盘图标叠加 `R / G / D` 模式角标，可选双行 `KB/s` / `MB/s` 实时速率；点击任意活跃进程即可直达其连接详情。
 
 ### 2. 抓包与诊断（Inspect）—— HTTPS MITM、改写模拟与连通性检测
-- **桌面 & 手机 HTTPS 抓包（纯 Rust MITM）**：内置 `rcgen` + `rustls` 本地抓包代理，支持在主窗口顶栏一键启停。手机连接局域网代理后扫码或访问 `http://vela.ca` 下载 `.crt` / `.cer` 根证书，支持自定义监听端口与按域名白名单精准解密（或一键 `解密全部 (*)`）。
-- **表格化请求与 Headers 检视器**：支持可拖动分栏、关键词与模式快捷筛选，结构化呈现 **Query**、**Request Headers**、**Response Headers** 键值表（点击整行即复制）、带行号的 **Response / Request Body**（自动 gzip 解压与 JSON 格式化）及 **Raw HTTP** 原始报文，支持 `复制 URL`、`复制为 cURL` 与标准 **HAR 1.2** 导出。
+- **桌面 & 手机 HTTPS 抓包（纯 Rust MITM）**：内置 `rcgen` + `rustls` 本地抓包代理，支持在顶栏或菜单栏（`⇧⌘C`）一键启停。手机扫码或访问 `http://vela.ca` 下载 `.crt` / `.cer` 根证书，支持本机 macOS 一键安装并信任根证书、一键接管本机系统代理捕获桌面 App 流量，以及按域名白名单精准解密（或一键 `解密全部 (*)`）。
+- **表格化请求与 Headers 检视器**：支持可拖动分栏、关键词与模式快捷筛选，结构化呈现 **Query**、**Request Headers**、**Response Headers** 键值表（点击整行即复制）、带行号与关键词搜索的 **Response / Request Body**（自动 gzip 解压与 JSON 格式化）及 **Raw HTTP** 原始报文，支持一键 **`Replay` 重放**、**一键转为 Mock**、`复制 URL`、`复制为 cURL` 与标准 **HAR 1.2** 导出。
 - **Map Local、Rewrite 与弱网模拟**：支持本地 Mock 响应、注入/修改请求与响应头、URL 重定向，以及按预设（`常规 4G`、`弱网 3G`、`高丢包移动网`）对全设备或指定手机 IP 模拟延迟、限速与丢包。
 - **连通性诊断（Connectivity）**：独立诊断页面，并排对比 **Proxy vs. Direct** 出口 IP、ASN 与归属地，支持指定任意策略组或节点测速、12 项分类服务连通性矩阵、自定义 URL 探测与一键复制诊断报告。
 
@@ -66,6 +66,22 @@
 - **实时 DNS 查询流、缓存与 Hosts**：实时观测 DNS 解析流、发起按记录类型的 DNS 查询、刷新 FakeIP / DNS 缓存、图形化编辑本地 Hosts，并支持实时日志筛选导出。
 - **内置多标签配置编辑器**：同屏编辑基础 YAML、Merge 覆写与 JavaScript 覆写脚本，实时预览生效配置，保存前内核校验并在失败时自动保持原配置，支持只读迁移 Clash Verge Rev 配置。
 
+### 5. AI-Friendly 命令行工具（`vela` CLI）
+在 **设置 → 命令行工具** 中一键将 `vela` 链接至 `PATH`，即可在终端、自动化脚本或 AI 编程助手中直接与运行中的 Vela 通信，全面支持 `--json` 结构化输出，不重复启动内核：
+
+```bash
+vela status --json
+vela capture on --takeover
+vela capture list --host api.example.com --status 500 --json
+vela capture show 4 --json
+vela capture replay 4 --json
+vela capture mock add "*/v1/flags*" --body '{"beta":true}'
+vela requests --process curl --json
+vela rule test example.com --json
+vela dns query github.com --json
+vela check --url https://api.github.com --json
+```
+
 ---
 
 ## 原生桌面体验
@@ -74,7 +90,9 @@
 | --- | --- |
 | `⌘K` | 打开命令面板（快速切页、切换模式与配置） |
 | `⌘1`–`⌘9` | 快速在分析、抓包与分流页面之间切换 |
-| `⌘⇧D` | 打开 / 聚焦独立 **Vela Dashboard** |
+| `⌘O` | 打开 / 聚焦主窗口（同步显示于菜单栏） |
+| `⇧⌘D` | 打开 / 聚焦独立 **Vela Dashboard** |
+| `⇧⌘P` / `⇧⌘T` / `⇧⌘C` | 快速切换 **系统代理** / **TUN 模式** / **抓包代理** |
 | `⌘,` | 打开设置 |
 | `⌘W` | 关闭当前窗口（Vela 继续常驻菜单栏 / 托盘运行） |
 

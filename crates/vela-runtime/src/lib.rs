@@ -2,6 +2,7 @@
 mod capture;
 mod editor;
 mod egress;
+pub mod ipc;
 mod lan;
 mod live;
 mod observability;
@@ -66,6 +67,13 @@ enum RuntimeCommand {
     UpdateCaptureConfig {
         config: CaptureConfig,
         reply: oneshot::Sender<Result<(), VelaError>>,
+    },
+    ReplayCapture {
+        exchange: Box<CapturedExchange>,
+        reply: oneshot::Sender<Result<CapturedExchange, VelaError>>,
+    },
+    InstallMacCa {
+        reply: oneshot::Sender<Result<String, VelaError>>,
     },
     ClearCaptures,
     ClearDnsStream,
@@ -235,6 +243,32 @@ impl RuntimeHandle {
             .map_err(|_| VelaError::CommandUnavailable)?;
         result.await.map_err(|_| VelaError::CommandUnavailable)?
     }
+    pub async fn replay_capture(
+        &self,
+        exchange: CapturedExchange,
+    ) -> Result<CapturedExchange, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ReplayCapture {
+                exchange: Box::new(exchange),
+                reply,
+            })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn install_mac_ca(&self) -> Result<String, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::InstallMacCa { reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub fn cli_install_status(&self) -> Option<PathBuf> {
+        ipc::cli_install_status()
+    }
+    pub fn install_cli(&self) -> Result<PathBuf, VelaError> {
+        ipc::install_cli_symlink()
+    }
     pub fn clear_captures(&self) {
         let _ = self.commands.try_send(RuntimeCommand::ClearCaptures);
     }
@@ -393,6 +427,13 @@ impl RuntimeEngine {
             .build()
             .map_err(|e| VelaError::Io(e.to_string()))?;
         let (senders, handle, commands, stop) = channels();
+        let ipc_stop = stop.requested.clone();
+        if !options.dashboard_client {
+            let ipc_handle = handle.clone();
+            runtime.spawn(async move {
+                ipc::spawn_server(ipc_handle, ipc_stop);
+            });
+        }
         if options.mock {
             runtime.spawn(run_mock(options.mock_stress, senders, commands, stop));
         } else if options.dashboard_client {
@@ -902,6 +943,20 @@ async fn run_mock(
                         demo_capture = capture::demo_snapshot(Some(config));
                         tx.capture.send_replace(Arc::new(demo_capture.clone()));
                         let _ = reply.send(Ok(()));
+                        continue;
+                    }
+                    RuntimeCommand::ReplayCapture { exchange, reply } => {
+                        let mut replayed = *exchange;
+                        demo_capture.total_captured += 1;
+                        replayed.id = demo_capture.total_captured;
+                        replayed.note = Some("Replayed (offline demo)".into());
+                        demo_capture.exchanges.insert(0, replayed.clone());
+                        tx.capture.send_replace(Arc::new(demo_capture.clone()));
+                        let _ = reply.send(Ok(replayed));
+                        continue;
+                    }
+                    RuntimeCommand::InstallMacCa { reply } => {
+                        let _ = reply.send(Ok("Demo mode: macOS Root CA trust simulated.".into()));
                         continue;
                     }
                     RuntimeCommand::ClearCaptures => {

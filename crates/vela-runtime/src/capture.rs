@@ -177,7 +177,7 @@ async fn detect_lan_ipv4() -> Option<Ipv4Addr> {
     }
 }
 
-struct SharedState {
+pub(super) struct SharedState {
     config: RwLock<CaptureConfig>,
     exchanges: Mutex<VecDeque<CapturedExchange>>,
     next_id: AtomicU64,
@@ -225,9 +225,10 @@ impl SharedState {
         }));
     }
 
-    fn record(&self, mut exchange: CapturedExchange) {
+    fn record(&self, mut exchange: CapturedExchange) -> CapturedExchange {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         exchange.id = id;
+        let recorded = exchange.clone();
         if let Ok(mut guard) = self.exchanges.lock() {
             guard.push_front(exchange);
             while guard.len() > CAPTURE_CAPACITY {
@@ -235,10 +236,12 @@ impl SharedState {
             }
         }
         self.publish();
+        recorded
     }
 }
 
 pub(super) struct CaptureManager {
+    data_dir: PathBuf,
     config_path: PathBuf,
     state: Arc<SharedState>,
     shutdown: Option<oneshot::Sender<()>>,
@@ -275,10 +278,19 @@ impl CaptureManager {
         });
         state.publish();
         Self {
+            data_dir: data_dir.to_path_buf(),
             config_path,
             state,
             shutdown: None,
         }
+    }
+
+    pub(super) fn ca_cert_path(&self) -> PathBuf {
+        self.data_dir.join("ca").join("vela-root-ca.pem")
+    }
+
+    pub(super) fn replay_state(&self) -> Arc<SharedState> {
+        self.state.clone()
     }
 
     pub(super) fn set_upstream_port(&self, port: u16) {
@@ -1204,6 +1216,177 @@ fn split_url_host_path(url: &str, host_header: &str, fallback_path: &str) -> (St
     (host_header.to_owned(), fallback_path.to_owned())
 }
 
+pub(super) async fn replay_exchange(
+    state: Arc<SharedState>,
+    exchange: CapturedExchange,
+) -> Result<CapturedExchange, VelaError> {
+    if exchange.method.eq_ignore_ascii_case("CONNECT") {
+        return Err(VelaError::Configuration(
+            "Cannot replay a raw CONNECT tunnel; add the host to the MITM allowlist first.".into(),
+        ));
+    }
+    let start = Instant::now();
+    let (started_at_ms, local_time) = now_ms_and_hms();
+    let config = state.config.read().map(|c| c.clone()).unwrap_or_default();
+
+    // Check active Map Local mock rule first
+    if let Some(mock) = config
+        .mock_rules
+        .iter()
+        .find(|r| r.enabled && glob_match(&r.url_pattern, &exchange.url))
+    {
+        let body_bytes = mock.body.as_bytes().to_vec();
+        let resp_headers = vec![
+            CaptureHeader {
+                name: "Content-Type".into(),
+                value: mock.content_type.clone(),
+            },
+            CaptureHeader {
+                name: "X-Vela-Mock".into(),
+                value: mock.url_pattern.clone(),
+            },
+        ];
+        let recorded = state.record(CapturedExchange {
+            id: 0,
+            started_at_ms,
+            local_time,
+            client_ip: "127.0.0.1".into(),
+            method: exchange.method,
+            scheme: exchange.scheme,
+            host: exchange.host,
+            path: exchange.path,
+            url: exchange.url,
+            status: Some(mock.status_code),
+            elapsed_ms: start.elapsed().as_millis() as u64,
+            request_headers: exchange.request_headers,
+            response_headers: resp_headers,
+            request_body: exchange.request_body,
+            response_body: mock.body.clone(),
+            request_bytes: exchange.request_bytes,
+            response_bytes: body_bytes.len(),
+            action: CaptureAction::Mocked,
+            note: Some(format!("Replayed · Map Local: {}", mock.url_pattern)),
+        });
+        return Ok(recorded);
+    }
+
+    let upstream_port = state.upstream_port.load(Ordering::Relaxed) as u16;
+    let mut builder = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30));
+    if upstream_port != 0
+        && let Ok(proxy) = reqwest::Proxy::all(format!("http://127.0.0.1:{upstream_port}"))
+    {
+        builder = builder.proxy(proxy);
+    }
+    let client = builder.build().map_err(|_| VelaError::Transport)?;
+    let req_method =
+        reqwest::Method::from_bytes(exchange.method.as_bytes()).unwrap_or(reqwest::Method::GET);
+    let mut req_builder = client.request(req_method, &exchange.url);
+    for h in &exchange.request_headers {
+        let lower = h.name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "host" | "content-length" | "proxy-connection" | "connection" | "accept-encoding"
+        ) {
+            continue;
+        }
+        req_builder = req_builder.header(&h.name, &h.value);
+    }
+    if !exchange.request_body.is_empty() {
+        req_builder = req_builder.body(exchange.request_body.clone());
+    }
+    let resp = req_builder.send().await.map_err(|_| VelaError::Transport)?;
+    let status_code = resp.status().as_u16();
+    let resp_headers: Vec<CaptureHeader> = resp
+        .headers()
+        .iter()
+        .filter_map(|(k, v)| {
+            v.to_str().ok().map(|val| CaptureHeader {
+                name: k.as_str().to_owned(),
+                value: val.to_owned(),
+            })
+        })
+        .collect();
+    let resp_bytes = resp.bytes().await.map_err(|_| VelaError::Transport)?;
+    let content_encoding = resp_headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case("content-encoding"))
+        .map(|h| h.value.as_str());
+    let response_body = decode_preview(&resp_bytes, content_encoding);
+    let is_https = exchange.scheme == "https";
+    let recorded = state.record(CapturedExchange {
+        id: 0,
+        started_at_ms,
+        local_time,
+        client_ip: "127.0.0.1".into(),
+        method: exchange.method,
+        scheme: exchange.scheme,
+        host: exchange.host,
+        path: exchange.path,
+        url: exchange.url,
+        status: Some(status_code),
+        elapsed_ms: start.elapsed().as_millis() as u64,
+        request_headers: exchange.request_headers,
+        response_headers: resp_headers,
+        request_body: exchange.request_body,
+        response_body,
+        request_bytes: exchange.request_bytes,
+        response_bytes: resp_bytes.len(),
+        action: if is_https {
+            CaptureAction::Mitm
+        } else {
+            CaptureAction::Passthrough
+        },
+        note: Some("Replayed from Vela".into()),
+    });
+    Ok(recorded)
+}
+
+pub(super) async fn install_mac_root_ca(cert_path: PathBuf) -> Result<String, VelaError> {
+    #[cfg(target_os = "macos")]
+    {
+        if !cert_path.exists() {
+            return Err(VelaError::Unavailable(
+                "Root CA certificate not generated yet. Enable Capture Proxy first.".into(),
+            ));
+        }
+        let home = std::env::var_os("HOME")
+            .ok_or_else(|| VelaError::Unavailable("HOME directory unavailable".into()))?;
+        let keychain = PathBuf::from(home)
+            .join("Library")
+            .join("Keychains")
+            .join("login.keychain-db");
+        let output = tokio::process::Command::new("/usr/bin/security")
+            .arg("add-trusted-cert")
+            .arg("-r")
+            .arg("trustRoot")
+            .arg("-k")
+            .arg(&keychain)
+            .arg(&cert_path)
+            .output()
+            .await
+            .map_err(|e| VelaError::Io(e.kind().to_string()))?;
+        if output.status.success() {
+            Ok("Vela Root CA installed & trusted in login Keychain.".into())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            Err(VelaError::Unavailable(if stderr.is_empty() {
+                "Keychain authorization was cancelled.".into()
+            } else {
+                stderr
+            }))
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = cert_path;
+        Err(VelaError::Unavailable(
+            "One-click Root CA installation is currently supported on macOS.".into(),
+        ))
+    }
+}
+
 pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
     let mut cfg = config.unwrap_or_default();
     cfg.enabled = true;
@@ -1402,7 +1585,7 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
                 },
             ],
             request_body: String::new(),
-            response_body: r#"{"tag_name":"v0.6.0","name":"Vela v0.6.0","draft":false,"prerelease":false}"#.into(),
+            response_body: r#"{"tag_name":"v0.7.0","name":"Vela v0.7.0","draft":false,"prerelease":false}"#.into(),
             request_bytes: 0,
             response_bytes: 74,
             action: CaptureAction::Rewritten,

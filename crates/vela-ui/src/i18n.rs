@@ -476,6 +476,17 @@ labels! {
     MethodColumn => ("Method", "Method"),
     ModeColumn => ("Mode", "Mode"),
     TimeColumn => ("Duration", "耗时"),
+    ReplayAction => ("Replay", "重放"),
+    CreateMockAction => ("Mock", "转为 Mock"),
+    InstallMacCa => ("Install & Trust on This Mac", "一键安装并信任本机根证书"),
+    TakeoverMacProxy => ("Capture Mac Apps (Route System Proxy)", "同时捕获本机应用（接管系统代理）"),
+    TakeoverMacProxyHint => ("Automatically route macOS System Proxy through Capture Proxy while enabled, and restore it when stopped.", "开启抓包时自动将 macOS 系统代理切至抓包端口，关闭抓包后自动还原。"),
+    MitmTooltip => ("HTTPS Decryption (SSL Proxying): decrypts allowlisted HTTPS domains using Vela Root CA.", "HTTPS 解密（等同 Charles SSL Proxying）：使用本地根证书解密白名单域名。"),
+    SearchBodyPlaceholder => ("Search in body…", "在内容中搜索关键词…"),
+    CliToolTitle => ("Command-Line Tool (`vela` CLI)", "命令行工具（`vela` CLI）"),
+    CliToolHint => ("Control Vela, inspect live HTTPS captures, replay requests, and run diagnostics from scripts or AI agents using `--json`.", "在终端、脚本或 AI 助手中直接通过 `vela` 命令与 `--json` 查看抓包、重放请求和诊断网络。"),
+    InstallCli => ("Install `vela` CLI", "安装 `vela` 命令"),
+    ReinstallCli => ("Reinstall CLI", "重新安装 CLI"),
 }
 
 #[cfg(test)]

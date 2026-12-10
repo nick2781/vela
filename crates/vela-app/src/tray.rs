@@ -15,6 +15,7 @@ fn labels(locale: Locale) -> TrayLabels<'static> {
         dashboard: t(locale, Text::Dashboard),
         proxy: t(locale, Text::SystemProxy),
         tun: t(locale, Text::Tun),
+        capture: t(locale, Text::CaptureProxy),
         shell: t(locale, Text::CopyShellProxy),
         mode: t(locale, Text::OutboundMode),
         direct: t(locale, Text::Direct),
@@ -57,6 +58,8 @@ pub fn install(smoke_test: bool, cx: &mut App) {
                 let enabled = state.snapshot.system_proxy;
                 let tun = state.snapshot.tun;
                 let can_toggle_tun = state.snapshot.can_toggle_tun();
+                let capture_snap = stores.capture.read(cx).0.clone();
+                let capture_enabled = capture_snap.config.enabled;
                 let mixed_port = state.snapshot.mixed_port;
                 let can_copy_shell = cfg!(target_os = "macos")
                     && state.snapshot.connected
@@ -85,7 +88,13 @@ pub fn install(smoke_test: bool, cx: &mut App) {
                         state.snapshot.mode,
                         rates,
                     );
-                    tray.update_controls(labels(state.locale), tun, can_toggle_tun, can_copy_shell);
+                    tray.update_controls(
+                        labels(state.locale),
+                        tun,
+                        can_toggle_tun,
+                        capture_enabled,
+                        can_copy_shell,
+                    );
                     if let Err(error) = tray.update_profiles(
                         t(state.locale, Text::Profile),
                         &profiles,
@@ -128,6 +137,11 @@ pub fn install(smoke_test: bool, cx: &mut App) {
                     }
                     Some(TrayAction::ToggleTun) if can_toggle_tun => {
                         stores.send(AppCommand::SetTun(!tun), cx)
+                    }
+                    Some(TrayAction::ToggleCapture) => {
+                        let mut next = capture_snap.config.clone();
+                        next.enabled = !capture_enabled;
+                        stores.update_capture_config(next, cx);
                     }
                     Some(TrayAction::CopyShellProxy) if can_copy_shell => {
                         let address = format!("http://127.0.0.1:{mixed_port}");
