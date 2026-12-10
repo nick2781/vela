@@ -104,6 +104,14 @@ pub struct SettingsStore {
     pub locale: Locale,
 }
 
+#[derive(Default)]
+pub struct EgressStore {
+    pub pending: bool,
+    pub result: Option<Arc<Result<EgressReport, VelaError>>>,
+    pub probe_pending: bool,
+    pub probe_result: Option<Arc<Result<EndpointProbeReport, VelaError>>>,
+}
+
 #[derive(Clone)]
 pub struct AppStores {
     pub telemetry: Entity<TelemetryStore>,
@@ -114,6 +122,7 @@ pub struct AppStores {
     pub logs: Entity<LogStore>,
     pub update: Entity<UpdateStore>,
     pub settings: Entity<SettingsStore>,
+    pub egress: Entity<EgressStore>,
     pub runtime: RuntimeHandle,
 }
 impl Global for AppStores {}
@@ -139,6 +148,7 @@ impl AppStores {
                 locale: preferred_locale(settings.desktop.language, locale),
                 snapshot: settings,
             }),
+            egress: cx.new(|_| EgressStore::default()),
             runtime,
         };
         // watch::changed is executor-independent. There is no polling timer, block_on,
@@ -263,6 +273,49 @@ impl AppStores {
             });
             let _ = self.runtime.send(AppCommand::DismissError);
         }
+    }
+
+    pub(crate) fn run_egress_check(&self, cx: &mut App) {
+        if self.egress.read(cx).pending {
+            return;
+        }
+        self.egress.update(cx, |store, cx| {
+            store.pending = true;
+            cx.notify();
+        });
+        let runtime = self.runtime.clone();
+        let egress = self.egress.downgrade();
+        cx.spawn(async move |cx| {
+            let result = runtime.check_egress().await;
+            let _ = egress.update(cx, |store, cx| {
+                store.pending = false;
+                store.result = Some(Arc::new(result));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn run_endpoint_probe(&self, target: String, cx: &mut App) {
+        if self.egress.read(cx).probe_pending {
+            return;
+        }
+        self.egress.update(cx, |store, cx| {
+            store.probe_pending = true;
+            store.probe_result = None;
+            cx.notify();
+        });
+        let runtime = self.runtime.clone();
+        let egress = self.egress.downgrade();
+        cx.spawn(async move |cx| {
+            let result = runtime.probe_endpoint(target).await;
+            let _ = egress.update(cx, |store, cx| {
+                store.probe_pending = false;
+                store.probe_result = Some(Arc::new(result));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 

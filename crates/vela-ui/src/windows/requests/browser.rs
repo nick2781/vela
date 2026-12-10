@@ -77,9 +77,7 @@ pub(super) fn facets(
         .w_full()
         .gap_0()
         .p(px(2.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme.border)
+        .rounded(px(7.))
         .bg(theme.tab_bar_segmented);
     for (index, (kind, label)) in [
         (Facet::Process, Text::Process),
@@ -90,19 +88,20 @@ pub(super) fn facets(
     {
         let selected = facet == kind;
         let variant = if selected {
+            // Keep active == color so `.selected(true)` renders bright Apple Blue instead of pressed navy.
             ButtonCustomVariant::new(cx)
-                .color(theme.tab_active)
-                .foreground(theme.tab_active_foreground)
-                .hover(theme.tab_active)
-                .hover_foreground(theme.tab_active_foreground)
-                .active(theme.tab_active)
+                .color(theme.primary)
+                .foreground(theme.primary_foreground)
+                .hover(theme.primary)
+                .hover_foreground(theme.primary_foreground)
+                .active(theme.primary)
         } else {
             ButtonCustomVariant::new(cx)
                 .color(theme.transparent)
-                .foreground(theme.muted_foreground)
-                .hover(theme.list_hover)
+                .foreground(theme.foreground.opacity(0.86))
+                .hover(theme.foreground.opacity(0.06))
                 .hover_foreground(theme.foreground)
-                .active(theme.list_hover)
+                .active(theme.foreground.opacity(0.10))
         };
         tabs = tabs.child(
             Button::new(("request-facet", index))
@@ -110,16 +109,13 @@ pub(super) fn facets(
                 .h(px(24.))
                 .flex_1()
                 .min_w_0()
-                .rounded(px(4.))
+                .rounded(px(5.5))
                 .text_size(px(12.5))
-                .font_weight(if selected {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
+                .font_weight(FontWeight::MEDIUM)
                 .label(t(locale, label))
                 .selected(selected)
                 .custom(variant)
+                .when(selected, |button| button.shadow_xs())
                 .on_click(cx.listener(move |view, _, _, cx| {
                     if view.facet != kind {
                         view.facet = kind;
@@ -129,21 +125,16 @@ pub(super) fn facets(
                 })),
         );
     }
-    let all_selected = view.group.is_none();
     let all = facet_button(
         "request-facet-all",
         t(locale, Text::AllRequests).into(),
         total,
         Icon::new(IconName::ListFilter)
             .size(px(14.))
-            .text_color(if all_selected {
-                cx.theme().sidebar_accent_foreground
-            } else {
-                cx.theme().muted_foreground
-            })
+            .text_color(cx.theme().muted_foreground)
             .flex_none()
             .into_any_element(),
-        all_selected,
+        view.group.is_none(),
         cx,
     )
     .on_click(cx.listener(|view, _, _, cx| {
@@ -222,19 +213,14 @@ pub(super) fn facets(
                             } else {
                                 name.clone()
                             };
-                            let is_selected = selected.as_ref() == Some(&name);
                             let icon = if facet == Facet::Process {
                                 let path =
                                     process_paths.get(&name).map(String::as_str).unwrap_or("");
-                                process_icon(&name, path, px(20.), cx)
+                                process_icon(&name, path, px(21.), cx)
                             } else {
                                 Icon::new(IconName::Globe)
-                                    .size(px(15.))
-                                    .text_color(if is_selected {
-                                        cx.theme().sidebar_accent_foreground
-                                    } else {
-                                        cx.theme().muted_foreground
-                                    })
+                                    .size(px(16.))
+                                    .text_color(cx.theme().muted_foreground)
                                     .flex_none()
                                     .into_any_element()
                             };
@@ -243,7 +229,7 @@ pub(super) fn facets(
                                 label,
                                 scope.count(group),
                                 icon,
-                                is_selected,
+                                selected.as_ref() == Some(&name),
                                 cx,
                             )
                             .on_click(move |_, _, cx| {
@@ -276,7 +262,7 @@ fn facet_button(
         .small()
         .h(px(34.))
         .w_full()
-        .rounded(px(6.))
+        .rounded(px(7.))
         .overflow_hidden()
         .text_size(px(13.5))
         .accessibility_label(label.clone())
@@ -296,12 +282,8 @@ fn facet_button(
         .child(
             data_text(count.to_string(), cx)
                 .flex_none()
-                .text_size(px(12.))
-                .text_color(if selected {
-                    cx.theme().sidebar_accent_foreground.opacity(0.75)
-                } else {
-                    cx.theme().muted_foreground
-                }),
+                .text_size(px(12.5))
+                .text_color(cx.theme().muted_foreground),
         )
 }
 
@@ -507,33 +489,19 @@ impl DetailedColumns {
         } else if !index.is_multiple_of(2) {
             theme.list_even
         } else {
-            theme.colors.list
+            theme.transparent
         };
         let hover_bg = theme.list_hover;
         let mut inner = row()
-            .id(SharedString::from(connection.id.clone()))
-            .relative()
-            .h(px(34.))
+            .h(px(32.))
             .w_full()
             .flex_none()
-            .px_4()
+            .px_2()
             .gap_2()
             .text_size(px(13.5))
-            .border_b_1()
-            .border_color(theme.table_row_border)
+            .rounded(px(6.))
             .bg(row_bg)
             .hover(move |row| if selected { row } else { row.bg(hover_bg) })
-            .when(selected, |row| {
-                row.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(2.))
-                        .bg(theme.primary),
-                )
-            })
             .child(status_cell);
 
         for &col in self.visible.iter() {
@@ -563,9 +531,8 @@ impl DetailedColumns {
                         .px_1p5()
                         .py(px(1.))
                         .rounded(px(4.))
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_size(px(11.5))
+                        .text_size(px(12.))
+                        .bg(theme.muted.opacity(0.75))
                         .text_color(theme.muted_foreground)
                         .child(connection.rule.clone()),
                 ),
@@ -609,23 +576,30 @@ impl DetailedColumns {
                 DashboardColumn::Protocol => {
                     let protocol = connection.protocol();
                     let dark = theme.mode.is_dark();
-                    let (bg, fg, border) = match protocol {
+                    let (bg, fg) = match protocol {
                         ConnectionProtocol::Https => (
-                            theme.chart_1.opacity(if dark { 0.14 } else { 0.08 }),
+                            theme.chart_4.opacity(if dark { 0.22 } else { 0.14 }),
+                            theme.chart_4,
+                        ),
+                        ConnectionProtocol::Http => (
+                            theme.chart_1.opacity(if dark { 0.22 } else { 0.14 }),
                             theme.chart_1,
-                            theme.chart_1.opacity(if dark { 0.30 } else { 0.24 }),
                         ),
-                        ConnectionProtocol::Quic | ConnectionProtocol::Dns => (
-                            theme.chart_2.opacity(if dark { 0.14 } else { 0.08 }),
-                            theme.chart_2,
-                            theme.chart_2.opacity(if dark { 0.30 } else { 0.24 }),
+                        ConnectionProtocol::Quic => (
+                            theme.chart_3.opacity(if dark { 0.22 } else { 0.14 }),
+                            theme.chart_3,
                         ),
-                        ConnectionProtocol::Http
-                        | ConnectionProtocol::Udp
-                        | ConnectionProtocol::Tcp => (
-                            theme.muted.opacity(0.6),
+                        ConnectionProtocol::Dns => (
+                            theme.success.opacity(if dark { 0.22 } else { 0.14 }),
+                            theme.success,
+                        ),
+                        ConnectionProtocol::Udp => (
+                            theme.chart_5.opacity(if dark { 0.22 } else { 0.14 }),
+                            theme.chart_5,
+                        ),
+                        ConnectionProtocol::Tcp => (
+                            theme.muted.opacity(if dark { 0.9 } else { 0.95 }),
                             theme.muted_foreground,
-                            theme.border,
                         ),
                     };
                     row().child(
@@ -633,9 +607,7 @@ impl DetailedColumns {
                             .px_1p5()
                             .py(px(1.))
                             .rounded(px(4.))
-                            .border_1()
-                            .border_color(border)
-                            .text_size(px(10.5))
+                            .text_size(px(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .bg(bg)
                             .text_color(fg)
@@ -681,7 +653,13 @@ impl DetailedColumns {
             inner = inner.child(cell);
         }
 
-        inner
+        div()
+            .id(SharedString::from(connection.id.clone()))
+            .w_full()
+            .px_2()
+            .py(px(1.))
+            .bg(theme.colors.list)
+            .child(inner)
     }
 }
 

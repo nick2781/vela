@@ -1,3 +1,4 @@
+use super::egress::EgressView;
 use super::hosts::HostsView;
 use super::{
     Locale, Text, card, column, control, data_text, muted, row, segment_control, segment_group, t,
@@ -24,6 +25,7 @@ pub(super) struct NetworkTools {
     dns: Entity<DnsTools>,
     logs: Entity<Logs>,
     hosts: Option<Entity<HostsView>>,
+    connectivity: Option<Entity<EgressView>>,
     selected: ToolsTab,
     _locale: Subscription,
 }
@@ -33,6 +35,7 @@ enum ToolsTab {
     Logs,
     Dns,
     Hosts,
+    Connectivity,
 }
 
 impl NetworkTools {
@@ -43,9 +46,18 @@ impl NetworkTools {
             logs: cx.new(|cx| Logs::new(stores.clone(), cx)),
             stores,
             hosts: None,
+            connectivity: None,
             selected: ToolsTab::Logs,
             _locale: locale,
         }
+    }
+
+    pub(super) fn select_connectivity(&mut self, cx: &mut Context<Self>) {
+        self.selected = ToolsTab::Connectivity;
+        if self.connectivity.is_none() {
+            self.connectivity = Some(cx.new(|cx| EgressView::full(self.stores.clone(), cx)));
+        }
+        cx.notify();
     }
 
     pub(super) fn save_hosts(&mut self, cx: &mut Context<Self>) {
@@ -73,6 +85,11 @@ impl Render for NetworkTools {
             (ToolsTab::Logs, "tools-tab-logs", Text::Logs),
             (ToolsTab::Dns, "tools-tab-dns", Text::DnsTools),
             (ToolsTab::Hosts, "tools-tab-hosts", Text::Hosts),
+            (
+                ToolsTab::Connectivity,
+                "tools-tab-connectivity",
+                Text::Connectivity,
+            ),
         ] {
             let selected = self.selected == tab;
             tabs = tabs.child(
@@ -85,6 +102,10 @@ impl Render for NetworkTools {
                         view.selected = tab;
                         if tab == ToolsTab::Hosts && view.hosts.is_none() {
                             view.hosts = Some(cx.new(|cx| HostsView::new(view.stores.clone(), cx)));
+                        }
+                        if tab == ToolsTab::Connectivity && view.connectivity.is_none() {
+                            view.connectivity =
+                                Some(cx.new(|cx| EgressView::full(view.stores.clone(), cx)));
                         }
                         cx.notify();
                     })),
@@ -112,6 +133,10 @@ impl Render for NetworkTools {
                         ToolsTab::Hosts => div()
                             .size_full()
                             .children(self.hosts.clone())
+                            .into_any_element(),
+                        ToolsTab::Connectivity => div()
+                            .size_full()
+                            .children(self.connectivity.clone())
                             .into_any_element(),
                     }),
             )

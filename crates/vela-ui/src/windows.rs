@@ -125,10 +125,11 @@ fn row() -> Div {
 fn card(cx: &App) -> Div {
     column()
         .p_4()
-        .rounded(px(8.))
+        .rounded(px(14.))
         .border_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().group_box)
+        .shadow_sm()
 }
 fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
@@ -263,8 +264,8 @@ fn toolbar_pill(id: &'static str, enabled: bool, disabled: bool, cx: &App) -> Bu
         .small()
         .h(px(30.))
         .px_3()
-        .text_size(px(13.))
-        .rounded(px(6.))
+        .text_size(px(13.5))
+        .rounded(px(7.))
         .custom(
             ButtonCustomVariant::new(cx)
                 .color(if disabled {
@@ -396,6 +397,13 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub fn open_connectivity_tool(&mut self, cx: &mut Context<Self>) {
+        self.navigate(Page::Logs, cx);
+        if let Some(tools) = self.content.read(cx).network_tools.clone() {
+            tools.update(cx, |tools, cx| tools.select_connectivity(cx));
+        }
+    }
+
     pub fn page(&self) -> Page {
         self.page
     }
@@ -468,7 +476,7 @@ impl Render for MainWindow {
                 .custom(sidebar_control(cx, selected))
                 .h(px(36.))
                 .w_full()
-                .rounded(px(6.))
+                .rounded(px(8.))
                 .icon(page.icon())
                 .selected(selected)
                 .tooltip(t(locale, page.label()));
@@ -486,22 +494,23 @@ impl Render for MainWindow {
                         data_text(self.active_requests.to_string(), cx)
                             .px_1p5()
                             .py_0p5()
-                            .rounded(px(4.))
-                            .text_size(px(11.5))
+                            .rounded(px(5.))
+                            .text_size(px(12.))
                             .bg(if selected {
-                                cx.theme().sidebar_accent_foreground.opacity(0.16)
+                                cx.theme().sidebar_accent_foreground.opacity(0.22)
                             } else {
                                 cx.theme().group_box
                             })
                             .text_color(if selected {
                                 cx.theme().sidebar_accent_foreground
                             } else {
-                                cx.theme().muted_foreground
+                                cx.theme().foreground
                             }),
                     );
                 }
                 if page == Page::Settings && self.stores.update.read(cx).0.is_ready() {
-                    button = button.child(div().size(px(7.)).rounded_full().bg(cx.theme().primary));
+                    button =
+                        button.child(div().size(px(8.)).rounded(px(4.)).bg(cx.theme().primary));
                 }
             }
             if page == Page::Settings {
@@ -513,7 +522,7 @@ impl Render for MainWindow {
         let mut dashboard = Button::new("dashboard")
             .custom(sidebar_control(cx, false))
             .h(px(36.))
-            .rounded(px(6.))
+            .rounded(px(8.))
             .icon(IconName::Gauge)
             .w_full()
             .tooltip(t(locale, Text::Dashboard))
@@ -646,7 +655,7 @@ impl Render for Header {
             .h(px(30.))
             .p(px(2.))
             .gap(px(2.))
-            .rounded(px(6.))
+            .rounded(px(7.))
             .bg(theme.tab_bar_segmented)
             .border_1()
             .border_color(theme.border);
@@ -661,39 +670,35 @@ impl Render for Header {
             let selected = mode == current_mode;
             let dot_color = match mode {
                 OutboundMode::Rule => theme.chart_1,
-                OutboundMode::Global => theme.warning,
-                OutboundMode::Direct => theme.chart_2,
+                OutboundMode::Global => theme.chart_2,
+                OutboundMode::Direct => theme.chart_3,
             };
             let stores = self.stores.clone();
             let variant = ButtonCustomVariant::new(cx)
                 .color(if selected {
-                    theme.tab_active
+                    theme.group_box
                 } else {
                     theme.transparent
                 })
                 .foreground(if selected {
-                    theme.tab_active_foreground
+                    theme.foreground
                 } else {
                     theme.muted_foreground
                 })
-                .hover_foreground(if selected {
-                    theme.tab_active_foreground
-                } else {
-                    theme.foreground
-                })
+                .hover_foreground(theme.foreground)
                 .hover(if selected {
-                    theme.tab_active
+                    theme.group_box
                 } else {
                     theme.list_hover
                 })
-                .active(theme.tab_active);
+                .active(theme.group_box);
             mode_switcher = mode_switcher.child(
                 Button::new(("outbound-mode-seg", index))
                     .small()
                     .h(px(24.))
                     .px_2p5()
-                    .rounded(px(4.))
-                    .text_size(px(13.))
+                    .rounded(px(5.))
+                    .text_size(px(13.5))
                     .font_weight(if selected {
                         FontWeight::SEMIBOLD
                     } else {
@@ -703,7 +708,7 @@ impl Render for Header {
                     .selected(selected)
                     .disabled(mode_disabled)
                     .when(selected, |btn| {
-                        btn.child(
+                        btn.shadow_xs().child(
                             div()
                                 .size(px(6.))
                                 .rounded_full()
@@ -893,21 +898,20 @@ impl Render for PageView {
             .justify_between()
             .child(
                 div()
-                    .text_size(px(22.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(26.))
+                    .font_weight(FontWeight::BOLD)
                     .child(t(locale, self.page.label())),
             )
             .when(state.mock, |heading| {
                 heading.child(
                     div()
-                        .px_2()
-                        .py_0p5()
-                        .rounded(px(5.))
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .text_size(px(11.5))
+                        .px_2p5()
+                        .py_1()
+                        .rounded(px(6.))
+                        .bg(cx.theme().accent)
+                        .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(cx.theme().accent_foreground)
                         .child(t(locale, Text::DemoNotice)),
                 )
             });

@@ -255,7 +255,10 @@ pub(super) async fn run(
                         continue;
                     }
                     RuntimeCommand::CheckEgress(reply) => {
-                        if live.core.is_some() && live.settings.connected && live.settings.mixed_port != 0 {
+                        if live.core.is_some()
+                            && live.settings.connected
+                            && live.settings.mixed_port != 0
+                        {
                             let port = live.settings.mixed_port;
                             tokio::spawn(async move {
                                 let _ = reply.send(crate::egress::check(port).await);
@@ -263,6 +266,22 @@ pub(super) async fn run(
                         } else {
                             let _ = reply.send(Err(VelaError::Unavailable(
                                 "Connect a Vela-managed core to check its outbound network".into(),
+                            )));
+                        }
+                        continue;
+                    }
+                    RuntimeCommand::ProbeEndpoint { target, reply } => {
+                        if live.core.is_some()
+                            && live.settings.connected
+                            && live.settings.mixed_port != 0
+                        {
+                            let port = live.settings.mixed_port;
+                            tokio::spawn(async move {
+                                let _ = reply.send(crate::egress::probe_endpoint(port, &target).await);
+                            });
+                        } else {
+                            let _ = reply.send(Err(VelaError::Unavailable(
+                                "Connect a Vela-managed core to test endpoints".into(),
                             )));
                         }
                         continue;

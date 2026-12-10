@@ -15,7 +15,7 @@ use gpui_kit::{
 use std::rc::Rc;
 use vela_domain::{AppCommand, OutboundMode};
 
-actions!(vela, [OpenPalette]);
+actions!(vela, [OpenPalette, OpenConnectivityTool]);
 
 #[derive(Action, Clone, PartialEq)]
 #[action(namespace = vela, no_json)]
@@ -77,6 +77,17 @@ pub fn install_shortcuts(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx:
             .is_some_and(|active| active.window_id() == handle.window_id())
         {
             let _ = main.update(cx, |main, cx| main.save_profile(cx));
+        }
+    });
+    cx.on_action(|_: &OpenConnectivityTool, cx| {
+        let ShortcutWindow(handle, ref main) = *cx.global::<ShortcutWindow>();
+        let main = main.clone();
+        let _ = main.update(cx, |main, cx| main.open_connectivity_tool(cx));
+        if cx
+            .active_window()
+            .is_none_or(|active| active.window_id() != handle.window_id())
+        {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
         }
     });
     cx.on_action(|action: &NavigatePage, cx| {

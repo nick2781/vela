@@ -1,120 +1,190 @@
-use super::{Locale, Text, column, data_text, error_text, muted, row, t};
+use super::{
+    Locale, Text, card, column, data_text, error_text, muted, palette::OpenConnectivityTool, row,
+    segment_control, segment_group, t,
+};
 use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Sizable,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
+        input::{Input, InputEvent, InputState},
     },
+    prelude::FluentBuilder as _,
     *,
 };
-use vela_domain::{AppCommand, EgressReport, LanProxy, ServiceStatus, VelaError};
+use vela_domain::{
+    AppCommand, EgressReport, EndpointProbeLeg, EndpointProbeReport, ExitAddress, LanProxy,
+    ServiceCategory, ServiceCheck, ServiceStatus, VelaError,
+};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum CategoryFilter {
+    #[default]
+    All,
+    Ai,
+    Streaming,
+    Developer,
+}
+
+impl CategoryFilter {
+    const ALL: [(Self, Text); 4] = [
+        (Self::All, Text::AllServices),
+        (Self::Ai, Text::CategoryAi),
+        (Self::Streaming, Text::CategoryStreaming),
+        (Self::Developer, Text::CategoryDeveloper),
+    ];
+
+    fn matches(self, category: ServiceCategory) -> bool {
+        match self {
+            Self::All => true,
+            Self::Ai => category == ServiceCategory::Ai,
+            Self::Streaming => category == ServiceCategory::Streaming,
+            Self::Developer => category == ServiceCategory::Developer,
+        }
+    }
+}
 
 pub(super) struct EgressView {
     stores: AppStores,
-    pending: bool,
-    result: Option<Result<EgressReport, VelaError>>,
-    _subscription: Subscription,
+    full_mode: bool,
+    category: CategoryFilter,
+    probe_input: Option<Entity<InputState>>,
+    probe_locale: Option<Locale>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EgressView {
     pub(super) fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.observe(&stores.settings, |_, _, cx| cx.notify());
+        Self::with_mode(stores, false, cx)
+    }
+
+    pub(super) fn full(stores: AppStores, cx: &mut Context<Self>) -> Self {
+        Self::with_mode(stores, true, cx)
+    }
+
+    fn with_mode(stores: AppStores, full_mode: bool, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe(&stores.settings, |_, _, cx| cx.notify()),
+            cx.observe(&stores.egress, |_, _, cx| cx.notify()),
+        ];
         Self {
             stores,
-            pending: false,
-            result: None,
-            _subscription: subscription,
+            full_mode,
+            category: CategoryFilter::All,
+            probe_input: None,
+            probe_locale: None,
+            _subscriptions: subscriptions,
         }
     }
 
-    fn check(&mut self, cx: &mut Context<Self>) {
-        if self.pending {
-            return;
-        }
-        self.pending = true;
-        self.result = None;
-        cx.notify();
-        let runtime = self.stores.runtime.clone();
-        cx.spawn(async move |view, cx| {
-            let result = runtime.check_egress().await;
-            let _ = view.update(cx, |view, cx| {
-                view.pending = false;
-                view.result = Some(result);
-                cx.notify();
+    fn ensure_probe_input(
+        &mut self,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let input = if let Some(existing) = &self.probe_input {
+            existing.clone()
+        } else {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            self._subscriptions.push(cx.subscribe(
+                &input,
+                |view, state, event: &InputEvent, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        let target = state.read(cx).value().trim().to_owned();
+                        if !target.is_empty() {
+                            view.stores.run_endpoint_probe(target, cx);
+                        }
+                    }
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            ));
+            self.probe_input = Some(input.clone());
+            input
+        };
+        if self.probe_locale != Some(locale) {
+            input.update(cx, |state, cx| {
+                state.set_placeholder(t(locale, Text::CustomEndpointPlaceholder), window, cx);
             });
-        })
-        .detach();
+            self.probe_locale = Some(locale);
+        }
+        input
     }
-}
 
-impl Render for EgressView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_compact(&mut self, cx: &mut Context<Self>) -> Div {
         let locale = self.stores.locale(cx);
         let state = self.stores.settings.read(cx).snapshot.clone();
+        let egress = self.stores.egress.read(cx);
+        let pending = egress.pending;
+        let result = egress.result.clone();
         let sharing = state.lan_proxy.is_some();
-        let stores = self.stores.clone();
-        let mut panel = column()
-            .w_full()
-            .gap_3()
-            .flex_none()
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(14.5))
-                            .child(t(locale, Text::Egress)),
-                    )
-                    .child(
-                        row()
-                            .flex_none()
-                            .gap_2()
-                            .child(
-                                Button::new("lan-share")
-                                    .small()
-                                    .ghost()
-                                    .icon(IconName::QrCode)
-                                    .label(t(
-                                        locale,
-                                        if sharing {
-                                            Text::LanStop
-                                        } else {
-                                            Text::LanStart
-                                        },
-                                    ))
-                                    .disabled(state.busy || !state.connected)
-                                    .on_click(move |_, _, cx| {
-                                        stores.send(AppCommand::SetLanSharing(!sharing), cx)
-                                    }),
-                            )
-                            .child(
-                                Button::new("check-egress")
-                                    .small()
-                                    .icon(IconName::Radar)
-                                    .label(t(
-                                        locale,
-                                        if self.pending {
-                                            Text::Working
-                                        } else {
-                                            Text::CheckEgress
-                                        },
-                                    ))
-                                    .disabled(self.pending || !state.connected)
-                                    .on_click(cx.listener(|view, _, _, cx| view.check(cx))),
-                            ),
-                    ),
-            )
-            .child(
-                muted(t(locale, Text::EgressHint), cx)
-                    .w_full()
-                    .text_size(px(12.5)),
-            );
+        let stores_lan = self.stores.clone();
+        let stores_check = self.stores.clone();
+
+        let mut panel = card(cx).p_4().gap_3().flex_none().child(
+            row()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(15.))
+                        .truncate()
+                        .child(t(locale, Text::Egress)),
+                )
+                .child(
+                    row()
+                        .flex_none()
+                        .gap_1p5()
+                        .child(
+                            Button::new("lan-share")
+                                .small()
+                                .ghost()
+                                .icon(IconName::QrCode)
+                                .label(t(
+                                    locale,
+                                    if sharing {
+                                        Text::LanStop
+                                    } else {
+                                        Text::LanStart
+                                    },
+                                ))
+                                .disabled(state.busy || !state.connected)
+                                .on_click(move |_, _, cx| {
+                                    stores_lan.send(AppCommand::SetLanSharing(!sharing), cx)
+                                }),
+                        )
+                        .child(
+                            Button::new("check-egress")
+                                .small()
+                                .icon(IconName::Radar)
+                                .label(t(
+                                    locale,
+                                    if pending {
+                                        Text::Working
+                                    } else {
+                                        Text::CheckEgress
+                                    },
+                                ))
+                                .disabled(pending || !state.connected)
+                                .on_click(move |_, _, cx| stores_check.run_egress_check(cx)),
+                        )
+                        .child(
+                            Button::new("open-connectivity-tool")
+                                .small()
+                                .ghost()
+                                .icon(IconName::ArrowUpRight)
+                                .tooltip(t(locale, Text::OpenConnectivityTool))
+                                .accessibility_label(t(locale, Text::OpenConnectivityTool))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(OpenConnectivityTool), cx)
+                                }),
+                        ),
+                ),
+        );
+
         if let Some(proxy) = &state.lan_proxy {
             panel = panel.child(
                 lan_details(proxy, locale, cx)
@@ -122,19 +192,771 @@ impl Render for EgressView {
                     .test_support(),
             );
         }
-        match &self.result {
+
+        match result.as_deref() {
             Some(Ok(report)) => {
                 panel = panel.child(
-                    report_result(report, locale, cx)
+                    compact_report_result(report, locale, cx)
                         .id("egress-result")
                         .test_support(),
-                )
+                );
             }
             Some(Err(error)) => panel = panel.child(error_text(error.to_string(), cx)),
+            None if !pending => {
+                panel = panel.child(muted(t(locale, Text::RunCheckPrompt), cx).text_size(px(13.)));
+            }
             None => {}
         }
         panel
     }
+
+    fn render_full(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let locale = self.stores.locale(cx);
+        let theme = cx.theme().clone();
+        let state = self.stores.settings.read(cx).snapshot.clone();
+        let egress = self.stores.egress.read(cx);
+        let pending = egress.pending;
+        let result = egress.result.clone();
+        let probe_pending = egress.probe_pending;
+        let probe_result = egress.probe_result.clone();
+        let sharing = state.lan_proxy.is_some();
+
+        let probe_input = self.ensure_probe_input(locale, window, cx);
+        let probe_text = probe_input.read(cx).value().trim().to_owned();
+        let can_probe = !probe_text.is_empty() && !probe_pending && state.connected;
+
+        let report_text = result
+            .as_deref()
+            .and_then(|r| r.as_ref().ok())
+            .map(EgressReport::format_report);
+        let stores_check = self.stores.clone();
+        let stores_lan = self.stores.clone();
+        let stores_probe = self.stores.clone();
+
+        // 1. Top Toolbar & Summary Strip
+        let mut toolbar = row().w_full().flex_wrap().justify_between().gap_2().child(
+            row()
+                .gap_2()
+                .child(
+                    Button::new("connectivity-run-check")
+                        .small()
+                        .primary()
+                        .icon(IconName::Radar)
+                        .label(t(
+                            locale,
+                            if pending {
+                                Text::Working
+                            } else {
+                                Text::CheckEgress
+                            },
+                        ))
+                        .disabled(pending || !state.connected)
+                        .on_click(move |_, _, cx| stores_check.run_egress_check(cx)),
+                )
+                .child(
+                    Button::new("connectivity-copy-report")
+                        .small()
+                        .icon(IconName::Copy)
+                        .label(t(locale, Text::CopyReport))
+                        .disabled(report_text.is_none())
+                        .on_click(move |_, _, cx| {
+                            if let Some(text) = &report_text {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("connectivity-lan-share")
+                        .small()
+                        .ghost()
+                        .icon(IconName::QrCode)
+                        .label(t(
+                            locale,
+                            if sharing {
+                                Text::LanStop
+                            } else {
+                                Text::LanStart
+                            },
+                        ))
+                        .disabled(state.busy || !state.connected)
+                        .on_click(move |_, _, cx| {
+                            stores_lan.send(AppCommand::SetLanSharing(!sharing), cx)
+                        }),
+                ),
+        );
+
+        if let Some(Ok(report)) = result.as_deref() {
+            let reachable = report.reachable_count();
+            let total = report.checks.len();
+            let avg = report.average_latency_ms();
+            toolbar = toolbar.child(
+                row()
+                    .gap_2()
+                    .child(
+                        div()
+                            .px_2p5()
+                            .py_1()
+                            .rounded(px(6.))
+                            .bg(theme.success.opacity(if theme.mode.is_dark() {
+                                0.18
+                            } else {
+                                0.12
+                            }))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.success)
+                            .child(format!(
+                                "{reachable} / {total} {}",
+                                t(locale, Text::ReachableSummary)
+                            )),
+                    )
+                    .when_some(avg, |r, ms| {
+                        r.child(
+                            data_text(format!("{} {ms} ms", t(locale, Text::AverageLatency)), cx)
+                                .px_2p5()
+                                .py_1()
+                                .rounded(px(6.))
+                                .bg(theme.muted)
+                                .text_size(px(12.5))
+                                .text_color(latency_color(ms, cx)),
+                        )
+                    }),
+            );
+        }
+
+        // 2. Dual Exit IP Comparison (Proxy vs Direct)
+        let exit_section: Div = match result.as_deref() {
+            Some(Ok(report)) => {
+                let route_badge = report.proxy_differs_from_direct().map(|differs| {
+                    let (label, color) = if differs {
+                        (Text::RoutedViaProxy, theme.success)
+                    } else {
+                        (Text::MatchesDirectIp, theme.warning)
+                    };
+                    div()
+                        .px_2()
+                        .py(px(1.5))
+                        .rounded_full()
+                        .bg(color.opacity(if theme.mode.is_dark() { 0.20 } else { 0.13 }))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color)
+                        .child(t(locale, label))
+                });
+                row()
+                    .w_full()
+                    .items_stretch()
+                    .gap_3()
+                    .child(exit_card(
+                        "proxy-exit",
+                        t(locale, Text::ProxyExit),
+                        &report.address,
+                        route_badge,
+                        locale,
+                        cx,
+                    ))
+                    .child(exit_card(
+                        "direct-exit",
+                        t(locale, Text::DirectExit),
+                        &report.direct_address,
+                        None,
+                        locale,
+                        cx,
+                    ))
+            }
+            Some(Err(error)) => card(cx).p_4().child(error_text(error.to_string(), cx)),
+            None => card(cx).p_4().child(
+                row().justify_between().gap_3().child(
+                    column()
+                        .gap_1()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(15.))
+                                .child(t(locale, Text::Egress)),
+                        )
+                        .child(muted(t(locale, Text::RunCheckPrompt), cx)),
+                ),
+            ),
+        };
+
+        // 3. Custom URL Probe (Proxy vs Direct)
+        let mut custom_probe_card = card(cx)
+            .w_full()
+            .p_4()
+            .gap_3()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(15.))
+                    .child(t(locale, Text::CustomEndpointProbe)),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&probe_input).small()),
+                    )
+                    .child(
+                        Button::new("connectivity-probe-url")
+                            .small()
+                            .icon(IconName::Play)
+                            .label(t(
+                                locale,
+                                if probe_pending {
+                                    Text::Working
+                                } else {
+                                    Text::TestUrl
+                                },
+                            ))
+                            .disabled(!can_probe)
+                            .on_click(move |_, _, cx| {
+                                stores_probe.run_endpoint_probe(probe_text.clone(), cx);
+                            }),
+                    ),
+            );
+        match probe_result.as_deref() {
+            Some(Ok(probe)) => {
+                custom_probe_card = custom_probe_card.child(probe_comparison(probe, locale, cx));
+            }
+            Some(Err(error)) => {
+                custom_probe_card = custom_probe_card.child(error_text(error.to_string(), cx));
+            }
+            None => {}
+        }
+
+        // 4. Service Access Matrix (Filterable by Category)
+        let service_matrix = match result.as_deref() {
+            Some(Ok(report)) => {
+                let mut filter_tabs = segment_group(cx);
+                for (index, (cat, label)) in CategoryFilter::ALL.into_iter().enumerate() {
+                    let selected = self.category == cat;
+                    let count = report
+                        .checks
+                        .iter()
+                        .filter(|c| cat.matches(c.category))
+                        .count();
+                    filter_tabs = filter_tabs.child(
+                        Button::new(("connectivity-cat", index))
+                            .small()
+                            .label(format!("{} ({count})", t(locale, label)))
+                            .selected(selected)
+                            .custom(segment_control(cx, selected))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.category = cat;
+                                cx.notify();
+                            })),
+                    );
+                }
+
+                let cards = row()
+                    .w_full()
+                    .items_stretch()
+                    .gap_2p5()
+                    .flex_wrap()
+                    .children(
+                        report
+                            .checks
+                            .iter()
+                            .filter(|c| self.category.matches(c.category))
+                            .map(|check| service_tile(check, locale, cx)),
+                    );
+
+                Some(
+                    card(cx)
+                        .w_full()
+                        .p_4()
+                        .gap_3()
+                        .id("egress-result")
+                        .test_support()
+                        .child(
+                            row()
+                                .w_full()
+                                .flex_wrap()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(15.))
+                                        .child(t(locale, Text::ServiceAccessMatrix)),
+                                )
+                                .child(filter_tabs),
+                        )
+                        .child(cards)
+                        .child(muted(t(locale, Text::EgressHint), cx).text_size(px(12.5))),
+                )
+            }
+            _ => None,
+        };
+
+        let mut container = column()
+            .id("connectivity-tool-scroll")
+            .size_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_3p5()
+            .pr_1()
+            .child(toolbar)
+            .child(exit_section)
+            .child(custom_probe_card);
+
+        if let Some(matrix) = service_matrix {
+            container = container.child(matrix);
+        }
+        if let Some(proxy) = &state.lan_proxy {
+            container = container.child(
+                card(cx).p_4().child(
+                    lan_details(proxy, locale, cx)
+                        .id("lan-details")
+                        .test_support(),
+                ),
+            );
+        }
+        container
+    }
+}
+
+impl Render for EgressView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.full_mode {
+            self.render_full(window, cx).into_any_element()
+        } else {
+            self.render_compact(cx).into_any_element()
+        }
+    }
+}
+
+fn latency_color(ms: u64, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if ms < 150 {
+        theme.success
+    } else if ms < 400 {
+        theme.warning
+    } else {
+        theme.danger
+    }
+}
+
+fn status_meta(status: ServiceStatus, cx: &App) -> (Text, Hsla) {
+    let theme = cx.theme();
+    match status {
+        ServiceStatus::Reachable => (Text::ServiceReachable, theme.success),
+        ServiceStatus::LoginRequired => (Text::ServiceLogin, theme.chart_1),
+        ServiceStatus::Restricted => (Text::ServiceRestricted, theme.danger),
+        ServiceStatus::Unconfirmed => (Text::ServiceUnknown, theme.warning),
+        ServiceStatus::Unreachable => (Text::ServiceUnreachable, theme.muted_foreground),
+    }
+}
+
+fn exit_card(
+    id: &'static str,
+    title: &str,
+    result: &Result<ExitAddress, VelaError>,
+    badge: Option<Div>,
+    locale: Locale,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let mut header = row().w_full().justify_between().gap_2().child(
+        div()
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.muted_foreground)
+            .child(title.to_uppercase()),
+    );
+    if let Some(badge) = badge {
+        header = header.child(badge);
+    }
+
+    let mut panel = card(cx)
+        .flex_1()
+        .min_w(px(260.))
+        .p_4()
+        .gap_2p5()
+        .child(header);
+    match result {
+        Ok(address) => {
+            let ip = address.ip.to_string();
+            let ip_copy = ip.clone();
+            let network = address.asn.map_or_else(
+                || address.network.clone(),
+                |asn| format!("AS{asn} {}", address.network),
+            );
+            panel = panel
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            row()
+                                .gap_1()
+                                .min_w_0()
+                                .child(
+                                    data_text(ip, cx)
+                                        .text_size(px(20.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .truncate(),
+                                )
+                                .child(
+                                    Button::new(id)
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(IconName::Copy)
+                                        .accessibility_label(t(locale, Text::CopyAddress))
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                ip_copy.clone(),
+                                            ))
+                                        }),
+                                ),
+                        )
+                        .child(
+                            data_text(format!("{} ms", address.elapsed_ms), cx)
+                                .text_size(px(12.5))
+                                .text_color(latency_color(address.elapsed_ms, cx)),
+                        ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap_4()
+                        .flex_wrap()
+                        .child(fact(
+                            t(locale, Text::ExitLocation),
+                            address.location.clone(),
+                            cx,
+                        ))
+                        .child(fact(
+                            t(locale, Text::ExitNetwork),
+                            network.trim().to_owned(),
+                            cx,
+                        )),
+                );
+        }
+        Err(error) => {
+            panel = panel.child(error_text(error.to_string(), cx));
+        }
+    }
+    panel
+}
+
+fn probe_comparison(probe: &EndpointProbeReport, locale: Locale, cx: &App) -> Div {
+    column()
+        .w_full()
+        .gap_2()
+        .child(
+            data_text(probe.target.clone(), cx)
+                .text_size(px(12.5))
+                .text_color(cx.theme().muted_foreground)
+                .truncate(),
+        )
+        .child(
+            row()
+                .w_full()
+                .items_stretch()
+                .gap_2p5()
+                .child(probe_leg_tile(
+                    t(locale, Text::ViaProxy),
+                    &probe.proxy,
+                    locale,
+                    cx,
+                ))
+                .child(probe_leg_tile(
+                    t(locale, Text::DirectPath),
+                    &probe.direct,
+                    locale,
+                    cx,
+                )),
+        )
+}
+
+fn probe_leg_tile(label: &str, leg: &EndpointProbeLeg, locale: Locale, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (status_label, status_color) = status_meta(leg.status, cx);
+    let latency = if leg.http_status.is_some() {
+        latency_color(leg.elapsed_ms, cx)
+    } else {
+        theme.muted_foreground
+    };
+    column()
+        .flex_1()
+        .min_w(px(200.))
+        .p_3()
+        .gap_1p5()
+        .rounded(px(8.))
+        .bg(theme.muted)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label.to_owned()),
+                )
+                .child(
+                    data_text(format!("{} ms", leg.elapsed_ms), cx)
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(latency),
+                ),
+        )
+        .child(
+            row()
+                .gap_2()
+                .child(div().size(px(7.)).rounded_full().bg(status_color))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(status_color)
+                        .child(t(locale, status_label)),
+                )
+                .when_some(leg.http_status, |r, code| {
+                    r.child(
+                        data_text(format!("HTTP {code}"), cx)
+                            .text_size(px(12.5))
+                            .text_color(theme.muted_foreground),
+                    )
+                }),
+        )
+        .when_some(leg.redirect.clone(), |col, redirect| {
+            col.child(
+                data_text(format!("→ {redirect}"), cx)
+                    .text_size(px(12.))
+                    .text_color(theme.muted_foreground)
+                    .truncate(),
+            )
+        })
+}
+
+fn service_tile(check: &ServiceCheck, locale: Locale, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (label, color) = status_meta(check.status, cx);
+    let lat_color = if check.http_status.is_some() {
+        latency_color(check.elapsed_ms, cx)
+    } else {
+        theme.muted_foreground
+    };
+    column()
+        .gap_1p5()
+        .p_3()
+        .min_w(px(176.))
+        .flex_1()
+        .rounded(px(8.))
+        .bg(theme.muted)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .gap_2()
+                .child(
+                    row()
+                        .gap_1p5()
+                        .min_w_0()
+                        .child(div().size(px(7.)).rounded_full().bg(color).flex_none())
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(check.service),
+                        ),
+                )
+                .child(
+                    data_text(
+                        check
+                            .http_status
+                            .map_or_else(|| "—".into(), |_| format!("{} ms", check.elapsed_ms)),
+                        cx,
+                    )
+                    .flex_none()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(lat_color),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(color)
+                        .child(t(locale, label)),
+                )
+                .when_some(check.http_status, |r, status| {
+                    r.child(
+                        data_text(format!("HTTP {status}"), cx)
+                            .text_size(px(12.))
+                            .text_color(theme.muted_foreground),
+                    )
+                }),
+        )
+}
+
+fn compact_report_result(report: &EgressReport, locale: Locale, cx: &App) -> Div {
+    let theme = cx.theme();
+    let mut content = column().gap_2p5();
+    match &report.address {
+        Ok(address) => {
+            let ip = address.ip.to_string();
+            let ip_copy = ip.clone();
+            let subtitle = match (
+                address.location.is_empty(),
+                address.asn,
+                address.network.is_empty(),
+            ) {
+                (false, Some(asn), false) => {
+                    format!("{} · AS{asn} {}", address.location, address.network)
+                }
+                (false, _, false) => format!("{} · {}", address.location, address.network),
+                (false, _, true) => address.location.clone(),
+                (true, Some(asn), false) => format!("AS{asn} {}", address.network),
+                (true, _, false) => address.network.clone(),
+                (true, _, true) => "—".into(),
+            };
+            let route_badge = report.proxy_differs_from_direct().map(|differs| {
+                let (label, color) = if differs {
+                    (Text::RoutedViaProxy, theme.success)
+                } else {
+                    (Text::MatchesDirectIp, theme.warning)
+                };
+                div()
+                    .px_2()
+                    .py(px(1.5))
+                    .rounded_full()
+                    .bg(color.opacity(if theme.mode.is_dark() { 0.20 } else { 0.13 }))
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color)
+                    .child(t(locale, label))
+            });
+            content = content.child(
+                column()
+                    .p_3()
+                    .gap_1()
+                    .rounded(px(8.))
+                    .bg(theme.muted)
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                row()
+                                    .gap_1()
+                                    .min_w_0()
+                                    .child(
+                                        data_text(ip, cx)
+                                            .text_size(px(15.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .truncate(),
+                                    )
+                                    .child(
+                                        Button::new("copy-exit-ip")
+                                            .xsmall()
+                                            .ghost()
+                                            .icon(IconName::Copy)
+                                            .accessibility_label(t(locale, Text::CopyAddress))
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    ip_copy.clone(),
+                                                ))
+                                            }),
+                                    ),
+                            )
+                            .children(route_badge),
+                    )
+                    .child(
+                        data_text(subtitle, cx)
+                            .text_size(px(12.5))
+                            .text_color(theme.muted_foreground)
+                            .truncate(),
+                    ),
+            );
+        }
+        Err(error) => {
+            content = content.child(
+                row()
+                    .child(muted(t(locale, Text::ExitAddress), cx))
+                    .child(error_text(error.to_string(), cx)),
+            );
+        }
+    }
+
+    // Compact summary + chips
+    let reachable = report.reachable_count();
+    let total = report.checks.len();
+    let summary_text = match report.average_latency_ms() {
+        Some(ms) => format!(
+            "{reachable}/{total} {} · {} {ms} ms",
+            t(locale, Text::ReachableSummary),
+            t(locale, Text::AverageLatency),
+        ),
+        None => format!("{reachable}/{total} {}", t(locale, Text::ReachableSummary)),
+    };
+
+    let chips = row()
+        .w_full()
+        .flex_wrap()
+        .gap_1p5()
+        .children(report.checks.iter().map(|check| {
+            let (_, color) = status_meta(check.status, cx);
+            row()
+                .px_2()
+                .py(px(3.))
+                .gap_1p5()
+                .rounded(px(6.))
+                .bg(theme.muted)
+                .child(div().size(px(6.)).rounded_full().bg(color).flex_none())
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(check.service),
+                )
+                .when_some(check.http_status, |r, _| {
+                    r.child(
+                        data_text(format!("{}ms", check.elapsed_ms), cx)
+                            .text_size(px(11.5))
+                            .text_color(theme.muted_foreground),
+                    )
+                })
+        }));
+
+    content
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .child(
+                    data_text(summary_text, cx)
+                        .text_size(px(12.5))
+                        .text_color(theme.muted_foreground),
+                )
+                .child(
+                    Button::new("egress-open-full-report")
+                        .xsmall()
+                        .ghost()
+                        .text_size(px(12.5))
+                        .label(t(locale, Text::FullReport))
+                        .child(Icon::new(IconName::ArrowUpRight).xsmall())
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(OpenConnectivityTool), cx)
+                        }),
+                ),
+        )
+        .child(chips)
 }
 
 fn lan_details(proxy: &LanProxy, locale: Locale, cx: &App) -> Div {
@@ -162,12 +984,10 @@ fn lan_details(proxy: &LanProxy, locale: Locale, cx: &App) -> Div {
     let url = proxy.url();
     row()
         .items_start()
-        .p_3()
+        .p_2()
         .gap_3()
         .rounded(px(6.))
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().group_box)
+        .bg(cx.theme().muted)
         .child(div().flex_none().child(code))
         .child(
             column()
@@ -204,123 +1024,22 @@ fn lan_details(proxy: &LanProxy, locale: Locale, cx: &App) -> Div {
         )
 }
 
-fn report_result(report: &EgressReport, locale: Locale, cx: &App) -> Div {
-    let mut content = column().gap_2();
-    match &report.address {
-        Ok(address) => {
-            let ip = address.ip.to_string();
-            let network = address.asn.map_or_else(
-                || address.network.clone(),
-                |asn| format!("AS{asn} {}", address.network),
-            );
-            content = content.child(
-                row()
-                    .items_start()
-                    .gap_3()
-                    .flex_wrap()
-                    .child(
-                        column()
-                            .gap_1()
-                            .flex_1()
-                            .child(muted(t(locale, Text::ExitAddress), cx))
-                            .child(
-                                row().child(data_text(ip.clone(), cx)).child(
-                                    Button::new("copy-exit-ip")
-                                        .xsmall()
-                                        .ghost()
-                                        .icon(IconName::Copy)
-                                        .accessibility_label(t(locale, Text::CopyAddress))
-                                        .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                ip.clone(),
-                                            ))
-                                        }),
-                                ),
-                            ),
-                    )
-                    .child(fact(
-                        t(locale, Text::ExitLocation),
-                        address.location.clone(),
-                        cx,
-                    ))
-                    .child(fact(
-                        t(locale, Text::ExitNetwork),
-                        network.trim().into(),
-                        cx,
-                    )),
-            );
-        }
-        Err(error) => {
-            content = content.child(
-                row()
-                    .child(muted(t(locale, Text::ExitAddress), cx))
-                    .child(error_text(error.to_string(), cx)),
-            )
-        }
-    }
-    let checks = row()
-        .items_stretch()
-        .gap_2()
-        .flex_wrap()
-        .children(report.checks.iter().map(|check| {
-            let (label, color) = match check.status {
-                ServiceStatus::Reachable => (Text::ServiceReachable, cx.theme().success),
-                ServiceStatus::LoginRequired => (Text::ServiceLogin, cx.theme().accent_foreground),
-                ServiceStatus::Restricted => (Text::ServiceRestricted, cx.theme().danger),
-                ServiceStatus::Unconfirmed => (Text::ServiceUnknown, cx.theme().warning),
-                ServiceStatus::Unreachable => {
-                    (Text::ServiceUnreachable, cx.theme().muted_foreground)
-                }
-            };
-            column()
-                .gap_1p5()
-                .p_3()
-                .min_w(px(140.))
-                .flex_1()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().group_box)
-                .child(
-                    div()
-                        .text_size(px(13.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(check.service),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(color)
-                        .child(t(locale, label)),
-                )
-                .child(
-                    data_text(
-                        check.http_status.map_or_else(
-                            || "—".into(),
-                            |status| format!("{status} · {} ms", check.elapsed_ms),
-                        ),
-                        cx,
-                    )
-                    .text_size(px(12.))
-                    .text_color(cx.theme().muted_foreground),
-                )
-        }));
-    content
-        .child(checks)
-        .child(muted(t(locale, Text::EgressHint), cx).text_size(px(12.5)))
-}
-
 fn fact(label: &str, value: String, cx: &App) -> Div {
     column()
-        .gap_1()
+        .gap_0p5()
         .flex_1()
-        .child(muted(label.to_owned(), cx))
-        .child(data_text(
-            if value.is_empty() {
-                "—".into()
-            } else {
-                value
-            },
-            cx,
-        ))
+        .min_w(px(110.))
+        .child(muted(label.to_owned(), cx).text_size(px(12.)))
+        .child(
+            data_text(
+                if value.is_empty() {
+                    "—".into()
+                } else {
+                    value
+                },
+                cx,
+            )
+            .text_size(px(13.5))
+            .truncate(),
+        )
 }

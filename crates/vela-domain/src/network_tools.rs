@@ -129,6 +129,14 @@ pub struct ExitAddress {
     pub location: String,
     pub network: String,
     pub asn: Option<u64>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceCategory {
+    Ai,
+    Streaming,
+    Developer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,15 +150,113 @@ pub enum ServiceStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceCheck {
+    pub category: ServiceCategory,
     pub service: &'static str,
+    pub endpoint: &'static str,
     pub status: ServiceStatus,
     pub http_status: Option<u16>,
     pub elapsed_ms: u64,
 }
 
+#[derive(Debug)]
 pub struct EgressReport {
     pub address: Result<ExitAddress, crate::VelaError>,
+    pub direct_address: Result<ExitAddress, crate::VelaError>,
     pub checks: Vec<ServiceCheck>,
+}
+
+impl EgressReport {
+    pub fn reachable_count(&self) -> usize {
+        self.checks
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.status,
+                    ServiceStatus::Reachable | ServiceStatus::LoginRequired
+                )
+            })
+            .count()
+    }
+
+    pub fn average_latency_ms(&self) -> Option<u64> {
+        let mut sum = 0_u64;
+        let mut count = 0_u64;
+        for check in &self.checks {
+            if check.http_status.is_some() {
+                sum = sum.saturating_add(check.elapsed_ms);
+                count += 1;
+            }
+        }
+        (count > 0).then(|| sum / count)
+    }
+
+    pub fn proxy_differs_from_direct(&self) -> Option<bool> {
+        match (&self.address, &self.direct_address) {
+            (Ok(proxy), Ok(direct)) => Some(proxy.ip != direct.ip),
+            _ => None,
+        }
+    }
+
+    pub fn format_report(&self) -> String {
+        let mut out = String::from("Vela Connectivity Report\n========================\n");
+        let fmt_exit = |label: &str, res: &Result<ExitAddress, crate::VelaError>| match res {
+            Ok(addr) => {
+                let asn = addr.asn.map_or_else(String::new, |asn| format!("AS{asn} "));
+                format!(
+                    "{label}: {} | {} | {}{} ({} ms)\n",
+                    addr.ip,
+                    if addr.location.is_empty() {
+                        "—"
+                    } else {
+                        &addr.location
+                    },
+                    asn,
+                    if addr.network.is_empty() {
+                        "—"
+                    } else {
+                        &addr.network
+                    },
+                    addr.elapsed_ms,
+                )
+            }
+            Err(err) => format!("{label}: error ({err})\n"),
+        };
+        out.push_str(&fmt_exit("Proxy Exit", &self.address));
+        out.push_str(&fmt_exit("Direct Exit", &self.direct_address));
+        out.push_str("\nServices:\n");
+        for check in &self.checks {
+            let status = match check.status {
+                ServiceStatus::Reachable => "OK",
+                ServiceStatus::LoginRequired => "AUTH",
+                ServiceStatus::Restricted => "RESTRICTED",
+                ServiceStatus::Unconfirmed => "UNKNOWN",
+                ServiceStatus::Unreachable => "UNREACHABLE",
+            };
+            let code = check
+                .http_status
+                .map_or_else(|| "—".into(), |code| code.to_string());
+            out.push_str(&format!(
+                "- {:<16} {:<12} HTTP {:<4} {} ms\n",
+                check.service, status, code, check.elapsed_ms
+            ));
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndpointProbeLeg {
+    pub status: ServiceStatus,
+    pub http_status: Option<u16>,
+    pub elapsed_ms: u64,
+    pub redirect: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndpointProbeReport {
+    pub target: String,
+    pub proxy: EndpointProbeLeg,
+    pub direct: EndpointProbeLeg,
 }
 
 #[derive(Clone, PartialEq, Eq)]

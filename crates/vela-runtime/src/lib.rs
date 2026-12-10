@@ -49,6 +49,10 @@ enum RuntimeCommand {
         reply: oneshot::Sender<Result<RulePreview, VelaError>>,
     },
     CheckEgress(oneshot::Sender<Result<EgressReport, VelaError>>),
+    ProbeEndpoint {
+        target: String,
+        reply: oneshot::Sender<Result<EndpointProbeReport, VelaError>>,
+    },
     CheckAppUpdate,
     InstallAppUpdate {
         version: String,
@@ -175,6 +179,13 @@ impl RuntimeHandle {
         let (reply, result) = oneshot::channel();
         self.commands
             .try_send(RuntimeCommand::CheckEgress(reply))
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn probe_endpoint(&self, target: String) -> Result<EndpointProbeReport, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ProbeEndpoint { target, reply })
             .map_err(|_| VelaError::CommandUnavailable)?;
         result.await.map_err(|_| VelaError::CommandUnavailable)?
     }
@@ -744,6 +755,10 @@ async fn run_mock(
                     }
                     RuntimeCommand::CheckEgress(reply) => {
                         let _ = reply.send(Ok(egress::demo()));
+                        continue;
+                    }
+                    RuntimeCommand::ProbeEndpoint { target, reply } => {
+                        let _ = reply.send(egress::demo_probe(&target));
                         continue;
                     }
                     RuntimeCommand::CheckAppUpdate => {
