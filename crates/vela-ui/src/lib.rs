@@ -3,6 +3,7 @@ extern crate gpui_kit as gpui;
 
 pub mod i18n;
 pub mod stores;
+pub(crate) mod tokens;
 mod windows;
 
 pub use windows::{

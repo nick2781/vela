@@ -108,10 +108,64 @@ pub(super) async fn check(port: u16) -> Result<EgressReport, VelaError> {
         )
     );
     Ok(EgressReport {
+        proxy_name: None,
         address,
         direct_address,
         checks,
     })
+}
+
+pub(super) async fn check_for_proxy(
+    client: &vela_mihomo::MihomoClient,
+    proxy_name: String,
+) -> Result<EgressReport, VelaError> {
+    let direct = direct_client()?;
+    let (direct_address, checks) = tokio::join!(
+        lookup_exit_address(&direct),
+        futures_util::future::join_all(SERVICES.into_iter().map(
+            |(category, service, endpoint)| {
+                let name = proxy_name.clone();
+                async move {
+                    let start = Instant::now();
+                    match client.delay_url(&name, endpoint).await {
+                        Ok(ms) => ServiceCheck {
+                            category,
+                            service,
+                            endpoint,
+                            status: ServiceStatus::Reachable,
+                            http_status: Some(200),
+                            elapsed_ms: u64::from(ms),
+                        },
+                        Err(_) => ServiceCheck {
+                            category,
+                            service,
+                            endpoint,
+                            status: ServiceStatus::Unreachable,
+                            http_status: None,
+                            elapsed_ms: start.elapsed().as_millis() as u64,
+                        },
+                    }
+                }
+            }
+        ))
+    );
+    Ok(EgressReport {
+        proxy_name: Some(proxy_name),
+        address: Err(VelaError::Unavailable(
+            "Per-node probe uses Mihomo delay API (no exit IP lookup required)".into(),
+        )),
+        direct_address,
+        checks,
+    })
+}
+
+pub(super) fn demo_for_proxy(proxy_name: String) -> EgressReport {
+    let mut report = demo();
+    report.proxy_name = Some(proxy_name.clone());
+    if let Ok(addr) = &mut report.address {
+        addr.location = format!("{proxy_name} Edge");
+    }
+    report
 }
 
 pub(super) fn normalize_probe_target(raw: &str) -> Result<String, VelaError> {
@@ -304,6 +358,7 @@ async fn probe_leg(client: &Client, endpoint: &str) -> EndpointProbeLeg {
 
 pub(super) fn demo() -> EgressReport {
     EgressReport {
+        proxy_name: None,
         address: Ok(ExitAddress {
             ip: std::net::Ipv4Addr::new(198, 51, 100, 42).into(),
             location: "Tokyo, Japan".into(),

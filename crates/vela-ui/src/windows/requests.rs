@@ -1,7 +1,7 @@
 mod browser;
 
 use super::{
-    Locale, Text, bytes, column, control, data_text, muted, row, segment_control, segment_group,
+    Locale, Text, bytes, column, control, data_text, muted, row, segment_group, segment_tab,
     sidebar_control, t,
 };
 use crate::stores::AppStores;
@@ -286,17 +286,12 @@ impl RequestsView {
                 continue;
             }
             let selected = self.scope == scope;
-            tabs = tabs.child(
-                Button::new(id)
-                    .small()
-                    .label(t(locale, label))
-                    .custom(segment_control(cx, selected))
-                    .selected(selected)
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.scope = scope;
-                        cx.notify();
-                    })),
-            );
+            tabs = tabs.child(segment_tab(id, t(locale, label), selected, cx).on_click(
+                cx.listener(move |view, _, _, cx| {
+                    view.scope = scope;
+                    cx.notify();
+                }),
+            ));
         }
         let paused = self.paused.is_some();
         let mut tools = row().flex_wrap().gap_1p5().px_2().py_1p5().flex_none();
@@ -431,7 +426,7 @@ impl Render for RequestsView {
                 row.get(&snapshot).is_some_and(|connection| {
                     self.group
                         .as_deref()
-                        .is_none_or(|key| self.facet.key(connection) == key)
+                        .is_none_or(|key| self.facet.key(connection).as_ref() == key)
                         && self.query.matches(&connection.search_index)
                 })
             })
@@ -841,6 +836,12 @@ fn inspector(
                 .first()
                 .filter(|policy| !policy.eq_ignore_ascii_case("DIRECT"))
                 .and_then(|policy| connection.rule_draft(policy));
+            let reject = connection.rule_draft("REJECT");
+            let stores_direct = stores.clone();
+            let stores_policy = stores.clone();
+            let stores_reject = stores.clone();
+            let direct_apply = direct.clone();
+            let policy_apply = policy.clone();
             heading = heading.child(
                 Button::new("request-rule-draft")
                     .xsmall()
@@ -849,13 +850,45 @@ fn inspector(
                     .tooltip(t(locale, Text::RuleDraft))
                     .accessibility_label(t(locale, Text::RuleDraft))
                     .dropdown_menu(move |menu, _, _| {
-                        let menu =
-                            menu.item(draft_item(t(locale, Text::CopyDirectRule), direct.clone()));
-                        if let Some(policy) = &policy {
-                            menu.item(draft_item(t(locale, Text::CopyPolicyRule), policy.clone()))
-                        } else {
-                            menu
+                        let direct_apply = direct_apply.clone();
+                        let stores_d = stores_direct.clone();
+                        let mut menu = menu.item(
+                            PopupMenuItem::new(t(locale, Text::ApplyDirectRule)).on_click(
+                                move |_, _, cx| {
+                                    stores_d.add_quick_rule(direct_apply.clone(), cx);
+                                },
+                            ),
+                        );
+                        if let Some(policy_rule) = &policy_apply {
+                            let rule = policy_rule.clone();
+                            let stores_p = stores_policy.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(t(locale, Text::ApplyPolicyRule)).on_click(
+                                    move |_, _, cx| {
+                                        stores_p.add_quick_rule(rule.clone(), cx);
+                                    },
+                                ),
+                            );
                         }
+                        if let Some(reject_rule) = &reject {
+                            let rule = reject_rule.clone();
+                            let stores_r = stores_reject.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(t(locale, Text::ApplyRejectRule)).on_click(
+                                    move |_, _, cx| {
+                                        stores_r.add_quick_rule(rule.clone(), cx);
+                                    },
+                                ),
+                            );
+                        }
+                        menu = menu
+                            .separator()
+                            .item(draft_item(t(locale, Text::CopyDirectRule), direct.clone()));
+                        if let Some(policy) = &policy {
+                            menu = menu
+                                .item(draft_item(t(locale, Text::CopyPolicyRule), policy.clone()));
+                        }
+                        menu
                     }),
             );
         }

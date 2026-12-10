@@ -9,7 +9,7 @@
       "mono_font.family": ".SystemUIFont",
       "font.size": 15.0,
       "mono_font.size": 13.5,
-      "radius": 8,
+      "radius": 6,
       "radius.lg": 12,
       "colors": {
         "background": "#FAFAFB",
@@ -160,7 +160,7 @@
       "mono_font.family": ".SystemUIFont",
       "font.size": 15.0,
       "mono_font.size": 13.5,
-      "radius": 8,
+      "radius": 6,
       "radius.lg": 12,
       "colors": {
         "background": "#1D1F25",

@@ -1,13 +1,16 @@
 use super::{
-    DragBar, RequestsView, bytes, column, data_text, muted,
+    DragBar, RequestsView, bytes,
+    capture::CaptureView,
+    column, data_text, muted,
     network_tools::{DnsTools, Logs},
-    rate, row, segment_control, segment_group, status_dot,
+    rate, row, segment_group, segment_tab, status_dot,
     telemetry::TelemetryPanel,
     window_options,
 };
 use crate::{
     i18n::{Locale, Text, t},
     stores::AppStores,
+    tokens::{height, radius},
 };
 use gpui_kit::{
     assets::IconName,
@@ -30,15 +33,17 @@ enum DashboardTab {
     #[default]
     RecentRequests,
     ActiveConnections,
+    Capture,
     Traffic,
     Dns,
     Logs,
 }
 
 impl DashboardTab {
-    const ALL: [(Self, Text); 5] = [
+    const ALL: [(Self, Text); 6] = [
         (Self::RecentRequests, Text::RecentRequests),
         (Self::ActiveConnections, Text::Active),
+        (Self::Capture, Text::CaptureMitm),
         (Self::Traffic, Text::TrafficStatistics),
         (Self::Dns, Text::DnsTools),
         (Self::Logs, Text::Logs),
@@ -303,6 +308,7 @@ struct DashboardWindow {
     stores: AppStores,
     telemetry: Entity<TelemetryPanel>,
     requests: Entity<RequestsView>,
+    capture: Option<Entity<CaptureView>>,
     dns: Entity<DnsTools>,
     logs: Option<Entity<Logs>>,
     status: Entity<DashboardStatus>,
@@ -352,6 +358,7 @@ impl DashboardWindow {
         Self {
             telemetry: cx.new(|cx| TelemetryPanel::new(stores.clone(), true, cx)),
             requests,
+            capture: None,
             dns: cx.new(|cx| DnsTools::new(stores.clone(), cx)),
             logs: None,
             status: cx.new(|cx| DashboardStatus::new(stores.clone(), cx)),
@@ -559,6 +566,11 @@ impl Render for DashboardWindow {
         let requests_for_sidebar = self.requests.clone();
         let sidebar_content =
             requests_for_sidebar.update(cx, |requests, cx| requests.dashboard_sidebar(locale, cx));
+        let capture_entity = (self.tab == DashboardTab::Capture).then(|| {
+            self.capture
+                .get_or_insert_with(|| cx.new(|cx| CaptureView::new(self.stores.clone(), true, cx)))
+                .clone()
+        });
         let logs_entity = (self.tab == DashboardTab::Logs).then(|| {
             self.logs
                 .get_or_insert_with(|| cx.new(|cx| Logs::new(self.stores.clone(), cx)))
@@ -666,11 +678,11 @@ impl Render for DashboardWindow {
                 bar.child(
                     div()
                         .w(px(200.))
-                        .h(px(30.))
+                        .h(height::CONTROL_MD)
                         .px_2()
                         .flex()
                         .items_center()
-                        .rounded(px(7.))
+                        .rounded(radius::PANEL)
                         .bg(theme.group_box)
                         .border_1()
                         .border_color(theme.border)
@@ -738,16 +750,18 @@ impl Render for DashboardWindow {
             DashboardTab::RecentRequests | DashboardTab::ActiveConnections => {
                 self.requests.clone().into_any_element()
             }
+            DashboardTab::Capture => column()
+                .size_full()
+                .min_h_0()
+                .p_3()
+                .children(capture_entity)
+                .into_any_element(),
             DashboardTab::Traffic => {
                 let mut dimensions = segment_group(cx);
                 for (index, (dimension, label)) in TrafficDimension::ALL.into_iter().enumerate() {
                     let selected = self.traffic_dimension == dimension;
                     dimensions = dimensions.child(
-                        Button::new(("traffic-dimension", index))
-                            .small()
-                            .label(t(locale, label))
-                            .selected(selected)
-                            .custom(segment_control(cx, selected))
+                        segment_tab(("traffic-dimension", index), t(locale, label), selected, cx)
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.traffic_dimension = dimension;
                                 cx.global_mut::<DashboardState>().traffic_dimension = dimension;

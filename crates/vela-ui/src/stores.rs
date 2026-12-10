@@ -97,6 +97,10 @@ stores! {
     ProfileStore => ProfileSnapshot,
     LogStore => LogSnapshot,
     UpdateStore => AppUpdateState,
+    CaptureStore => CaptureSnapshot,
+    DnsStreamStore => DnsStreamSnapshot,
+    StabilityStore => StabilitySnapshot,
+    TrafficHistoryStore => TrafficHistorySnapshot,
 }
 
 pub struct SettingsStore {
@@ -121,6 +125,10 @@ pub struct AppStores {
     pub profiles: Entity<ProfileStore>,
     pub logs: Entity<LogStore>,
     pub update: Entity<UpdateStore>,
+    pub capture: Entity<CaptureStore>,
+    pub dns_stream: Entity<DnsStreamStore>,
+    pub stability: Entity<StabilityStore>,
+    pub traffic_history: Entity<TrafficHistoryStore>,
     pub settings: Entity<SettingsStore>,
     pub egress: Entity<EgressStore>,
     pub runtime: RuntimeHandle,
@@ -144,6 +152,11 @@ impl AppStores {
             profiles: cx.new(|_| ProfileStore(runtime.profiles.borrow().clone())),
             logs: cx.new(|_| LogStore(runtime.logs.borrow().clone())),
             update: cx.new(|_| UpdateStore(runtime.update.borrow().clone())),
+            capture: cx.new(|_| CaptureStore(runtime.capture.borrow().clone())),
+            dns_stream: cx.new(|_| DnsStreamStore(runtime.dns_stream.borrow().clone())),
+            stability: cx.new(|_| StabilityStore(runtime.stability.borrow().clone())),
+            traffic_history: cx
+                .new(|_| TrafficHistoryStore(runtime.traffic_history.borrow().clone())),
             settings: cx.new(|_| SettingsStore {
                 locale: preferred_locale(settings.desktop.language, locale),
                 snapshot: settings,
@@ -185,6 +198,10 @@ impl AppStores {
         bridge!(rules);
         bridge!(profiles);
         bridge!(logs);
+        bridge!(capture);
+        bridge!(dns_stream);
+        bridge!(stability);
+        bridge!(traffic_history);
         let mut update_rx = stores.runtime.update.clone();
         let update_entity = stores.update.downgrade();
         cx.spawn(async move |cx| {
@@ -248,6 +265,10 @@ impl AppStores {
         self.rules.update(cx, |_, cx| cx.notify());
         self.profiles.update(cx, |_, cx| cx.notify());
         self.logs.update(cx, |_, cx| cx.notify());
+        self.capture.update(cx, |_, cx| cx.notify());
+        self.dns_stream.update(cx, |_, cx| cx.notify());
+        self.stability.update(cx, |_, cx| cx.notify());
+        self.traffic_history.update(cx, |_, cx| cx.notify());
         self.settings.update(cx, |_, cx| cx.notify());
     }
 
@@ -292,6 +313,47 @@ impl AppStores {
                 store.result = Some(Arc::new(result));
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    pub(crate) fn run_proxy_egress_check(&self, proxy: String, cx: &mut App) {
+        if self.egress.read(cx).pending {
+            return;
+        }
+        self.egress.update(cx, |store, cx| {
+            store.pending = true;
+            cx.notify();
+        });
+        let runtime = self.runtime.clone();
+        let egress = self.egress.downgrade();
+        cx.spawn(async move |cx| {
+            let result = runtime.check_proxy_egress(proxy).await;
+            let _ = egress.update(cx, |store, cx| {
+                store.pending = false;
+                store.result = Some(Arc::new(result));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn add_quick_rule(&self, rule: String, cx: &mut App) {
+        let stores = self.clone();
+        cx.spawn(async move |cx| {
+            if let Err(error) = stores.runtime.add_quick_rule(rule).await {
+                cx.update(|cx| stores.report_error(error, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn update_capture_config(&self, config: CaptureConfig, cx: &mut App) {
+        let stores = self.clone();
+        cx.spawn(async move |cx| {
+            if let Err(error) = stores.runtime.update_capture_config(config).await {
+                cx.update(|cx| stores.report_error(error, cx));
+            }
         })
         .detach();
     }

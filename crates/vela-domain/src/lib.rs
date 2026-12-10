@@ -1,17 +1,21 @@
 //! Pure contracts shared by the async engine and the desktop. No OS or UI types.
+mod capture;
 mod connection_details;
 mod connection_search;
 mod core;
 mod desktop;
 mod network;
 mod network_tools;
+mod observability;
 mod profile_editor;
+pub use capture::*;
 pub use connection_details::{ConnectionFacet, ConnectionProtocol, ConnectionRow, ConnectionStart};
 pub use connection_search::{ConnectionQuery, ConnectionSearch};
 pub use core::*;
 pub use desktop::*;
 pub use network::*;
 pub use network_tools::*;
+pub use observability::*;
 pub use profile_editor::*;
 use serde::{Deserialize, Serialize};
 
@@ -119,6 +123,14 @@ impl Connection {
             format!("{host}:{port}")
         }
     }
+
+    pub fn device_label(&self) -> String {
+        match self.source.map(|addr| addr.ip()) {
+            Some(ip) if ip.is_loopback() => "This Mac".into(),
+            Some(ip) => ip.to_string(),
+            None => "This Mac".into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -131,12 +143,13 @@ pub struct ConnectionSnapshot {
     pub recent: Vec<ConnectionRow>,
     pub processes: Vec<ConnectionFacet>,
     pub domains: Vec<ConnectionFacet>,
+    pub devices: Vec<ConnectionFacet>,
     pub by_process: Vec<TrafficRank>,
     pub by_domain: Vec<TrafficRank>,
     pub by_policy: Vec<TrafficRank>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrafficRank {
     pub name: String,
     pub connections: usize,

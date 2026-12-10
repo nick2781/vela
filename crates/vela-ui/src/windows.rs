@@ -1,8 +1,10 @@
 mod activity;
 mod app_info;
 mod appearance;
+mod capture;
 mod dashboard;
 mod egress;
+mod history;
 mod hosts;
 mod migration;
 mod network_settings;
@@ -25,9 +27,11 @@ pub use palette::install_shortcuts;
 use crate::{
     i18n::{Locale, Text, t},
     stores::AppStores,
+    tokens::{height, radius, text},
 };
 use appearance::{
-    DragBar, control, process_icon, segment_control, segment_group, sidebar_control, status_dot,
+    DragBar, control, process_icon, segment_control, segment_group, segment_tab, sidebar_control,
+    status_dot,
 };
 use gpui_kit::{
     assets::IconName,
@@ -52,28 +56,45 @@ use vela_domain::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Overview,
-    Policy,
     Requests,
+    History,
+    Capture,
+    Connectivity,
+    Policy,
     Rules,
     Profiles,
     Logs,
     Settings,
 }
 impl Page {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::Overview,
-        Self::Policy,
         Self::Requests,
+        Self::History,
+        Self::Capture,
+        Self::Connectivity,
+        Self::Policy,
         Self::Rules,
         Self::Profiles,
         Self::Logs,
         Self::Settings,
     ];
+    fn section_header(self) -> Option<Text> {
+        match self {
+            Self::Overview => Some(Text::SectionAnalysis),
+            Self::Capture => Some(Text::SectionInspect),
+            Self::Policy => Some(Text::SectionRouting),
+            _ => None,
+        }
+    }
     fn label(self) -> Text {
         match self {
             Self::Overview => Text::Overview,
-            Self::Policy => Text::Policy,
             Self::Requests => Text::Requests,
+            Self::History => Text::TrafficHistoryTab,
+            Self::Capture => Text::CaptureMitm,
+            Self::Connectivity => Text::Connectivity,
+            Self::Policy => Text::Policy,
             Self::Rules => Text::Rules,
             Self::Profiles => Text::Profiles,
             Self::Logs => Text::LogsTools,
@@ -83,8 +104,11 @@ impl Page {
     fn icon(self) -> IconName {
         match self {
             Self::Overview => IconName::LayoutDashboard,
-            Self::Policy => IconName::Waypoints,
             Self::Requests => IconName::ArrowLeftRight,
+            Self::History => IconName::Clock,
+            Self::Capture => IconName::Bug,
+            Self::Connectivity => IconName::Radar,
+            Self::Policy => IconName::Waypoints,
             Self::Rules => IconName::ListFilter,
             Self::Profiles => IconName::FileSliders,
             Self::Logs => IconName::SquareTerminal,
@@ -125,7 +149,7 @@ fn row() -> Div {
 fn card(cx: &App) -> Div {
     column()
         .p_4()
-        .rounded(px(14.))
+        .rounded(radius::CARD)
         .border_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().group_box)
@@ -262,10 +286,10 @@ fn toolbar_pill(id: &'static str, enabled: bool, disabled: bool, cx: &App) -> Bu
     };
     let mut btn = Button::new(id)
         .small()
-        .h(px(30.))
-        .px_3()
-        .text_size(px(13.5))
-        .rounded(px(7.))
+        .h(height::CONTROL_MD)
+        .px_2p5()
+        .text_size(text::BODY)
+        .rounded(radius::PANEL)
         .custom(
             ButtonCustomVariant::new(cx)
                 .color(if disabled {
@@ -340,7 +364,7 @@ pub struct MainWindow {
     stores: AppStores,
     collapsed: bool,
     page: Page,
-    pages: [Option<Entity<PageView>>; 7],
+    pages: [Option<Entity<PageView>>; 10],
     content: Entity<PageView>,
     header: Entity<Header>,
     active_requests: usize,
@@ -355,6 +379,7 @@ impl MainWindow {
             }),
             cx.observe(&stores.settings, |_, _, cx| cx.notify()),
             cx.observe(&stores.update, |_, _, cx| cx.notify()),
+            cx.observe(&stores.capture, |_, _, cx| cx.notify()),
             cx.observe(&stores.telemetry, |view, telemetry, cx| {
                 let count = telemetry.read(cx).0.active_connections;
                 if view.active_requests != count {
@@ -364,14 +389,15 @@ impl MainWindow {
             }),
         ];
         let overview = cx.new(|cx| PageView::new(Page::Overview, stores.clone(), cx));
-        let mut pages: [Option<Entity<PageView>>; 7] = Default::default();
+        let mut pages: [Option<Entity<PageView>>; 10] = Default::default();
         pages[Page::Overview as usize] = Some(overview.clone());
+        let main_weak = cx.entity().downgrade();
         Self {
             collapsed: false,
             page: Page::Overview,
             pages,
             content: overview,
-            header: cx.new(|cx| Header::new(stores.clone(), cx)),
+            header: cx.new(|cx| Header::new(stores.clone(), main_weak, cx)),
             active_requests: stores.telemetry.read(cx).0.active_connections,
             stores,
             _subscriptions: subscriptions,
@@ -398,10 +424,7 @@ impl MainWindow {
     }
 
     pub fn open_connectivity_tool(&mut self, cx: &mut Context<Self>) {
-        self.navigate(Page::Logs, cx);
-        if let Some(tools) = self.content.read(cx).network_tools.clone() {
-            tools.update(cx, |tools, cx| tools.select_connectivity(cx));
-        }
+        self.navigate(Page::Connectivity, cx);
     }
 
     pub fn page(&self) -> Page {
@@ -470,13 +493,39 @@ impl Render for MainWindow {
                     .h(px(46.))
                     .flex_none(),
             );
+        let capture_running = self.stores.capture.read(cx).0.running;
         for (index, page) in Page::ALL.into_iter().enumerate() {
+            if let Some(section) = page.section_header() {
+                if self.collapsed {
+                    if index > 0 {
+                        sidebar = sidebar.child(
+                            div()
+                                .w_full()
+                                .h(px(1.))
+                                .my_1()
+                                .bg(cx.theme().sidebar_border),
+                        );
+                    }
+                } else {
+                    sidebar = sidebar.child(
+                        div()
+                            .px_2p5()
+                            .pt(px(if index == 0 { 2. } else { 10. }))
+                            .pb(px(2.))
+                            .text_size(text::CAPTION)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().muted_foreground.opacity(0.8))
+                            .child(t(locale, section).to_uppercase()),
+                    );
+                }
+            }
             let selected = self.page == page;
             let mut button = Button::new(("nav", index))
                 .custom(sidebar_control(cx, selected))
-                .h(px(36.))
+                .h(height::NAV_ITEM)
                 .w_full()
-                .rounded(px(8.))
+                .rounded(radius::PANEL)
+                .text_size(text::BODY)
                 .icon(page.icon())
                 .selected(selected)
                 .tooltip(t(locale, page.label()));
@@ -494,8 +543,8 @@ impl Render for MainWindow {
                         data_text(self.active_requests.to_string(), cx)
                             .px_1p5()
                             .py_0p5()
-                            .rounded(px(5.))
-                            .text_size(px(12.))
+                            .rounded(radius::BADGE)
+                            .text_size(text::CAPTION)
                             .bg(if selected {
                                 cx.theme().sidebar_accent_foreground.opacity(0.22)
                             } else {
@@ -507,6 +556,9 @@ impl Render for MainWindow {
                                 cx.theme().foreground
                             }),
                     );
+                }
+                if page == Page::Capture && capture_running {
+                    button = button.child(div().size(px(7.)).rounded_full().bg(cx.theme().success));
                 }
                 if page == Page::Settings && self.stores.update.read(cx).0.is_ready() {
                     button =
@@ -521,8 +573,9 @@ impl Render for MainWindow {
         }
         let mut dashboard = Button::new("dashboard")
             .custom(sidebar_control(cx, false))
-            .h(px(36.))
-            .rounded(px(8.))
+            .h(height::NAV_ITEM)
+            .rounded(radius::PANEL)
+            .text_size(text::BODY)
             .icon(IconName::Gauge)
             .w_full()
             .tooltip(t(locale, Text::Dashboard))
@@ -547,32 +600,26 @@ impl Render for MainWindow {
         );
         sidebar = sidebar.child(dashboard).child(
             row()
+                .w_full()
+                .h(px(32.))
                 .border_t_1()
                 .border_color(cx.theme().sidebar_border)
                 .mt_1()
-                .pt_2p5()
+                .pt_2()
+                .when(self.collapsed, |view| {
+                    view.justify_center().child(status_dot(state.connected, cx))
+                })
                 .when(!self.collapsed, |view| {
-                    view.pl_1().child(status_dot(state.connected, cx)).child(
+                    view.pl_2().child(status_dot(state.connected, cx)).child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(13.))
+                            .text_size(text::COMPACT)
                             .text_color(cx.theme().muted_foreground)
                             .child(status),
                     )
-                })
-                .child(
-                    Button::new("collapse")
-                        .small()
-                        .ghost()
-                        .icon(IconName::PanelLeft)
-                        .tooltip(t(locale, Text::Collapse))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.collapsed = !this.collapsed;
-                            cx.notify();
-                        })),
-                ),
+                }),
         );
         row()
             .size_full()
@@ -595,17 +642,20 @@ impl Render for MainWindow {
 
 struct Header {
     stores: AppStores,
+    main: WeakEntity<MainWindow>,
     _subscriptions: Vec<Subscription>,
 }
 impl Header {
-    fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
+    fn new(stores: AppStores, main: WeakEntity<MainWindow>, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe(&stores.settings, |_, _, cx| cx.notify()),
             cx.observe(&stores.update, |_, _, cx| cx.notify()),
             cx.observe(&stores.profiles, |_, _, cx| cx.notify()),
+            cx.observe(&stores.capture, |_, _, cx| cx.notify()),
         ];
         Self {
             stores,
+            main,
             _subscriptions: subscriptions,
         }
     }
@@ -625,8 +675,9 @@ impl Render for Header {
         let profile_menu = Button::new("profile-switcher")
             .small()
             .ghost()
-            .h(px(30.))
-            .text_size(px(14.))
+            .h(height::CONTROL_MD)
+            .rounded(radius::CONTROL)
+            .text_size(text::BODY)
             .max_w(px(200.))
             .overflow_hidden()
             .icon(IconName::FileSliders)
@@ -652,10 +703,10 @@ impl Render for Header {
         let mode_disabled = !settings.connected || settings.busy;
         let theme = cx.theme();
         let mut mode_switcher = row()
-            .h(px(30.))
+            .h(height::CONTROL_MD)
             .p(px(2.))
             .gap(px(2.))
-            .rounded(px(7.))
+            .rounded(radius::PANEL)
             .bg(theme.tab_bar_segmented)
             .border_1()
             .border_color(theme.border);
@@ -697,8 +748,8 @@ impl Render for Header {
                     .small()
                     .h(px(24.))
                     .px_2p5()
-                    .rounded(px(5.))
-                    .text_size(px(13.5))
+                    .rounded(radius::CONTROL)
+                    .text_size(text::COMPACT)
                     .font_weight(if selected {
                         FontWeight::SEMIBOLD
                     } else {
@@ -728,15 +779,35 @@ impl Render for Header {
         let sysproxy_disabled = settings.busy || (!settings.connected && !system_proxy);
         let tun = settings.tun;
         let can_toggle_tun = settings.can_toggle_tun();
+        let capture_snap = self.stores.capture.read(cx).0.clone();
+        let capture_enabled = capture_snap.config.enabled;
+        let capture_cfg = capture_snap.config.clone();
         let proxy_stores = self.stores.clone();
         let tun_stores = self.stores.clone();
+        let capture_stores = self.stores.clone();
+        let main_toggle = self.main.clone();
         DragBar::new("main-header-drag")
             .w_full()
             .h(px(46.))
             .flex_none()
-            .px_4()
-            .gap_2()
+            .px_3()
+            .gap_1p5()
             .bg(cx.theme().background)
+            .child(
+                Button::new("sidebar-toggle")
+                    .ghost()
+                    .small()
+                    .h(height::CONTROL_MD)
+                    .rounded(radius::CONTROL)
+                    .icon(IconName::PanelLeft)
+                    .tooltip(t(locale, Text::Collapse))
+                    .on_click(move |_, _, cx| {
+                        let _ = main_toggle.update(cx, |main, cx| {
+                            main.collapsed = !main.collapsed;
+                            cx.notify();
+                        });
+                    }),
+            )
             .child(profile_menu)
             .child(
                 Button::new("command-palette")
@@ -765,6 +836,20 @@ impl Render for Header {
                 status_pill("tun", t(locale, Text::Tun), tun, !can_toggle_tun, cx)
                     .on_click(move |_, _, cx| tun_stores.send(AppCommand::SetTun(!tun), cx)),
             )
+            .child(
+                status_pill(
+                    "header-capture",
+                    t(locale, Text::CaptureProxy),
+                    capture_enabled,
+                    false,
+                    cx,
+                )
+                .on_click(move |_, _, cx| {
+                    let mut next = capture_cfg.clone();
+                    next.enabled = !capture_enabled;
+                    capture_stores.update_capture_config(next, cx);
+                }),
+            )
     }
 }
 
@@ -773,6 +858,9 @@ struct PageView {
     stores: AppStores,
     activity: Option<Entity<activity::ActivityView>>,
     requests: Option<Entity<RequestsView>>,
+    history: Option<Entity<history::HistoryView>>,
+    capture: Option<Entity<capture::CaptureView>>,
+    connectivity: Option<Entity<egress::EgressView>>,
     rules: Option<Entity<RulesView>>,
     policy: Option<Entity<policy::PolicyView>>,
     profile_editor: Option<Entity<ProfileEditorView>>,
@@ -810,6 +898,12 @@ impl PageView {
                 .then(|| cx.new(|cx| activity::ActivityView::new(stores.clone(), cx))),
             requests: (page == Page::Requests)
                 .then(|| cx.new(|cx| RequestsView::new(stores.clone(), cx))),
+            history: (page == Page::History)
+                .then(|| cx.new(|cx| history::HistoryView::new(stores.clone(), cx))),
+            capture: (page == Page::Capture)
+                .then(|| cx.new(|cx| capture::CaptureView::new(stores.clone(), false, cx))),
+            connectivity: (page == Page::Connectivity)
+                .then(|| cx.new(|cx| egress::EgressView::full(stores.clone(), cx))),
             rules: (page == Page::Rules).then(|| cx.new(|cx| RulesView::new(stores.clone(), cx))),
             policy: (page == Page::Policy)
                 .then(|| cx.new(|cx| policy::PolicyView::new(stores.clone(), cx))),
@@ -898,7 +992,7 @@ impl Render for PageView {
             .justify_between()
             .child(
                 div()
-                    .text_size(px(26.))
+                    .text_size(text::PAGE_TITLE)
                     .font_weight(FontWeight::BOLD)
                     .child(t(locale, self.page.label())),
             )
@@ -907,9 +1001,9 @@ impl Render for PageView {
                     div()
                         .px_2p5()
                         .py_1()
-                        .rounded(px(6.))
+                        .rounded(radius::CONTROL)
                         .bg(cx.theme().accent)
-                        .text_size(px(12.))
+                        .text_size(text::COMPACT)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(cx.theme().accent_foreground)
                         .child(t(locale, Text::DemoNotice)),
@@ -990,6 +1084,9 @@ impl Render for PageView {
             Page::Overview => content = content.children(self.activity.clone()),
             Page::Policy => content = content.children(self.policy.clone()),
             Page::Requests => content = content.children(self.requests.clone()),
+            Page::History => content = content.children(self.history.clone()),
+            Page::Capture => content = content.children(self.capture.clone()),
+            Page::Connectivity => content = content.children(self.connectivity.clone()),
             Page::Rules => content = content.children(self.rules.clone()),
             Page::Profiles => {
                 let Some(editor) = self.profile_editor.clone() else {

@@ -32,6 +32,7 @@ impl PolicyView {
     pub(super) fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe(&stores.proxies, |_, _, cx| cx.notify()),
+            cx.observe(&stores.stability, |_, _, cx| cx.notify()),
             cx.observe(&stores.settings, |_, _, cx| cx.notify()),
         ];
         Self {
@@ -389,6 +390,16 @@ fn node_card(
         Some(_) => cx.theme().danger,
         None => cx.theme().muted_foreground,
     };
+    let stability = stores.stability.read(cx).0.clone();
+    let subtitle = match stability.for_node(&node.name) {
+        Some(stats) if stats.checks > 0 => {
+            let jitter = stats
+                .jitter_ms
+                .map_or_else(String::new, |j| format!(" · ±{j}ms"));
+            format!("{} · {}%{jitter}", node.protocol, stats.success_pct)
+        }
+        _ => node.protocol.clone(),
+    };
     let delay = node
         .delay_ms
         .map_or("—".into(), |delay| format!("{delay} ms"));
@@ -430,12 +441,7 @@ fn node_card(
                         .on_click(move |_, _, cx| select_stores.send(choose.clone(), cx)),
                 )
                 .when(!compact, |body| {
-                    body.child(
-                        muted(node.protocol.clone(), cx)
-                            .text_size(px(13.))
-                            .px_2()
-                            .truncate(),
-                    )
+                    body.child(muted(subtitle, cx).text_size(px(13.)).px_2().truncate())
                 }),
         )
         .child(

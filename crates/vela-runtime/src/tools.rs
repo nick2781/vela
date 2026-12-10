@@ -190,6 +190,43 @@ pub(super) fn replace_imported_rules(
     vela_config::encode_yaml(&root)
 }
 
+pub(super) fn prepend_quick_rule(
+    existing_merge_yaml: &str,
+    rule_line: &str,
+) -> Result<(String, usize), VelaError> {
+    let parsed = parse_rules_source(rule_line)?;
+    let rule = parsed
+        .into_iter()
+        .next()
+        .ok_or_else(|| VelaError::Configuration("Rule entry is empty".into()))?;
+    let mut root = if existing_merge_yaml.trim().is_empty() {
+        json!({})
+    } else {
+        vela_config::decode_yaml(existing_merge_yaml)?
+    };
+    let map = root
+        .as_object_mut()
+        .ok_or_else(|| VelaError::Configuration("Profile merge must be a YAML mapping".into()))?;
+    let mut list: Vec<String> = map
+        .get("prepend-rules")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    list.retain(|existing| existing != &rule);
+    list.insert(0, rule);
+    let count = list.len();
+    map.insert(
+        "prepend-rules".into(),
+        Value::Array(list.into_iter().map(Value::String).collect()),
+    );
+    Ok((vela_config::encode_yaml(&root)?, count))
+}
+
 pub(super) fn clear_imported_rules(existing_merge_yaml: &str) -> Result<String, VelaError> {
     if existing_merge_yaml.trim().is_empty() {
         return Ok(String::new());

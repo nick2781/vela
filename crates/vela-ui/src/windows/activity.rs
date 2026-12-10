@@ -1,12 +1,12 @@
 use super::{
     Text, bytes, card, column, data_text, egress::EgressView, muted, open_dashboard,
-    open_process_dashboard, process_icon, rate, row, segment_control, segment_group, status_dot, t,
+    open_process_dashboard, process_icon, rate, row, segment_group, segment_tab, status_dot, t,
 };
-use crate::stores::AppStores;
+use crate::{stores::AppStores, tokens::text};
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Icon, Selectable, Sizable,
+        ActiveTheme, Icon, Sizable,
         button::{Button, ButtonVariants},
         chart::AreaChart,
     },
@@ -162,12 +162,12 @@ fn telemetry_lane(lane: TelemetryLane<'_>, cx: &App) -> Div {
                 )
                 .child(
                     data_text(number.to_owned(), cx)
-                        .text_size(px(28.))
+                        .text_size(text::METRIC)
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(
                     data_text(unit.to_owned(), cx)
-                        .text_size(px(13.5))
+                        .text_size(text::BODY)
                         .text_color(cx.theme().muted_foreground),
                 ),
         )
@@ -293,16 +293,12 @@ impl Render for ActivityView {
         for (seconds, label) in [(60, Text::OneMinute), (300, Text::FiveMinutes)] {
             let selected = self.window_seconds == seconds;
             window_tabs = window_tabs.child(
-                Button::new(("activity-window", seconds))
-                    .small()
-                    .text_size(px(13.))
-                    .label(t(locale, label))
-                    .selected(selected)
-                    .custom(segment_control(cx, selected))
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                segment_tab(("activity-window", seconds), t(locale, label), selected, cx).on_click(
+                    cx.listener(move |view, _, _, cx| {
                         view.window_seconds = seconds;
                         cx.notify();
-                    })),
+                    }),
+                ),
             );
         }
 
@@ -563,12 +559,8 @@ impl Render for ActivityView {
         for (index, (tab, label)) in RankTab::ALL.into_iter().enumerate() {
             let selected = self.rank_tab == tab;
             rank_tabs = rank_tabs.child(
-                Button::new(("activity-rank-tab", index))
-                    .small()
+                segment_tab(("activity-rank-tab", index), t(locale, label), selected, cx)
                     .flex_1()
-                    .label(t(locale, label))
-                    .selected(selected)
-                    .custom(segment_control(cx, selected))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.rank_tab = tab;
                         cx.notify();

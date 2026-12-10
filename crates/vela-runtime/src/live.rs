@@ -42,6 +42,8 @@ enum Event {
     Offline(StreamKind),
     ClearHistory,
     ClearLogs,
+    ClearDnsStream,
+    DnsQuery(DnsQueryEvent),
 }
 
 struct Live {
@@ -57,6 +59,8 @@ struct Live {
     settings: SettingsSnapshot,
     proxies: ProxySnapshot,
     last_network_env: Option<NetworkEnvironment>,
+    capture: super::capture::CaptureManager,
+    stability: super::observability::StabilityTracker,
     tx: Publishers,
     events: mpsc::Sender<Event>,
     sensitive: String,
@@ -137,7 +141,10 @@ pub(super) async fn run(
         }
     };
     let log_secret = std::mem::take(&mut live.sensitive);
-    let aggregator = tokio::spawn(aggregate(events, tx.clone(), log_secret));
+    let data_root = live.repo.root().to_path_buf();
+    let aggregator = tokio::spawn(aggregate(events, tx.clone(), log_secret, Some(data_root)));
+    live.capture.set_upstream_port(live.settings.mixed_port);
+    live.capture.sync_startup().await;
     let mut streams = live.start_streams();
     let update_scheduler = if auto_update_checks {
         let updates_root = live.repo.root().join("updates");
@@ -270,6 +277,20 @@ pub(super) async fn run(
                         }
                         continue;
                     }
+                    RuntimeCommand::CheckProxyEgress { proxy, reply } => {
+                        if live.settings.connected {
+                            let client = live.client.clone();
+                            tokio::spawn(async move {
+                                let _ = reply
+                                    .send(crate::egress::check_for_proxy(&client, proxy).await);
+                            });
+                        } else {
+                            let _ = reply.send(Err(VelaError::Unavailable(
+                                "Connect a Mihomo controller to probe a specific proxy".into(),
+                            )));
+                        }
+                        continue;
+                    }
                     RuntimeCommand::ProbeEndpoint { target, reply } => {
                         if live.core.is_some()
                             && live.settings.connected
@@ -286,10 +307,55 @@ pub(super) async fn run(
                         }
                         continue;
                     }
+                    RuntimeCommand::AddQuickRule { rule, reply } => {
+                        let _ = reply.send(live.add_quick_rule(rule).await);
+                        continue;
+                    }
+                    RuntimeCommand::UpdateCaptureConfig { config, reply } => {
+                        live.capture.set_upstream_port(live.settings.mixed_port);
+                        let _ = reply.send(live.capture.update_config(config).await);
+                        continue;
+                    }
+                    RuntimeCommand::ClearCaptures => {
+                        live.capture.clear();
+                        continue;
+                    }
+                    RuntimeCommand::ClearDnsStream => {
+                        let _ = live.events.send(Event::ClearDnsStream).await;
+                        continue;
+                    }
+                    RuntimeCommand::ExportHar { path, exchanges, reply } => {
+                        let content = export_har(&exchanges);
+                        tokio::spawn(async move {
+                            let _ = reply.send(tools::export_text(path, content).await);
+                        });
+                        continue;
+                    }
                     RuntimeCommand::QueryDns { name, kind, reply } => {
                         let client = live.client.clone();
+                        let events = live.events.clone();
                         tokio::spawn(async move {
-                            let _ = reply.send(client.query_dns(&name, kind).await);
+                            let start = std::time::Instant::now();
+                            let result = client.query_dns(&name, kind).await;
+                            if let Ok(resp) = &result {
+                                let answer = resp
+                                    .answers
+                                    .first()
+                                    .map_or_else(|| "—".into(), |a| a.data.clone());
+                                let _ = events
+                                    .send(Event::DnsQuery(DnsQueryEvent {
+                                        id: 0,
+                                        timestamp: String::new(),
+                                        domain: name,
+                                        record_type: kind.name().into(),
+                                        answer,
+                                        upstream: "DNS Query".into(),
+                                        elapsed_ms: Some(start.elapsed().as_millis() as u64),
+                                        cached: false,
+                                    }))
+                                    .await;
+                            }
+                            let _ = reply.send(result);
                         });
                         continue;
                     }
@@ -604,6 +670,8 @@ async fn initialize(
     } else {
         (false, EnhancedServiceInfo::default())
     };
+    let capture = super::capture::CaptureManager::new(repo.root(), tx.capture.clone());
+    let stability = super::observability::StabilityTracker::new(tx.stability.clone());
     let mut live = Live {
         #[cfg(target_os = "macos")]
         normal_client: client.clone(),
@@ -613,6 +681,8 @@ async fn initialize(
         repo,
         core,
         injections,
+        capture,
+        stability,
         tx,
         events,
         sensitive: controller_secret.unwrap_or_default().to_string(),
@@ -1041,6 +1111,44 @@ impl Live {
                         .to_owned()
                 })
                 .unwrap_or_else(|| "Imported rules were rejected by Mihomo".into());
+            return Err(VelaError::Configuration(message));
+        }
+        Ok(count)
+    }
+
+    async fn add_quick_rule(&mut self, rule: String) -> Result<usize, VelaError> {
+        let repo = self.repo.clone();
+        let (id, existing_merge) = disk(move || {
+            let snapshot = repo.snapshot()?;
+            let id = snapshot
+                .selected
+                .ok_or_else(|| VelaError::Configuration("Select an active profile first".into()))?;
+            let workspace = repo.editor_workspace(&id)?;
+            Ok((id, workspace.documents.profile_merge))
+        })
+        .await?;
+        let (source, count) = tools::prepend_quick_rule(&existing_merge, &rule)?;
+        let saved = self
+            .save_edit(ProfileEdit {
+                id,
+                document: ProfileDocument::ProfileMerge,
+                previous: existing_merge,
+                source,
+            })
+            .await?;
+        if saved.effective.is_none() {
+            let message = saved
+                .diagnostics
+                .into_iter()
+                .find(|entry| entry.level == DiagnosticLevel::Error)
+                .map(|entry| {
+                    entry
+                        .message
+                        .strip_prefix("invalid configuration: ")
+                        .unwrap_or(&entry.message)
+                        .to_owned()
+                })
+                .unwrap_or_else(|| "Rule was rejected by Mihomo".into());
             return Err(VelaError::Configuration(message));
         }
         Ok(count)
@@ -1814,6 +1922,7 @@ impl Live {
             })
             .buffer_unordered(8);
         while let Some((name, delay)) = pool.next().await {
+            self.stability.record(&name, delay);
             for group in &mut self.proxies.groups {
                 for node in &mut group.nodes {
                     if node.name == name {
@@ -1909,8 +2018,17 @@ fn redact(message: &str, secret: &str) -> String {
         .join(" ")
 }
 
-async fn aggregate(mut events: mpsc::Receiver<Event>, tx: Publishers, secret: String) {
+async fn aggregate(
+    mut events: mpsc::Receiver<Event>,
+    tx: Publishers,
+    secret: String,
+    data_root: Option<PathBuf>,
+) {
     let mut state = Aggregator::default();
+    let mut dns_stream = super::observability::DnsStreamTracker::new(tx.dns_stream.clone());
+    let mut history = data_root.as_deref().map(|root| {
+        super::observability::TrafficHistoryTracker::load(root, tx.traffic_history.clone())
+    });
     let mut traffic = TrafficSample::default();
     let mut memory = 0;
     let mut active = Vec::new();
@@ -1935,12 +2053,18 @@ async fn aggregate(mut events: mpsc::Receiver<Event>, tx: Publishers, secret: St
                         if let Some(message) = value["payload"].as_str().or_else(|| value["message"].as_str()) {
                             let level = value["type"].as_str().or_else(|| value["level"].as_str())
                                 .map_or(LogLevel::Info, LogLevel::from_controller);
-                            state.log(level, redact(message, &secret));
+                            let clean = redact(message, &secret);
+                            dns_stream.ingest_log_line(&clean);
+                            state.log(level, clean);
                             logs_dirty = true;
                         }
                     }
                     Event::ClearHistory => { state.clear_history(); tx.connections.send_replace(Arc::new(state.connections.clone())); }
                     Event::ClearLogs => { state.logs.clear(); logs_dirty = true; }
+                    Event::ClearDnsStream => { dns_stream.clear(); }
+                    Event::DnsQuery(q) => {
+                        dns_stream.record(q.domain, q.record_type, q.answer, q.upstream, q.elapsed_ms, q.cached);
+                    }
                     Event::Offline(StreamKind::Traffic) => traffic = TrafficSample::default(),
                     Event::Offline(StreamKind::Connections) => active.clear(),
                     Event::Offline(StreamKind::Memory) => memory = 0,
@@ -1951,6 +2075,9 @@ async fn aggregate(mut events: mpsc::Receiver<Event>, tx: Publishers, secret: St
                 let revision = state.connections.revision;
                 state.ingest(traffic.clone(), active.clone()); state.telemetry.memory = memory;
                 if let Some((up,down)) = totals { state.telemetry.upload_total = up; state.telemetry.download_total = down; }
+                if let Some(tracker) = &mut history {
+                    tracker.ingest(state.telemetry.upload_total, state.telemetry.download_total, &state.connections);
+                }
                 tx.telemetry.send_replace(Arc::new(state.telemetry.clone()));
                 if state.connections.revision != revision { tx.connections.send_replace(Arc::new(state.connections.clone())); }
             }
@@ -1958,6 +2085,9 @@ async fn aggregate(mut events: mpsc::Receiver<Event>, tx: Publishers, secret: St
                 tx.logs.send_replace(Arc::new(LogSnapshot { entries:state.logs.iter().cloned().collect() })); logs_dirty = false;
             }
         }
+    }
+    if let Some(mut tracker) = history {
+        tracker.flush();
     }
 }
 

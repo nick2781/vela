@@ -194,7 +194,7 @@ pub(crate) async fn run_dashboard_client(
         .as_ref()
         .map(|s| s.secret.clone())
         .unwrap_or_default();
-    let aggregator = tokio::spawn(aggregate(events, tx.clone(), initial_secret));
+    let aggregator = tokio::spawn(aggregate(events, tx.clone(), initial_secret, None));
 
     let mut active_key: Option<(String, String)> = None;
     let mut client: Option<MihomoClient> = None;

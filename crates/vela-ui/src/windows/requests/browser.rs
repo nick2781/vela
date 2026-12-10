@@ -45,6 +45,7 @@ pub(super) enum Facet {
     #[default]
     Process,
     Domain,
+    Device,
 }
 
 impl Facet {
@@ -52,13 +53,15 @@ impl Facet {
         match self {
             Self::Process => &snapshot.processes,
             Self::Domain => &snapshot.domains,
+            Self::Device => &snapshot.devices,
         }
     }
 
-    pub(super) fn key(self, connection: &Connection) -> &str {
+    pub(super) fn key<'a>(self, connection: &'a Connection) -> std::borrow::Cow<'a, str> {
         match self {
-            Self::Process => &connection.process,
-            Self::Domain => &connection.host,
+            Self::Process => std::borrow::Cow::Borrowed(&connection.process),
+            Self::Domain => std::borrow::Cow::Borrowed(&connection.host),
+            Self::Device => std::borrow::Cow::Owned(connection.device_label()),
         }
     }
 }
@@ -82,6 +85,7 @@ pub(super) fn facets(
     for (index, (kind, label)) in [
         (Facet::Process, Text::Process),
         (Facet::Domain, Text::Domain),
+        (Facet::Device, Text::Device),
     ]
     .into_iter()
     .enumerate()
@@ -189,10 +193,10 @@ pub(super) fn facets(
         .child(section_title(
             t(
                 locale,
-                if facet == Facet::Process {
-                    Text::Process
-                } else {
-                    Text::Domain
+                match facet {
+                    Facet::Process => Text::Process,
+                    Facet::Domain => Text::Domain,
+                    Facet::Device => Text::Device,
                 },
             ),
             cx,
@@ -213,16 +217,30 @@ pub(super) fn facets(
                             } else {
                                 name.clone()
                             };
-                            let icon = if facet == Facet::Process {
-                                let path =
-                                    process_paths.get(&name).map(String::as_str).unwrap_or("");
-                                process_icon(&name, path, px(21.), cx)
-                            } else {
-                                Icon::new(IconName::Globe)
+                            let icon = match facet {
+                                Facet::Process => {
+                                    let path =
+                                        process_paths.get(&name).map(String::as_str).unwrap_or("");
+                                    process_icon(&name, path, px(21.), cx)
+                                }
+                                Facet::Domain => Icon::new(IconName::Globe)
                                     .size(px(16.))
                                     .text_color(cx.theme().muted_foreground)
                                     .flex_none()
-                                    .into_any_element()
+                                    .into_any_element(),
+                                Facet::Device => Icon::new(if name == "This Mac" {
+                                    IconName::Laptop
+                                } else {
+                                    IconName::Smartphone
+                                })
+                                .size(px(16.))
+                                .text_color(if name == "This Mac" {
+                                    cx.theme().muted_foreground
+                                } else {
+                                    cx.theme().primary
+                                })
+                                .flex_none()
+                                .into_any_element(),
                             };
                             facet_button(
                                 ("request-facet-group", index),

@@ -283,8 +283,13 @@ impl MihomoClient {
         .map(|_| ())
     }
     pub async fn delay(&self, name: &str) -> Result<u32, VelaError> {
+        self.delay_url(name, "https://www.gstatic.com/generate_204")
+            .await
+    }
+    pub async fn delay_url(&self, name: &str, url: &str) -> Result<u32, VelaError> {
+        let encoded_url = segment(url);
         let path = format!(
-            "/proxies/{}/delay?timeout=5000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204",
+            "/proxies/{}/delay?timeout=5000&url={encoded_url}",
             segment(name)
         );
         self.request(Method::GET, &path, None).await?["delay"]

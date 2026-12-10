@@ -34,14 +34,15 @@ pub fn install_shortcuts(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx:
         (
             "cmd-k",
             [
-                "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7",
+                "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
             ],
         )
     } else {
         (
             "ctrl-k",
             [
-                "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7",
+                "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8",
+                "ctrl-9",
             ],
         )
     };

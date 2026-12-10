@@ -24,6 +24,11 @@ ipnet.workspace = true
 reqwest.workspace = true
 qrcode.workspace = true
 uuid.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+rustls-pki-types.workspace = true
+flate2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 tempfile.workspace = true

@@ -1,14 +1,15 @@
 use super::{
     Locale, Text, card, column, data_text, error_text, muted, palette::OpenConnectivityTool, row,
-    segment_control, segment_group, t,
+    segment_group, segment_tab, t,
 };
 use crate::stores::AppStores;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Icon, Selectable, Sizable,
+        ActiveTheme, Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
+        menu::{DropdownMenu, PopupMenuItem},
     },
     prelude::FluentBuilder as _,
     *,
@@ -49,6 +50,7 @@ pub(super) struct EgressView {
     stores: AppStores,
     full_mode: bool,
     category: CategoryFilter,
+    selected_proxy: Option<String>,
     probe_input: Option<Entity<InputState>>,
     probe_locale: Option<Locale>,
     _subscriptions: Vec<Subscription>,
@@ -67,11 +69,13 @@ impl EgressView {
         let subscriptions = vec![
             cx.observe(&stores.settings, |_, _, cx| cx.notify()),
             cx.observe(&stores.egress, |_, _, cx| cx.notify()),
+            cx.observe(&stores.proxies, |_, _, cx| cx.notify()),
         ];
         Self {
             stores,
             full_mode,
             category: CategoryFilter::All,
+            selected_proxy: None,
             probe_input: None,
             probe_locale: None,
             _subscriptions: subscriptions,
@@ -229,6 +233,29 @@ impl EgressView {
             .as_deref()
             .and_then(|r| r.as_ref().ok())
             .map(EgressReport::format_report);
+        let selected_proxy = self.selected_proxy.clone();
+        let proxy_choices: Vec<String> = {
+            let snap = self.stores.proxies.read(cx).0.clone();
+            let mut names = Vec::new();
+            for group in &snap.groups {
+                if !names.contains(&group.name) {
+                    names.push(group.name.clone());
+                }
+                for node in &group.nodes {
+                    if !matches!(node.name.as_str(), "DIRECT" | "REJECT")
+                        && !names.contains(&node.name)
+                    {
+                        names.push(node.name.clone());
+                    }
+                }
+            }
+            names
+        };
+        let proxy_label = selected_proxy
+            .clone()
+            .unwrap_or_else(|| t(locale, Text::DefaultRoute).to_owned());
+        let entity_for_menu = cx.entity().downgrade();
+        let run_proxy = selected_proxy.clone();
         let stores_check = self.stores.clone();
         let stores_lan = self.stores.clone();
         let stores_probe = self.stores.clone();
@@ -236,7 +263,48 @@ impl EgressView {
         // 1. Top Toolbar & Summary Strip
         let mut toolbar = row().w_full().flex_wrap().justify_between().gap_2().child(
             row()
+                .flex_wrap()
                 .gap_2()
+                .child(
+                    Button::new("connectivity-target-proxy")
+                        .small()
+                        .icon(IconName::Waypoints)
+                        .label(proxy_label)
+                        .child(Icon::new(IconName::ChevronDown).xsmall())
+                        .dropdown_menu(move |menu, _, _| {
+                            let entity_default = entity_for_menu.clone();
+                            let is_default = selected_proxy.is_none();
+                            let mut menu = menu.item(
+                                PopupMenuItem::new(t(locale, Text::DefaultRoute))
+                                    .checked(is_default)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = entity_default.update(cx, |view, cx| {
+                                            view.selected_proxy = None;
+                                            cx.notify();
+                                        });
+                                    }),
+                            );
+                            if !proxy_choices.is_empty() {
+                                menu = menu.separator();
+                            }
+                            for name in &proxy_choices {
+                                let entity_pick = entity_for_menu.clone();
+                                let pick = name.clone();
+                                let checked = selected_proxy.as_deref() == Some(name.as_str());
+                                menu = menu.item(
+                                    PopupMenuItem::new(name.clone()).checked(checked).on_click(
+                                        move |_, _, cx| {
+                                            let _ = entity_pick.update(cx, |view, cx| {
+                                                view.selected_proxy = Some(pick.clone());
+                                                cx.notify();
+                                            });
+                                        },
+                                    ),
+                                );
+                            }
+                            menu
+                        }),
+                )
                 .child(
                     Button::new("connectivity-run-check")
                         .small()
@@ -251,7 +319,13 @@ impl EgressView {
                             },
                         ))
                         .disabled(pending || !state.connected)
-                        .on_click(move |_, _, cx| stores_check.run_egress_check(cx)),
+                        .on_click(move |_, _, cx| {
+                            if let Some(proxy) = &run_proxy {
+                                stores_check.run_proxy_egress_check(proxy.clone(), cx);
+                            } else {
+                                stores_check.run_egress_check(cx);
+                            }
+                        }),
                 )
                 .child(
                     Button::new("connectivity-copy-report")
@@ -441,15 +515,16 @@ impl EgressView {
                         .filter(|c| cat.matches(c.category))
                         .count();
                     filter_tabs = filter_tabs.child(
-                        Button::new(("connectivity-cat", index))
-                            .small()
-                            .label(format!("{} ({count})", t(locale, label)))
-                            .selected(selected)
-                            .custom(segment_control(cx, selected))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.category = cat;
-                                cx.notify();
-                            })),
+                        segment_tab(
+                            ("connectivity-cat", index),
+                            format!("{} ({count})", t(locale, label)),
+                            selected,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.category = cat;
+                            cx.notify();
+                        })),
                     );
                 }
 

@@ -1,8 +1,10 @@
 //! Owns Tokio, bounded commands, coalesced snapshots and all background work.
+mod capture;
 mod editor;
 mod egress;
 mod lan;
 mod live;
+mod observability;
 mod releases;
 mod rule_tools;
 mod tools;
@@ -49,9 +51,28 @@ enum RuntimeCommand {
         reply: oneshot::Sender<Result<RulePreview, VelaError>>,
     },
     CheckEgress(oneshot::Sender<Result<EgressReport, VelaError>>),
+    CheckProxyEgress {
+        proxy: String,
+        reply: oneshot::Sender<Result<EgressReport, VelaError>>,
+    },
     ProbeEndpoint {
         target: String,
         reply: oneshot::Sender<Result<EndpointProbeReport, VelaError>>,
+    },
+    AddQuickRule {
+        rule: String,
+        reply: oneshot::Sender<Result<usize, VelaError>>,
+    },
+    UpdateCaptureConfig {
+        config: CaptureConfig,
+        reply: oneshot::Sender<Result<(), VelaError>>,
+    },
+    ClearCaptures,
+    ClearDnsStream,
+    ExportHar {
+        path: PathBuf,
+        exchanges: Vec<CapturedExchange>,
+        reply: oneshot::Sender<Result<(), VelaError>>,
     },
     CheckAppUpdate,
     InstallAppUpdate {
@@ -117,6 +138,10 @@ pub struct RuntimeHandle {
     pub logs: watch::Receiver<Arc<LogSnapshot>>,
     pub settings: watch::Receiver<Arc<SettingsSnapshot>>,
     pub update: watch::Receiver<Arc<AppUpdateState>>,
+    pub capture: watch::Receiver<Arc<CaptureSnapshot>>,
+    pub dns_stream: watch::Receiver<Arc<DnsStreamSnapshot>>,
+    pub stability: watch::Receiver<Arc<StabilitySnapshot>>,
+    pub traffic_history: watch::Receiver<Arc<TrafficHistorySnapshot>>,
     pub reopen_dashboard: watch::Receiver<bool>,
     stop: watch::Sender<bool>,
     stopped: watch::Receiver<bool>,
@@ -182,10 +207,52 @@ impl RuntimeHandle {
             .map_err(|_| VelaError::CommandUnavailable)?;
         result.await.map_err(|_| VelaError::CommandUnavailable)?
     }
+    pub async fn check_proxy_egress(&self, proxy: String) -> Result<EgressReport, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::CheckProxyEgress { proxy, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
     pub async fn probe_endpoint(&self, target: String) -> Result<EndpointProbeReport, VelaError> {
         let (reply, result) = oneshot::channel();
         self.commands
             .try_send(RuntimeCommand::ProbeEndpoint { target, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn add_quick_rule(&self, rule: String) -> Result<usize, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::AddQuickRule { rule, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn update_capture_config(&self, config: CaptureConfig) -> Result<(), VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::UpdateCaptureConfig { config, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub fn clear_captures(&self) {
+        let _ = self.commands.try_send(RuntimeCommand::ClearCaptures);
+    }
+    pub fn clear_dns_stream(&self) {
+        let _ = self.commands.try_send(RuntimeCommand::ClearDnsStream);
+    }
+    pub async fn export_har(
+        &self,
+        path: PathBuf,
+        exchanges: Vec<CapturedExchange>,
+    ) -> Result<(), VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ExportHar {
+                path,
+                exchanges,
+                reply,
+            })
             .map_err(|_| VelaError::CommandUnavailable)?;
         result.await.map_err(|_| VelaError::CommandUnavailable)?
     }
@@ -361,6 +428,10 @@ struct Publishers {
     logs: watch::Sender<Arc<LogSnapshot>>,
     settings: watch::Sender<Arc<SettingsSnapshot>>,
     update: watch::Sender<Arc<AppUpdateState>>,
+    capture: watch::Sender<Arc<CaptureSnapshot>>,
+    dns_stream: watch::Sender<Arc<DnsStreamSnapshot>>,
+    stability: watch::Sender<Arc<StabilitySnapshot>>,
+    traffic_history: watch::Sender<Arc<TrafficHistorySnapshot>>,
     reopen_dashboard: watch::Sender<bool>,
 }
 
@@ -384,6 +455,10 @@ fn channels() -> (
     let (logs_tx, logs) = watch::channel(Arc::default());
     let (settings_tx, settings) = watch::channel(Arc::default());
     let (update_tx, update) = watch::channel(Arc::default());
+    let (capture_tx, capture) = watch::channel(Arc::default());
+    let (dns_stream_tx, dns_stream) = watch::channel(Arc::default());
+    let (stability_tx, stability) = watch::channel(Arc::default());
+    let (traffic_history_tx, traffic_history) = watch::channel(Arc::default());
     let (reopen_dashboard_tx, reopen_dashboard) = watch::channel(false);
     let (stop, requested) = watch::channel(false);
     let (complete, stopped) = watch::channel(false);
@@ -397,6 +472,10 @@ fn channels() -> (
             logs: logs_tx,
             settings: settings_tx,
             update: update_tx,
+            capture: capture_tx,
+            dns_stream: dns_stream_tx,
+            stability: stability_tx,
+            traffic_history: traffic_history_tx,
             reopen_dashboard: reopen_dashboard_tx,
         },
         RuntimeHandle {
@@ -409,6 +488,10 @@ fn channels() -> (
             logs,
             settings,
             update,
+            capture,
+            dns_stream,
+            stability,
+            traffic_history,
             reopen_dashboard,
             stop,
             stopped,
@@ -529,6 +612,7 @@ fn start_ms(connection: &Connection) -> Option<i64> {
 fn rebuild_request_catalog(snapshot: &mut ConnectionSnapshot) {
     let mut processes = BTreeMap::new();
     let mut domains = BTreeMap::new();
+    let mut devices: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let mut recent = Vec::with_capacity(snapshot.active.len() + snapshot.history.len());
     for (closed, connections) in [(false, &snapshot.active), (true, &snapshot.history)] {
         for (index, connection) in connections.iter().enumerate() {
@@ -542,6 +626,12 @@ fn rebuild_request_catalog(snapshot: &mut ConnectionSnapshot) {
                 } else {
                     facet.0 += 1;
                 }
+            }
+            let device_facet = devices.entry(connection.device_label()).or_default();
+            if closed {
+                device_facet.1 += 1;
+            } else {
+                device_facet.0 += 1;
             }
             let row = if closed {
                 ConnectionRow::Closed(index)
@@ -565,8 +655,18 @@ fn rebuild_request_catalog(snapshot: &mut ConnectionSnapshot) {
         groups.sort_by_key(|group| std::cmp::Reverse(group.active + group.closed));
         groups
     };
+    let mut device_groups: Vec<_> = devices
+        .into_iter()
+        .map(|(name, (active, closed))| ConnectionFacet {
+            name,
+            active,
+            closed,
+        })
+        .collect();
+    device_groups.sort_by_key(|group| std::cmp::Reverse(group.active + group.closed));
     snapshot.processes = facets(processes);
     snapshot.domains = facets(domains);
+    snapshot.devices = device_groups;
 }
 
 fn rank_connections(active: &[Connection]) -> [Vec<TrafficRank>; 3] {
@@ -670,6 +770,14 @@ async fn run_mock(
         rules: demo_rules.clone(),
         imported_count: 0,
     }));
+    let mut demo_capture = capture::demo_snapshot(None);
+    tx.capture.send_replace(Arc::new(demo_capture.clone()));
+    let mut demo_dns = observability::demo_dns_stream();
+    tx.dns_stream.send_replace(Arc::new(demo_dns.clone()));
+    let demo_stability = observability::demo_stability();
+    tx.stability.send_replace(Arc::new(demo_stability));
+    tx.traffic_history
+        .send_replace(Arc::new(observability::demo_traffic_history()));
     let mut demo_documents = ProfileDocuments {
         base: vela_config::DIRECT_PROFILE.into(),
         ..Default::default()
@@ -683,7 +791,12 @@ async fn run_mock(
         tokio::select! {
             _ = stop.requested.changed() => { let _ = stop.complete.send(true); break; }
             _ = telemetry_tick.tick() => {
-                let (traffic, connections) = source.sample();
+                let (traffic, mut connections) = source.sample();
+                for (i, conn) in connections.iter_mut().enumerate() {
+                    if i % 4 == 0 {
+                        conn.source = Some(std::net::SocketAddr::from(([192, 168, 1, 42], 51000 + i as u16)));
+                    }
+                }
                 let previous_revision = state.connections.revision;
                 state.ingest(traffic, connections);
                 state.telemetry.memory = 48 * 1024 * 1024;
@@ -757,8 +870,55 @@ async fn run_mock(
                         let _ = reply.send(Ok(egress::demo()));
                         continue;
                     }
+                    RuntimeCommand::CheckProxyEgress { proxy, reply } => {
+                        let _ = reply.send(Ok(egress::demo_for_proxy(proxy)));
+                        continue;
+                    }
                     RuntimeCommand::ProbeEndpoint { target, reply } => {
                         let _ = reply.send(egress::demo_probe(&target));
+                        continue;
+                    }
+                    RuntimeCommand::AddQuickRule { rule, reply } => {
+                        match tools::parse_rules_source(&rule) {
+                            Ok(lines) => {
+                                let mut current = tx.rules.borrow().rules.clone();
+                                for line in &lines {
+                                    current.insert(0, tools::rule_from_line(line));
+                                }
+                                let imported = tx.rules.borrow().imported_count + lines.len();
+                                tx.rules.send_replace(Arc::new(RuleSnapshot {
+                                    rules: current,
+                                    imported_count: imported,
+                                }));
+                                let _ = reply.send(Ok(imported));
+                            }
+                            Err(err) => {
+                                let _ = reply.send(Err(err));
+                            }
+                        }
+                        continue;
+                    }
+                    RuntimeCommand::UpdateCaptureConfig { config, reply } => {
+                        demo_capture = capture::demo_snapshot(Some(config));
+                        tx.capture.send_replace(Arc::new(demo_capture.clone()));
+                        let _ = reply.send(Ok(()));
+                        continue;
+                    }
+                    RuntimeCommand::ClearCaptures => {
+                        demo_capture.exchanges.clear();
+                        tx.capture.send_replace(Arc::new(demo_capture.clone()));
+                        continue;
+                    }
+                    RuntimeCommand::ClearDnsStream => {
+                        demo_dns.events.clear();
+                        tx.dns_stream.send_replace(Arc::new(demo_dns.clone()));
+                        continue;
+                    }
+                    RuntimeCommand::ExportHar { path, exchanges, reply } => {
+                        let content = export_har(&exchanges);
+                        tokio::spawn(async move {
+                            let _ = reply.send(tools::export_text(path, content).await);
+                        });
                         continue;
                     }
                     RuntimeCommand::CheckAppUpdate => {
@@ -770,7 +930,28 @@ async fn run_mock(
                         continue;
                     }
                     RuntimeCommand::QueryDns { name, kind, reply } => {
-                        let _ = reply.send(tools::mock_query(&name, kind));
+                        let res = tools::mock_query(&name, kind);
+                        if let Ok(resp) = &res {
+                            let answer = resp
+                                .answers
+                                .first()
+                                .map_or_else(|| "—".into(), |a| a.data.clone());
+                            demo_dns.events.insert(
+                                0,
+                                DnsQueryEvent {
+                                    id: demo_dns.events.len() as u64 + 1,
+                                    timestamp: "now".into(),
+                                    domain: name,
+                                    record_type: kind.name().into(),
+                                    answer,
+                                    upstream: "Mock DNS".into(),
+                                    elapsed_ms: Some(12),
+                                    cached: false,
+                                },
+                            );
+                            tx.dns_stream.send_replace(Arc::new(demo_dns.clone()));
+                        }
+                        let _ = reply.send(res);
                         continue;
                     }
                     RuntimeCommand::FlushResolver { reply, .. } => {

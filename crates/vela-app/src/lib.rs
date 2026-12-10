@@ -662,11 +662,12 @@ pub fn run(default_dashboard: bool) -> Result<()> {
             }
             if cli.smoke_test {
                 cx.update(open_dashboard);
-                for step in 0..if cli.mock_stress { 140 } else { 7 } {
+                let page_count = Page::ALL.len();
+                for step in 0..if cli.mock_stress { 140 } else { page_count } {
                     cx.background_executor()
                         .timer(Duration::from_millis(450))
                         .await;
-                    main.update(cx, |view, cx| view.smoke_step(step % 7, cx));
+                    main.update(cx, |view, cx| view.smoke_step(step % page_count, cx));
                     cx.update(|cx| {
                         let mode = if step % 2 == 0 {
                             gpui_kit::component::theme::ThemeMode::Dark

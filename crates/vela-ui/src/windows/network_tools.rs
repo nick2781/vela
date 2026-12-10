@@ -1,7 +1,6 @@
-use super::egress::EgressView;
 use super::hosts::HostsView;
 use super::{
-    Locale, Text, card, column, control, data_text, muted, row, segment_control, segment_group, t,
+    Locale, Text, card, column, control, data_text, muted, row, segment_group, segment_tab, t,
 };
 use crate::stores::AppStores;
 use gpui_kit::{
@@ -25,7 +24,6 @@ pub(super) struct NetworkTools {
     dns: Entity<DnsTools>,
     logs: Entity<Logs>,
     hosts: Option<Entity<HostsView>>,
-    connectivity: Option<Entity<EgressView>>,
     selected: ToolsTab,
     _locale: Subscription,
 }
@@ -35,7 +33,6 @@ enum ToolsTab {
     Logs,
     Dns,
     Hosts,
-    Connectivity,
 }
 
 impl NetworkTools {
@@ -46,18 +43,9 @@ impl NetworkTools {
             logs: cx.new(|cx| Logs::new(stores.clone(), cx)),
             stores,
             hosts: None,
-            connectivity: None,
             selected: ToolsTab::Logs,
             _locale: locale,
         }
-    }
-
-    pub(super) fn select_connectivity(&mut self, cx: &mut Context<Self>) {
-        self.selected = ToolsTab::Connectivity;
-        if self.connectivity.is_none() {
-            self.connectivity = Some(cx.new(|cx| EgressView::full(self.stores.clone(), cx)));
-        }
-        cx.notify();
     }
 
     pub(super) fn save_hosts(&mut self, cx: &mut Context<Self>) {
@@ -85,31 +73,17 @@ impl Render for NetworkTools {
             (ToolsTab::Logs, "tools-tab-logs", Text::Logs),
             (ToolsTab::Dns, "tools-tab-dns", Text::DnsTools),
             (ToolsTab::Hosts, "tools-tab-hosts", Text::Hosts),
-            (
-                ToolsTab::Connectivity,
-                "tools-tab-connectivity",
-                Text::Connectivity,
-            ),
         ] {
             let selected = self.selected == tab;
-            tabs = tabs.child(
-                Button::new(id)
-                    .small()
-                    .label(t(locale, label))
-                    .selected(selected)
-                    .custom(segment_control(cx, selected))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.selected = tab;
-                        if tab == ToolsTab::Hosts && view.hosts.is_none() {
-                            view.hosts = Some(cx.new(|cx| HostsView::new(view.stores.clone(), cx)));
-                        }
-                        if tab == ToolsTab::Connectivity && view.connectivity.is_none() {
-                            view.connectivity =
-                                Some(cx.new(|cx| EgressView::full(view.stores.clone(), cx)));
-                        }
-                        cx.notify();
-                    })),
-            );
+            tabs = tabs.child(segment_tab(id, t(locale, label), selected, cx).on_click(
+                cx.listener(move |view, _, _, cx| {
+                    view.selected = tab;
+                    if tab == ToolsTab::Hosts && view.hosts.is_none() {
+                        view.hosts = Some(cx.new(|cx| HostsView::new(view.stores.clone(), cx)));
+                    }
+                    cx.notify();
+                }),
+            ));
         }
         column()
             .size_full()
@@ -133,10 +107,6 @@ impl Render for NetworkTools {
                         ToolsTab::Hosts => div()
                             .size_full()
                             .children(self.hosts.clone())
-                            .into_any_element(),
-                        ToolsTab::Connectivity => div()
-                            .size_full()
-                            .children(self.connectivity.clone())
                             .into_any_element(),
                     }),
             )
@@ -453,12 +423,15 @@ pub(super) struct DnsTools {
     answer: Option<(String, DnsRecordType, Result<DnsResponse, VelaError>)>,
     flushing: bool,
     flush: Option<Result<ResolverCache, VelaError>>,
-    _settings: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl DnsTools {
     pub(super) fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
-        let settings = cx.observe(&stores.settings, |_, _, cx| cx.notify());
+        let subscriptions = vec![
+            cx.observe(&stores.settings, |_, _, cx| cx.notify()),
+            cx.observe(&stores.dns_stream, |_, _, cx| cx.notify()),
+        ];
         Self {
             stores,
             search: None,
@@ -467,7 +440,7 @@ impl DnsTools {
             answer: None,
             flushing: false,
             flush: None,
-            _settings: settings,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -730,6 +703,87 @@ impl Render for DnsTools {
                     .child(message),
             );
         }
+        let dns_stream = self.stores.dns_stream.read(cx).0.clone();
+        let stores_clear_dns = self.stores.clone();
+        let mut live_dns = card(cx).p_3().gap_2().child(
+            row()
+                .justify_between()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t(locale, Text::LiveDnsStream)),
+                )
+                .child(
+                    Button::new("dns-stream-clear")
+                        .xsmall()
+                        .ghost()
+                        .label(t(locale, Text::Clear))
+                        .disabled(dns_stream.events.is_empty())
+                        .on_click(move |_, _, _| stores_clear_dns.runtime.clear_dns_stream()),
+                ),
+        );
+        if dns_stream.events.is_empty() {
+            live_dns = live_dns.child(muted(t(locale, Text::NoDnsQueries), cx));
+        } else {
+            let mut rows = column().gap_1();
+            for event in dns_stream.events.iter().take(40) {
+                let lat = event
+                    .elapsed_ms
+                    .map_or_else(|| "—".into(), |ms| format!("{ms} ms"));
+                rows = rows.child(
+                    row()
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .gap_2()
+                        .rounded(px(6.))
+                        .bg(cx.theme().muted)
+                        .text_size(px(12.5))
+                        .child(
+                            data_text(event.timestamp.clone(), cx)
+                                .w(px(64.))
+                                .flex_none()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(
+                            data_text(event.record_type.clone(), cx)
+                                .w(px(46.))
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().chart_1),
+                        )
+                        .child(
+                            data_text(event.domain.clone(), cx)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .child(
+                            data_text(event.answer.clone(), cx)
+                                .w(px(140.))
+                                .flex_none()
+                                .truncate()
+                                .text_color(cx.theme().success),
+                        )
+                        .child(
+                            div()
+                                .w(px(90.))
+                                .flex_none()
+                                .truncate()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(event.upstream.clone()),
+                        )
+                        .child(
+                            data_text(lat, cx)
+                                .w(px(54.))
+                                .text_right()
+                                .flex_none()
+                                .text_color(cx.theme().muted_foreground),
+                        ),
+                );
+            }
+            live_dns = live_dns.child(rows);
+        }
         column()
             .id("dns-tools")
             .h_full()
@@ -737,5 +791,6 @@ impl Render for DnsTools {
             .overflow_y_scroll()
             .child(lookup)
             .child(cache)
+            .child(live_dns)
     }
 }

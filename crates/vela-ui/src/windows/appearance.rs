@@ -1,5 +1,8 @@
 use super::{Locale, Text, card, column, data_text, muted, row, t};
-use crate::stores::AppStores;
+use crate::{
+    stores::AppStores,
+    tokens::{height, radius, text},
+};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -170,9 +173,9 @@ fn setting_row(label: &str, cx: &App) -> Div {
         .flex_wrap()
         .justify_between()
         .gap_3()
-        .min_h(px(42.))
+        .min_h(height::SETTING_ROW)
         .py_1p5()
-        .text_size(px(14.))
+        .text_size(text::BODY)
         .border_t_1()
         .border_color(cx.theme().border)
         .child(div().min_w_0().child(label.to_owned()))
@@ -404,8 +407,31 @@ pub(super) fn segment_group(cx: &App) -> Div {
     row()
         .gap_0p5()
         .p(px(2.))
-        .rounded(px(8.))
+        .rounded(radius::PANEL)
         .bg(cx.theme().tab_bar_segmented)
+}
+
+pub(super) fn segment_tab(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    cx: &App,
+) -> Button {
+    Button::new(id)
+        .small()
+        .h(height::CONTROL_SM)
+        .px_3()
+        .rounded(radius::CONTROL)
+        .text_size(text::COMPACT)
+        .font_weight(if selected {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .label(label)
+        .selected(selected)
+        .custom(segment_control(cx, selected))
+        .when(selected, |btn| btn.shadow_xs())
 }
 
 pub(super) fn segment_control(cx: &App, selected: bool) -> ButtonCustomVariant {

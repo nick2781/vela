@@ -160,6 +160,7 @@ pub struct ServiceCheck {
 
 #[derive(Debug)]
 pub struct EgressReport {
+    pub proxy_name: Option<String>,
     pub address: Result<ExitAddress, crate::VelaError>,
     pub direct_address: Result<ExitAddress, crate::VelaError>,
     pub checks: Vec<ServiceCheck>,
