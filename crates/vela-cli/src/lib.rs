@@ -15,6 +15,18 @@ use vela_runtime::ipc::{
 
 const REPO_RELEASES_BASE: &str = "https://github.com/nick2781/vela/releases";
 
+pub fn cli_version_label() -> &'static str {
+    let bundled = std::env::current_exe()
+        .ok()
+        .and_then(|p| std::fs::canonicalize(&p).ok().or(Some(p)))
+        .is_some_and(|p| is_bundled_in_app(&p));
+    if bundled {
+        concat!(env!("CARGO_PKG_VERSION"), " (cli · Vela.app)")
+    } else {
+        concat!(env!("CARGO_PKG_VERSION"), " (cli · standalone)")
+    }
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Show Vela status, active mode, ports, throughput, and capture state.
@@ -220,8 +232,25 @@ pub enum CaptureCmd {
         #[arg(long, default_value_t = 30)]
         limit: u64,
     },
+    /// Wait for the next captured request matching filters and return its full details (ideal for CI & AI agents).
+    Wait {
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long)]
+        method: Option<String>,
+        /// Exact status code (e.g. `500`) or status class (`2xx`, `4xx`, `5xx`).
+        #[arg(long)]
+        status: Option<String>,
+        /// Maximum seconds to wait before timing out (default 30).
+        #[arg(long, default_value_t = 30)]
+        timeout: u64,
+    },
     /// Inspect full headers, body, cURL command, and SSE/WS frames for a captured exchange ID.
     Show { id: u64 },
+    /// Export a redacted incident diagnostic bundle (Markdown + matched rule + DNS) for a capture ID.
+    Bundle { id: u64 },
     /// Replay a captured HTTP/HTTPS exchange and return the new response.
     Replay { id: u64 },
     /// Send a custom composed HTTP/HTTPS request through Vela and record the response.
@@ -238,6 +267,11 @@ pub enum CaptureCmd {
     },
     /// Diff two captured exchanges (summary, headers, and JSON/line body changes).
     Diff { left_id: u64, right_id: u64 },
+    /// Manage interactive request/response breakpoints.
+    Breakpoint {
+        #[command(subcommand)]
+        action: BreakpointCmd,
+    },
     /// Detect booted iOS Simulators and install Vela Root CA with one command.
     Simulator {
         #[command(subcommand)]
@@ -247,6 +281,8 @@ pub enum CaptureCmd {
     Clear,
     /// Export captured exchanges to HAR 1.2 (stdout if path omitted).
     Export { path: Option<String> },
+    /// Import a HAR 1.2 file into Vela Capture for inspection & diffing.
+    Import { path: String },
     /// Manage Map Local mock response rules.
     Mock {
         #[command(subcommand)]
@@ -263,6 +299,40 @@ pub enum CaptureCmd {
         #[arg(long)]
         target_ip: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+pub enum BreakpointCmd {
+    /// List configured breakpoint rules and currently paused requests.
+    List,
+    /// Add a breakpoint rule (pauses matching requests/responses).
+    Add {
+        pattern: String,
+        #[arg(short = 'X', long)]
+        method: Option<String>,
+        /// Pause before sending request upstream (default true).
+        #[arg(long, default_value_t = true)]
+        request: bool,
+        /// Pause before returning response to client.
+        #[arg(long, default_value_t = false)]
+        response: bool,
+    },
+    /// Remove a breakpoint rule by ID or pattern.
+    Remove { target: String },
+    /// List currently paused breakpoint interceptions.
+    Pending,
+    /// Resume a paused breakpoint (optionally modifying body/status/url).
+    Resume {
+        id: u64,
+        #[arg(long)]
+        status: Option<u16>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        body: Option<String>,
+    },
+    /// Abort a paused breakpoint (returns 502 to client).
+    Abort { id: u64 },
 }
 
 #[derive(Subcommand)]
@@ -287,6 +357,8 @@ pub enum MockCmd {
         status: u16,
         #[arg(long, default_value = "application/json")]
         content_type: String,
+        #[arg(long, default_value = "Default")]
+        group: String,
     },
     Remove {
         target: String,
@@ -407,7 +479,7 @@ pub fn run(command: Command, json_output: bool) -> Result<()> {
             let result = rt.block_on(dispatch_cli(other));
             match result {
                 Ok((op, data)) => {
-                    if op == "skill.print" && !json_output {
+                    if (op == "skill.print" || op == "capture.bundle") && !json_output {
                         if let Some(md) = data["markdown"].as_str() {
                             print!("{md}");
                         }
@@ -542,7 +614,24 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                     "limit": limit,
                 }),
             ),
+            CaptureCmd::Wait {
+                host,
+                path,
+                method,
+                status,
+                timeout,
+            } => (
+                "capture.wait",
+                json!({
+                    "host": host,
+                    "path": path,
+                    "method": method,
+                    "status": status,
+                    "timeout": timeout,
+                }),
+            ),
             CaptureCmd::Show { id } => ("capture.show", json!({ "id": id })),
+            CaptureCmd::Bundle { id } => ("capture.bundle", json!({ "id": id })),
             CaptureCmd::Replay { id } => ("capture.replay", json!({ "id": id })),
             CaptureCmd::Compose {
                 method,
@@ -562,6 +651,42 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                 "capture.diff",
                 json!({ "left_id": left_id, "right_id": right_id }),
             ),
+            CaptureCmd::Breakpoint { action } => match action {
+                BreakpointCmd::List => ("capture.breakpoint.list", json!({})),
+                BreakpointCmd::Add {
+                    pattern,
+                    method,
+                    request,
+                    response,
+                } => (
+                    "capture.breakpoint.add",
+                    json!({
+                        "pattern": pattern,
+                        "method": method,
+                        "request": request,
+                        "response": response,
+                    }),
+                ),
+                BreakpointCmd::Remove { target } => {
+                    ("capture.breakpoint.remove", json!({ "target": target }))
+                }
+                BreakpointCmd::Pending => ("capture.breakpoint.pending", json!({})),
+                BreakpointCmd::Resume {
+                    id,
+                    status,
+                    url,
+                    body,
+                } => (
+                    "capture.breakpoint.resume",
+                    json!({
+                        "id": id,
+                        "status": status,
+                        "url": url,
+                        "body": body,
+                    }),
+                ),
+                BreakpointCmd::Abort { id } => ("capture.breakpoint.abort", json!({ "id": id })),
+            },
             CaptureCmd::Simulator { action } => match action {
                 SimulatorCmd::List => ("capture.simulator.list", json!({})),
                 SimulatorCmd::InstallCa { udid } => {
@@ -571,6 +696,7 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
             CaptureCmd::Watch { .. } => unreachable!(),
             CaptureCmd::Clear => ("capture.clear", json!({})),
             CaptureCmd::Export { path } => ("capture.export_har", json!({ "path": path })),
+            CaptureCmd::Import { path } => ("capture.import_har", json!({ "path": path })),
             CaptureCmd::Mock { action } => match action {
                 MockCmd::List => ("capture.mock.list", json!({})),
                 MockCmd::Add {
@@ -578,6 +704,7 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                     body,
                     status,
                     content_type,
+                    group,
                 } => (
                     "capture.mock.add",
                     json!({
@@ -585,6 +712,7 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                         "body": body,
                         "status": status,
                         "content_type": content_type,
+                        "group": group,
                     }),
                 ),
                 MockCmd::Remove { target } => ("capture.mock.remove", json!({ "target": target })),
@@ -930,8 +1058,12 @@ fn print_human(op: &str, data: &Value) {
                         "web_socket" => " [WS]",
                         _ => "",
                     };
+                    let gql_suffix = item["graphql_operation"]
+                        .as_str()
+                        .map(|op| format!(" [GQL {op}]"))
+                        .unwrap_or_default();
                     println!(
-                        "{:<5} {:<6} {:<7} {:<14} {:<8} {:<8} {}{}",
+                        "{:<5} {:<6} {:<7} {:<14} {:<8} {:<8} {}{}{}",
                         item["id"].as_u64().unwrap_or(0),
                         status,
                         item["method"].as_str().unwrap_or(""),
@@ -939,12 +1071,13 @@ fn print_human(op: &str, data: &Value) {
                         item["action"].as_str().unwrap_or(""),
                         format!("{}ms", item["elapsed_ms"].as_u64().unwrap_or(0)),
                         item["url"].as_str().unwrap_or(""),
+                        gql_suffix,
                         stream_suffix,
                     );
                 }
             }
         }
-        "capture.show" => {
+        "capture.show" | "capture.wait" => {
             let ex = &data["exchange"];
             println!(
                 "#{} {} {} -> {} ({} ms) [{}] ({})",

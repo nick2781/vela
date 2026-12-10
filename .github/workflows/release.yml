@@ -1,0 +1,40 @@
+name: Release macOS
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Run workspace tests & boundary audit
+        run: |
+          cargo test --locked --workspace
+          python3 scripts/check-boundaries.py
+      - name: Package Apple Silicon & Intel macOS artifacts
+        run: |
+          mkdir -p dist/release
+          bash scripts/package-macos.sh arm64 dist/release
+          bash scripts/package-macos.sh x86_64 dist/release
+          (cd dist/release && shasum -a 256 Vela-*.dmg vela-cli-*[!6] > SHA256SUMS.txt)
+      - name: Verify DMGs and CLI binaries
+        run: |
+          for dmg in dist/release/Vela-*.dmg; do
+            hdiutil verify "$dmg"
+          done
+          (cd dist/release && shasum -a 256 -c SHA256SUMS.txt)
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/release/*
+          generate_release_notes: true

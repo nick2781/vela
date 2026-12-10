@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to **Vela** are documented in this file.
+
+## [1.0.0] - 2026-12-10
+### Added
+- **Interactive Breakpoints**: Pause matching HTTP/HTTPS requests or responses live in the proxy, edit Status/URL/Headers/Body in place, and resume or abort (`Capture & MITM → Breakpoints` & `vela capture breakpoint`).
+- **GraphQL, Cookies, Form Data & Image Previews**: Automatic GraphQL `operationName` badges (`GQL <Name>`), structured `Cookie` / `Set-Cookie` and `Form Data` KV tables, inline PNG/JPEG/GIF/WebP image previews, and **HAR 1.2 Import**.
+- **Privacy Redaction & Incident Bundles**: Global **Privacy** toggle to mask sensitive headers/tokens/IPs on screen, one-click redacted diagnostic **Bundle** export (Markdown + DNS + matched rule), and `vela capture bundle` / `vela capture wait`.
+- **Rule Groups & JSON Rule Bundles**: Organize Mock and Rewrite rules into toggleable groups (e.g. `Staging`) with one-click group switching and JSON import/export.
+- **Unified `vela` CLI Architecture**: Lightweight zero-GPUI `vela-cli` bundled directly inside `Vela.app/Contents/MacOS/vela-cli`, distinct `vela --version` source labels (`cli · Vela.app` vs `cli · standalone`), one-line installer `scripts/install-cli.sh`, optional Apple notarization support, and GitHub Actions CI/Release workflows.
+
+## [0.9.0] - 2026-12-10
+### Added
+- Real-time **SSE (`text/event-stream`)** and bidirectional **WebSocket** (`ws://` / `wss://`) frame capture with `Frames` inspector tab.
+- Interactive collapsible **JSON Tree / Pretty** viewer for request & response bodies.
+- **Compose (Edit & Replay)** multi-line request editor and structured **Diff** comparison (headers + recursive JSON path diff).
+- Streaming CLI commands (`vela capture watch`, `vela traffic watch`), `vela doctor`, and one-click **AI Agent Skill** installer (`vela skill --install` + Settings UI).
+- macOS local App/process attribution for captured requests and one-click **Xcode iOS Simulator Root CA** installation.
+
+## [0.8.0] - 2026-12-10
+### Added
+- Dedicated zero-GPUI `vela-cli` crate and direct standalone macOS CLI binaries (`vela-cli-<version>-macos-arm64` / `x64`).
+- Rate-limit-free SHA-256 verified CLI self-update (`vela update [--check]`).
+
+## [0.7.0] - 2026-12-10
+### Added
+- Private local Unix socket IPC (`vela-ctl.sock`) and AI-friendly `vela` CLI (`status`, `route`, `capture`, `traffic`) with `--json`.
+- Menu bar native macOS keyboard shortcut display (`⌘O`, `⇧⌘D`, `⇧⌘P`, `⇧⌘T`, `⇧⌘C`, `⌘,`, `⌘Q`) and Capture Proxy toggle.
+- Capture Replay, one-click Create Mock, macOS one-click Root CA trust, Capture Mac Apps System Proxy takeover, and inline body search.
+
+## [0.6.0] - 2026-12-10
+### Added
+- Built-in pure-Rust HTTPS MITM capture proxy (`rcgen` + `rustls`), Charles-style `Mobile CA` QR/portal (`http://vela.ca`), Map Local Mock, Rewrite Rules, and Weak Network Throttling.
+- 30-day Traffic History, Node Stability tracking, Live DNS Stream, LAN Device facet, dedicated Connectivity diagnostics page, and Apple HIG design tokens.

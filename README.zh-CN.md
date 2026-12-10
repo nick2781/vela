@@ -51,8 +51,8 @@
 
 ### 2. 抓包与诊断（Inspect）—— HTTPS MITM、改写模拟与连通性检测
 - **桌面、手机 & iOS 模拟器 HTTPS 抓包（纯 Rust MITM）**：内置 `rcgen` + `rustls` 本地抓包代理，支持顶栏或菜单栏（`⇧⌘C`）一键启停。手机扫码或访问 `http://vela.ca` 下载 `.crt` / `.cer` 根证书，支持本机 macOS 与运行中的 **Xcode iOS 模拟器**一键安装信任根证书、自动识别抓包来源的本机 App 进程，以及按域名白名单精准解密（或一键 `解密全部 (*)`）。
-- **SSE / WebSocket 流帧、JSON 树形折叠、Compose 与 Diff**：支持 **SSE (`text/event-stream`)** 与 **WebSocket** 逐帧捕获（`Frames` 视图）、交互式可折叠 **JSON 树形 / 文本**检视、内置 **Compose 编辑重放**、结构化 **Diff 差异对比**（Header 与 JSON 路径递归对比），以及一键 **`Replay`**、**转为 Mock**、`复制为 cURL` 与 **HAR 1.2** 导出。
-- **Map Local、Rewrite 与弱网模拟**：支持本地 Mock 响应、注入/修改请求与响应头、URL 重定向，以及按预设（`常规 4G`、`弱网 3G`、`高丢包移动网`）对全设备或指定手机 IP 模拟延迟、限速与丢包。
+- **SSE / WebSocket 流帧、JSON 树形、断点拦截、Compose 与 Diff**：支持 **SSE (`text/event-stream`)** 与 **WebSocket** 逐帧捕获（`Frames` 视图）、**GraphQL `operationName`** 自动识别、结构化 **Cookies** / **Form Data** 表格与内联**图片预览**、交互式可折叠 **JSON 树形**、实时 **Breakpoints 断点拦截改写**、内置 **Compose 编辑重放**、结构化 **Diff**、全局 **Privacy 脱敏模式**、一键复制脱敏诊断 **Bundle** 与 **HAR 1.2** 导入导出。
+- **Map Local、规则分组与弱网模拟**：支持本地 Mock 响应、请求/响应头改写与 URL 重定向，支持按**分组（Rule Groups）**一键启停整组规则及 JSON 导入导出，以及按预设对全设备或指定手机 IP 模拟延迟、限速与丢包。
 - **连通性诊断（Connectivity）**：独立诊断页面，并排对比 **Proxy vs. Direct** 出口 IP、ASN 与归属地，支持指定任意策略组或节点测速、12 项分类服务连通性矩阵、自定义 URL 探测与一键复制诊断报告。
 
 ### 3. 独立 Vela Dashboard（`⌘⇧D`）
@@ -67,7 +67,13 @@
 - **内置多标签配置编辑器**：同屏编辑基础 YAML、Merge 覆写与 JavaScript 覆写脚本，实时预览生效配置，保存前内核校验并在失败时自动保持原配置，支持只读迁移 Clash Verge Rev 配置。
 
 ### 5. AI-Friendly 命令行工具（`vela` CLI）
-在 **设置 → 命令行工具** 中一键将 `vela` 链接至 `PATH`，或直接从 [GitHub Releases](https://github.com/nick2781/vela/releases/latest) 下载独立的 `vela-cli-<version>-macos-<arch>` 命令行二进制。在终端、自动化脚本或 AI 编程助手中直接与运行中的 Vela 通信，全面支持 `--json` 结构化输出、不重复启动内核，并内置带 SHA-256 校验的 `vela update` 自更新能力：
+在 **设置 → 命令行工具** 中一键将 `vela` 链接至 `PATH`（直接指向 `Vela.app` 内置的零 UI 轻量 `vela-cli` 二进制），或直接一行命令安装独立 CLI 二进制：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nick2781/vela/main/scripts/install-cli.sh | sh
+```
+
+在终端、自动化脚本或 AI 编程助手中直接与运行中的 Vela 通信，全面支持 `--json` 结构化输出、不重复启动内核，并内置带 SHA-256 校验的 `vela update` 自更新能力：
 
 ```bash
 # 运行状态与环境体检
@@ -82,15 +88,19 @@ vela route rule test example.com --json
 vela route dns query github.com --json
 vela route check --url https://api.github.com --json
 
-# 抓包与调试（HTTPS/SSE/WS、实时监听、Compose、Diff、Mock、iOS 模拟器 CA）
+# 抓包与调试（HTTPS/SSE/WS、监听/等待、断点、Compose、Diff、脱敏诊断包、HAR、iOS 模拟器 CA）
 vela capture on --takeover
 vela capture watch --host api.example.com --status 5xx --json
+vela capture wait --host api.example.com --path /v1/checkout --timeout 30 --json
 vela capture list --stream --process Cursor --json
-vela capture show 6 --json
+vela capture show 7 --json
+vela capture bundle 7
+vela capture breakpoint add "*/v1/pay*" -X POST
 vela capture compose -X POST --url https://api.example.com/v1/test -H "Content-Type: application/json" -d '{"ok":true}' --json
 vela capture diff 4 3 --json
+vela capture import session.har --json
 vela capture simulator install-ca --json
-vela capture mock add "*/v1/flags*" --body '{"beta":true}'
+vela capture mock add "*/v1/flags*" --group Staging --body '{"beta":true}'
 
 # 流量分析（实时流式监听、连接列表与历史统计）
 vela traffic watch --process curl --json
@@ -136,7 +146,7 @@ vela update
 
 ## 开发与构建
 
-- [架构与规格说明](docs/SPEC.md)
+- [更新日志 (CHANGELOG)](CHANGELOG.md) · [架构与规格说明](docs/SPEC.md)
 - [工程规范](AGENTS.md) · [实现说明](docs/IMPLEMENTATION.md)
 - 运行离线 Mock 预览：`cargo run --locked -p vela-app -- --mock`
 - 运行工作区检查：`cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace`

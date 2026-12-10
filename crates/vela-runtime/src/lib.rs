@@ -83,6 +83,27 @@ enum RuntimeCommand {
         udid: Option<String>,
         reply: oneshot::Sender<Result<String, VelaError>>,
     },
+    ListBootedSimulators {
+        reply: oneshot::Sender<Vec<SimulatorDevice>>,
+    },
+    ResolveBreakpoint {
+        id: u64,
+        decision: BreakpointDecision,
+        reply: oneshot::Sender<Result<(), VelaError>>,
+    },
+    ImportHar {
+        path: PathBuf,
+        reply: oneshot::Sender<Result<usize, VelaError>>,
+    },
+    ExportRuleBundle {
+        path: PathBuf,
+        bundle: CaptureRuleBundle,
+        reply: oneshot::Sender<Result<(), VelaError>>,
+    },
+    ImportRuleBundle {
+        path: PathBuf,
+        reply: oneshot::Sender<Result<CaptureRuleBundle, VelaError>>,
+    },
     ClearCaptures,
     ClearDnsStream,
     ExportHar {
@@ -291,8 +312,60 @@ impl RuntimeHandle {
             .map_err(|_| VelaError::CommandUnavailable)?;
         result.await.map_err(|_| VelaError::CommandUnavailable)?
     }
+    pub async fn resolve_breakpoint(
+        &self,
+        id: u64,
+        decision: BreakpointDecision,
+    ) -> Result<(), VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ResolveBreakpoint {
+                id,
+                decision,
+                reply,
+            })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn import_har_file(&self, path: PathBuf) -> Result<usize, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ImportHar { path, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn export_rule_bundle(
+        &self,
+        path: PathBuf,
+        bundle: CaptureRuleBundle,
+    ) -> Result<(), VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ExportRuleBundle {
+                path,
+                bundle,
+                reply,
+            })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn import_rule_bundle(&self, path: PathBuf) -> Result<CaptureRuleBundle, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ImportRuleBundle { path, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
     pub async fn list_booted_simulators(&self) -> Vec<SimulatorDevice> {
-        capture::list_booted_simulators().await
+        let (reply, result) = oneshot::channel();
+        if self
+            .commands
+            .try_send(RuntimeCommand::ListBootedSimulators { reply })
+            .is_err()
+        {
+            return Vec::new();
+        }
+        result.await.unwrap_or_default()
     }
     pub fn cli_install_status(&self) -> Option<PathBuf> {
         ipc::cli_install_status()
@@ -1037,6 +1110,7 @@ async fn run_mock(
                             action: CaptureAction::Mitm,
                             stream_kind: StreamKind::None,
                             frames: Vec::new(),
+                            response_image_base64: None,
                             note: Some("Composed (offline demo)".into()),
                         };
                         demo_capture.exchanges.insert(0, composed.clone());
@@ -1053,6 +1127,52 @@ async fn run_mock(
                         let _ = reply.send(Ok(format!(
                             "Demo mode: Vela Root CA installed to simulator {label}."
                         )));
+                        continue;
+                    }
+                    RuntimeCommand::ListBootedSimulators { reply } => {
+                        tokio::spawn(async move {
+                            let _ = reply.send(capture::list_booted_simulators().await);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::ResolveBreakpoint { id, reply, .. } => {
+                        demo_capture.pending_breakpoints.retain(|bp| bp.id != id);
+                        tx.capture.send_replace(Arc::new(demo_capture.clone()));
+                        let _ = reply.send(Ok(()));
+                        continue;
+                    }
+                    RuntimeCommand::ImportHar { path, reply } => {
+                        let raw = std::fs::read_to_string(&path)
+                            .map_err(|e| VelaError::Io(e.kind().to_string()));
+                        let result = raw.and_then(|text| import_har(&text)).map(|items| {
+                            let count = items.len();
+                            for mut ex in items.into_iter().rev() {
+                                demo_capture.total_captured += 1;
+                                ex.id = demo_capture.total_captured;
+                                demo_capture.exchanges.insert(0, ex);
+                            }
+                            tx.capture.send_replace(Arc::new(demo_capture.clone()));
+                            count
+                        });
+                        let _ = reply.send(result);
+                        continue;
+                    }
+                    RuntimeCommand::ExportRuleBundle { path, bundle, reply } => {
+                        let content = serde_json::to_string_pretty(&bundle)
+                            .unwrap_or_else(|_| "{}".into());
+                        tokio::spawn(async move {
+                            let _ = reply.send(tools::export_text(path, content).await);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::ImportRuleBundle { path, reply } => {
+                        let result = std::fs::read_to_string(&path)
+                            .map_err(|e| VelaError::Io(e.kind().to_string()))
+                            .and_then(|raw| {
+                                serde_json::from_str::<CaptureRuleBundle>(&raw)
+                                    .map_err(|e| VelaError::Configuration(e.to_string()))
+                            });
+                        let _ = reply.send(result);
                         continue;
                     }
                     RuntimeCommand::ClearCaptures => {

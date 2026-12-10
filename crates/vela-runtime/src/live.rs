@@ -356,6 +356,49 @@ pub(super) async fn run(
                         });
                         continue;
                     }
+                    RuntimeCommand::ListBootedSimulators { reply } => {
+                        tokio::spawn(async move {
+                            let _ = reply.send(super::capture::list_booted_simulators().await);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::ResolveBreakpoint { id, decision, reply } => {
+                        let _ = reply.send(live.capture.resolve_breakpoint(id, decision));
+                        continue;
+                    }
+                    RuntimeCommand::ImportHar { path, reply } => {
+                        let state = live.capture.replay_state();
+                        tokio::spawn(async move {
+                            let res = tokio::fs::read_to_string(&path)
+                                .await
+                                .map_err(|e| VelaError::Io(e.kind().to_string()))
+                                .and_then(|raw| vela_domain::import_har(&raw))
+                                .map(|items| state.import_exchanges(items));
+                            let _ = reply.send(res);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::ExportRuleBundle { path, bundle, reply } => {
+                        let content = serde_json::to_string_pretty(&bundle)
+                            .unwrap_or_else(|_| "{}".into());
+                        tokio::spawn(async move {
+                            let _ = reply.send(tools::export_text(path, content).await);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::ImportRuleBundle { path, reply } => {
+                        tokio::spawn(async move {
+                            let res = tokio::fs::read_to_string(&path)
+                                .await
+                                .map_err(|e| VelaError::Io(e.kind().to_string()))
+                                .and_then(|raw| {
+                                    serde_json::from_str::<vela_domain::CaptureRuleBundle>(&raw)
+                                        .map_err(|e| VelaError::Configuration(e.to_string()))
+                                });
+                            let _ = reply.send(res);
+                        });
+                        continue;
+                    }
                     RuntimeCommand::ClearCaptures => {
                         live.capture.clear();
                         continue;

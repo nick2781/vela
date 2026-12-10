@@ -1,3 +1,4 @@
+use crate::VelaError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -186,6 +187,8 @@ pub struct CapturedExchange {
     pub stream_kind: StreamKind,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frames: Vec<StreamFrame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_image_base64: Option<String>,
     pub note: Option<String>,
 }
 
@@ -205,6 +208,47 @@ impl CapturedExchange {
 
     pub fn is_stream(&self) -> bool {
         self.stream_kind != StreamKind::None || !self.frames.is_empty()
+    }
+
+    pub fn graphql_operation(&self) -> Option<String> {
+        let trimmed = self.request_body.trim();
+        let looks_graphql = self.path.to_ascii_lowercase().contains("graphql")
+            || trimmed.contains("\"query\"")
+            || trimmed.contains("\"operationName\"");
+        if !looks_graphql || !trimmed.starts_with('{') {
+            return None;
+        }
+        let val: Value = serde_json::from_str(trimmed).ok()?;
+        if let Some(op) = val
+            .get("operationName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(op.to_owned());
+        }
+        let query = val.get("query").and_then(Value::as_str)?;
+        for kw in ["query ", "mutation ", "subscription "] {
+            if let Some(rest) = query.trim_start().strip_prefix(kw) {
+                let name: String = rest
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !name.is_empty() {
+                    return Some(name);
+                }
+            }
+        }
+        Some("GraphQL".into())
+    }
+
+    pub fn response_image_mime(&self) -> Option<&str> {
+        self.response_headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case("content-type"))
+            .map(|h| h.value.split(';').next().unwrap_or("").trim())
+            .filter(|mime| mime.to_ascii_lowercase().starts_with("image/"))
     }
     pub fn to_curl(&self) -> String {
         let mut out = format!("curl -X {} {}", self.method, shell_quote(&self.url));
@@ -356,10 +400,23 @@ pub fn export_har(exchanges: &[CapturedExchange]) -> String {
 pub struct MockRule {
     pub id: String,
     pub enabled: bool,
+    #[serde(default)]
+    pub group: String,
     pub url_pattern: String,
     pub status_code: u16,
     pub content_type: String,
     pub body: String,
+}
+
+impl MockRule {
+    pub fn group_label(&self) -> &str {
+        let trimmed = self.group.trim();
+        if trimmed.is_empty() {
+            "Default"
+        } else {
+            trimmed
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,8 +431,122 @@ pub enum RewriteKind {
 pub struct RewriteRule {
     pub id: String,
     pub enabled: bool,
+    #[serde(default)]
+    pub group: String,
     pub url_pattern: String,
     pub kind: RewriteKind,
+}
+
+impl RewriteRule {
+    pub fn group_label(&self) -> &str {
+        let trimmed = self.group.trim();
+        if trimmed.is_empty() {
+            "Default"
+        } else {
+            trimmed
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BreakpointRule {
+    pub id: String,
+    pub enabled: bool,
+    pub url_pattern: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(default = "default_true")]
+    pub break_request: bool,
+    #[serde(default)]
+    pub break_response: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl BreakpointRule {
+    pub fn matches(&self, method: &str, url: &str, phase: BreakpointPhase) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let phase_ok = match phase {
+            BreakpointPhase::Request => self.break_request,
+            BreakpointPhase::Response => self.break_response,
+        };
+        if !phase_ok {
+            return false;
+        }
+        if let Some(expected_method) = self.method.as_deref()
+            && !expected_method.trim().is_empty()
+            && !expected_method.trim().eq_ignore_ascii_case(method)
+        {
+            return false;
+        }
+        glob_match(&self.url_pattern, url)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BreakpointPhase {
+    Request,
+    Response,
+}
+
+impl BreakpointPhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Request => "REQUEST",
+            Self::Response => "RESPONSE",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingBreakpoint {
+    pub id: u64,
+    pub phase: BreakpointPhase,
+    pub client_ip: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_process: Option<String>,
+    pub method: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    pub headers: Vec<CaptureHeader>,
+    pub body: String,
+    pub matched_rule: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+pub enum BreakpointDecision {
+    Continue {
+        method: Option<String>,
+        url: Option<String>,
+        status: Option<u16>,
+        headers: Vec<CaptureHeader>,
+        body: String,
+    },
+    Abort,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureRuleBundle {
+    #[serde(default = "default_bundle_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub mock_rules: Vec<MockRule>,
+    #[serde(default)]
+    pub rewrite_rules: Vec<RewriteRule>,
+    #[serde(default)]
+    pub breakpoints: Vec<BreakpointRule>,
+}
+
+fn default_bundle_version() -> u32 {
+    1
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -436,6 +607,7 @@ pub struct CaptureConfig {
     pub mitm_hosts: Vec<String>,
     pub mock_rules: Vec<MockRule>,
     pub rewrite_rules: Vec<RewriteRule>,
+    pub breakpoints: Vec<BreakpointRule>,
     pub throttle: ThrottleConfig,
 }
 
@@ -449,6 +621,7 @@ impl Default for CaptureConfig {
             mitm_hosts: vec!["httpbin.org".into(), "api.github.com".into()],
             mock_rules: Vec::new(),
             rewrite_rules: Vec::new(),
+            breakpoints: Vec::new(),
             throttle: ThrottleConfig::default(),
         }
     }
@@ -464,6 +637,7 @@ pub struct CaptureSnapshot {
     pub ca_fingerprint: String,
     pub config: CaptureConfig,
     pub exchanges: Vec<CapturedExchange>,
+    pub pending_breakpoints: Vec<PendingBreakpoint>,
     pub total_captured: u64,
     pub last_error: Option<String>,
 }
@@ -965,6 +1139,503 @@ fn flatten_json_node(
     }
 }
 
+/// Parse `Cookie:` request headers into `(name, value)` pairs.
+pub fn parse_request_cookies(headers: &[CaptureHeader]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for h in headers {
+        if !h.name.eq_ignore_ascii_case("cookie") {
+            continue;
+        }
+        for pair in h.value.split(';') {
+            let trimmed = pair.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=') {
+                out.push((k.trim().to_owned(), v.trim().to_owned()));
+            }
+        }
+    }
+    out
+}
+
+/// Parse `Set-Cookie:` response headers into `(name, value + attrs)` pairs.
+pub fn parse_response_cookies(headers: &[CaptureHeader]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for h in headers {
+        if !h.name.eq_ignore_ascii_case("set-cookie") {
+            continue;
+        }
+        let mut parts = h.value.split(';');
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        if let Some((name, val)) = first.split_once('=') {
+            let attrs: Vec<&str> = parts.map(str::trim).filter(|s| !s.is_empty()).collect();
+            let display = if attrs.is_empty() {
+                val.trim().to_owned()
+            } else {
+                format!("{}  ({})", val.trim(), attrs.join("; "))
+            };
+            out.push((name.trim().to_owned(), display));
+        }
+    }
+    out
+}
+
+/// Parse URL-encoded or multipart form data into `(field, value)` pairs.
+pub fn parse_form_fields(content_type: &str, body: &str) -> Option<Vec<(String, String)>> {
+    let ct_lower = content_type.to_ascii_lowercase();
+    if ct_lower.contains("application/x-www-form-urlencoded") {
+        let trimmed = body.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let pairs: Vec<(String, String)> = trimmed
+            .split('&')
+            .filter(|s| !s.is_empty())
+            .map(|pair| match pair.split_once('=') {
+                Some((k, v)) => (percent_decode(k), percent_decode(v)),
+                None => (percent_decode(pair), String::new()),
+            })
+            .collect();
+        return if pairs.is_empty() { None } else { Some(pairs) };
+    }
+    if ct_lower.contains("multipart/form-data")
+        && let Some(boundary) = content_type
+            .split(';')
+            .find_map(|p| p.trim().strip_prefix("boundary="))
+            .map(|b| b.trim_matches('"'))
+    {
+        let delim = format!("--{boundary}");
+        let mut out = Vec::new();
+        for part in body.split(&delim) {
+            let part = part.trim();
+            if part.is_empty() || part == "--" {
+                continue;
+            }
+            let Some((head, val)) = part
+                .split_once("\r\n\r\n")
+                .or_else(|| part.split_once("\n\n"))
+            else {
+                continue;
+            };
+            let name = head
+                .split("name=\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+                .unwrap_or("field");
+            out.push((name.to_owned(), val.trim().to_owned()));
+        }
+        return if out.is_empty() { None } else { Some(out) };
+    }
+    None
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            out.push(val);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Import standard HAR 1.2 JSON (exported by Vela, Chrome DevTools, Charles, or Proxyman).
+pub fn import_har(raw_json: &str) -> Result<Vec<CapturedExchange>, VelaError> {
+    let root: Value = serde_json::from_str(raw_json)
+        .map_err(|e| VelaError::Configuration(format!("Invalid HAR JSON: {e}")))?;
+    let entries = root
+        .pointer("/log/entries")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            VelaError::Configuration("HAR file is missing `log.entries` array".into())
+        })?;
+    let mut out = Vec::with_capacity(entries.len().min(CAPTURE_CAPACITY));
+    for (idx, entry) in entries.iter().take(CAPTURE_CAPACITY).enumerate() {
+        let req = &entry["request"];
+        let resp = &entry["response"];
+        let url = req["url"].as_str().unwrap_or("").to_owned();
+        if url.is_empty() {
+            continue;
+        }
+        let method = req["method"].as_str().unwrap_or("GET").to_owned();
+        let scheme = if url.starts_with("wss://") {
+            "wss"
+        } else if url.starts_with("ws://") {
+            "ws"
+        } else if url.starts_with("https://") {
+            "https"
+        } else {
+            "http"
+        };
+        let without_scheme = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
+        let (host, path) = match without_scheme.find('/') {
+            Some(pos) => (
+                without_scheme[..pos].to_owned(),
+                without_scheme[pos..].to_owned(),
+            ),
+            None => (without_scheme.to_owned(), "/".into()),
+        };
+        let parse_hdrs = |arr: Option<&Vec<Value>>| -> Vec<CaptureHeader> {
+            arr.map(|list| {
+                list.iter()
+                    .filter_map(|item| {
+                        Some(CaptureHeader {
+                            name: item["name"].as_str()?.to_owned(),
+                            value: item["value"].as_str().unwrap_or("").to_owned(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+        };
+        let request_headers = parse_hdrs(req["headers"].as_array());
+        let response_headers = parse_hdrs(resp["headers"].as_array());
+        let request_body = req
+            .pointer("/postData/text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let response_body = resp
+            .pointer("/content/text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let encoding = resp
+            .pointer("/content/encoding")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let mime = resp
+            .pointer("/content/mimeType")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let response_image_base64 = if encoding.eq_ignore_ascii_case("base64")
+            && mime.to_ascii_lowercase().starts_with("image/")
+        {
+            Some(response_body.clone())
+        } else {
+            None
+        };
+        let is_sse = mime.to_ascii_lowercase().contains("text/event-stream");
+        let frames = if is_sse {
+            parse_sse_frames(&response_body)
+        } else {
+            Vec::new()
+        };
+        let status = resp["status"].as_u64().filter(|s| *s > 0).map(|s| s as u16);
+        let elapsed_ms = entry["time"]
+            .as_f64()
+            .map(|t| t.max(0.0).round() as u64)
+            .unwrap_or(0);
+        let started_raw = entry["startedDateTime"].as_str().unwrap_or("");
+        let local_time = started_raw
+            .split('T')
+            .nth(1)
+            .and_then(|s| s.get(..8))
+            .unwrap_or("00:00:00")
+            .to_owned();
+        let request_bytes = req["bodySize"]
+            .as_i64()
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(request_body.len());
+        let response_bytes = resp
+            .pointer("/content/size")
+            .and_then(Value::as_i64)
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(response_body.len());
+        out.push(CapturedExchange {
+            id: (idx + 1) as u64,
+            started_at_ms: 0,
+            local_time,
+            client_ip: "HAR".into(),
+            client_process: Some("HAR Import".into()),
+            method,
+            scheme: scheme.into(),
+            host,
+            path,
+            url,
+            status,
+            elapsed_ms,
+            request_headers,
+            response_headers,
+            request_body,
+            response_body,
+            request_bytes,
+            response_bytes,
+            action: if scheme == "https" {
+                CaptureAction::Mitm
+            } else {
+                CaptureAction::Passthrough
+            },
+            stream_kind: if is_sse {
+                StreamKind::Sse
+            } else {
+                StreamKind::None
+            },
+            frames,
+            response_image_base64,
+            note: Some("Imported from HAR".into()),
+        });
+    }
+    Ok(out)
+}
+
+const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub fn encode_base64(input: &[u8]) -> String {
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(B64_TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(B64_TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(B64_TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(B64_TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let mut vals = Vec::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if byte == b'=' {
+            vals.push(0u8);
+            continue;
+        }
+        let v = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        vals.push(v);
+    }
+    if !vals.len().is_multiple_of(4) {
+        return None;
+    }
+    let padding = input
+        .trim()
+        .bytes()
+        .rev()
+        .take_while(|b| *b == b'=')
+        .count();
+    let mut out = Vec::with_capacity(vals.len() / 4 * 3);
+    for chunk in vals.chunks(4) {
+        let n = ((chunk[0] as u32) << 18)
+            | ((chunk[1] as u32) << 12)
+            | ((chunk[2] as u32) << 6)
+            | (chunk[3] as u32);
+        out.push(((n >> 16) & 0xff) as u8);
+        out.push(((n >> 8) & 0xff) as u8);
+        out.push((n & 0xff) as u8);
+    }
+    for _ in 0..padding.min(2) {
+        out.pop();
+    }
+    Some(out)
+}
+
+fn is_sensitive_key(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("authorization")
+        || lower.contains("cookie")
+        || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("api-key")
+        || lower.contains("apikey")
+        || lower.contains("api_key")
+        || lower.contains("password")
+        || lower.contains("passwd")
+        || lower.contains("credential")
+}
+
+pub fn redact_header_value(name: &str, value: &str) -> String {
+    if !is_sensitive_key(name) {
+        return value.to_owned();
+    }
+    if let Some((scheme, rest)) = value.split_once(' ')
+        && (scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic"))
+    {
+        return format!("{scheme} [REDACTED:{} chars]", rest.len());
+    }
+    format!("[REDACTED:{} chars]", value.len())
+}
+
+pub fn redact_url(url: &str) -> String {
+    let Some((base, query)) = url.split_once('?') else {
+        return url.to_owned();
+    };
+    let redacted_query = query
+        .split('&')
+        .map(|part| match part.split_once('=') {
+            Some((k, v)) if is_sensitive_key(k) => {
+                format!("{k}=[REDACTED:{}]", v.len())
+            }
+            _ => part.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{base}?{redacted_query}")
+}
+
+pub fn redact_body(body: &str) -> String {
+    let trimmed = body.trim();
+    if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && let Ok(mut val) = serde_json::from_str::<Value>(trimmed)
+    {
+        redact_json_value(&mut val);
+        if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+            return pretty;
+        }
+    }
+    body.to_owned()
+}
+
+fn redact_json_value(val: &mut Value) {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if is_sensitive_key(k) && v.is_string() {
+                    let len = v.as_str().map_or(0, str::len);
+                    *v = Value::String(format!("[REDACTED:{len} chars]"));
+                } else {
+                    redact_json_value(v);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                redact_json_value(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Build a redacted incident bundle (Markdown + structured JSON) ready to paste to an AI or teammate.
+pub fn build_incident_bundle(
+    ex: &CapturedExchange,
+    matched_rule: Option<&str>,
+    dns_answers: &[String],
+    proxy_mode: &str,
+) -> (String, Value) {
+    let safe_url = redact_url(&ex.url);
+    let safe_req_headers: Vec<CaptureHeader> = ex
+        .request_headers
+        .iter()
+        .map(|h| CaptureHeader {
+            name: h.name.clone(),
+            value: redact_header_value(&h.name, &h.value),
+        })
+        .collect();
+    let safe_resp_headers: Vec<CaptureHeader> = ex
+        .response_headers
+        .iter()
+        .map(|h| CaptureHeader {
+            name: h.name.clone(),
+            value: redact_header_value(&h.name, &h.value),
+        })
+        .collect();
+    let safe_req_body = redact_body(&ex.request_body);
+    let safe_resp_body = redact_body(&ex.response_body);
+
+    let mut md = String::new();
+    md.push_str(&format!(
+        "## Vela Incident Bundle — #{} {} {}\n\n",
+        ex.id, ex.method, safe_url
+    ));
+    md.push_str(&format!(
+        "- **Status**: {}\n- **Duration**: {} ms\n- **Source**: {}\n- **Mode**: {} ({})\n",
+        ex.status.map_or_else(|| "—".into(), |s| s.to_string()),
+        ex.elapsed_ms,
+        ex.source_label(),
+        ex.action.label(),
+        proxy_mode
+    ));
+    if let Some(op) = ex.graphql_operation() {
+        md.push_str(&format!("- **GraphQL Operation**: `{op}`\n"));
+    }
+    if let Some(rule) = matched_rule {
+        md.push_str(&format!("- **Matched Rule**: `{rule}`\n"));
+    }
+    if !dns_answers.is_empty() {
+        md.push_str(&format!(
+            "- **DNS Answers**: `{}`\n",
+            dns_answers.join(", ")
+        ));
+    }
+    md.push_str("\n### Request Headers (Redacted)\n```http\n");
+    for h in &safe_req_headers {
+        md.push_str(&format!("{}: {}\n", h.name, h.value));
+    }
+    md.push_str("```\n\n### Response Headers (Redacted)\n```http\n");
+    for h in &safe_resp_headers {
+        md.push_str(&format!("{}: {}\n", h.name, h.value));
+    }
+    md.push_str("```\n");
+    if !safe_req_body.is_empty() {
+        md.push_str("\n### Request Body (Redacted)\n```json\n");
+        md.push_str(&safe_req_body);
+        md.push_str("\n```\n");
+    }
+    if !safe_resp_body.is_empty() {
+        md.push_str("\n### Response Body (Redacted)\n```json\n");
+        md.push_str(&safe_resp_body);
+        md.push_str("\n```\n");
+    }
+
+    let json_val = json!({
+        "id": ex.id,
+        "method": ex.method,
+        "url": safe_url,
+        "status": ex.status,
+        "elapsed_ms": ex.elapsed_ms,
+        "source": ex.source_label(),
+        "graphql_operation": ex.graphql_operation(),
+        "routing": {
+            "mode": proxy_mode,
+            "matched_rule": matched_rule,
+            "dns_answers": dns_answers,
+        },
+        "request_headers": safe_req_headers,
+        "response_headers": safe_resp_headers,
+        "request_body": safe_req_body,
+        "response_body": safe_resp_body,
+        "markdown": md,
+    });
+    (md, json_val)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1006,6 +1677,7 @@ mod tests {
             action: CaptureAction::Mitm,
             stream_kind: StreamKind::None,
             frames: Vec::new(),
+            response_image_base64: None,
             note: None,
         };
         let curl = ex.to_curl();
@@ -1043,9 +1715,57 @@ mod tests {
         let folded_rows = flatten_json_tree(&ex.response_body, &collapsed).unwrap_or_default();
         assert_eq!(folded_rows.len(), 2);
 
-        let har = export_har(&[ex]);
+        let har = export_har(std::slice::from_ref(&ex));
         let parsed: Value = serde_json::from_str(&har).unwrap_or_default();
         assert_eq!(parsed["log"]["version"], "1.2");
         assert_eq!(parsed["log"]["entries"][0]["response"]["status"], 200);
+
+        let imported = import_har(&har).unwrap_or_default();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].url, ex.url);
+        assert_eq!(imported[0].status, Some(200));
+
+        // GraphQL operation detection
+        let mut gql = ex.clone();
+        gql.path = "/graphql".into();
+        gql.request_body =
+            r#"{"operationName":"GetOrderList","query":"query GetOrderList { orders { id } }"}"#
+                .into();
+        assert_eq!(gql.graphql_operation().as_deref(), Some("GetOrderList"));
+
+        // Cookies & form parsing
+        let req_cookies = parse_request_cookies(&[CaptureHeader {
+            name: "Cookie".into(),
+            value: "session=abc123; theme=dark".into(),
+        }]);
+        assert_eq!(req_cookies.len(), 2);
+        assert_eq!(req_cookies[0], ("session".into(), "abc123".into()));
+        let form = parse_form_fields(
+            "application/x-www-form-urlencoded",
+            "user=nick&role=dev%20ops",
+        )
+        .unwrap_or_default();
+        assert_eq!(form[1], ("role".into(), "dev ops".into()));
+
+        // Base64 round-trip
+        let raw = b"Vela PNG preview bytes!";
+        let b64 = encode_base64(raw);
+        assert_eq!(decode_base64(&b64).as_deref(), Some(raw.as_slice()));
+
+        // Redaction & incident bundle
+        let mut secret_ex = ex;
+        secret_ex.request_headers.push(CaptureHeader {
+            name: "Authorization".into(),
+            value: "Bearer super-secret-token-987654".into(),
+        });
+        let (md, bundle_json) = build_incident_bundle(
+            &secret_ex,
+            Some("DOMAIN-SUFFIX,example.com -> PROXY"),
+            &["198.51.100.1".into()],
+            "rule",
+        );
+        assert!(!md.contains("super-secret-token-987654"));
+        assert!(md.contains("REDACTED"));
+        assert_eq!(bundle_json["routing"]["mode"], "rule");
     }
 }

@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
 use vela_domain::{
-    AppCommand, CaptureHeader, ComposeRequest, DnsRecordType, MockRule, OutboundMode,
-    ResolverCache, ThrottleConfig, ThrottlePreset, VelaError, diff_exchanges, export_har,
+    AppCommand, BreakpointDecision, BreakpointRule, CaptureHeader, ComposeRequest, DnsRecordType,
+    MockRule, OutboundMode, ResolverCache, ThrottleConfig, ThrottlePreset, VelaError,
+    build_incident_bundle, diff_exchanges, export_har,
 };
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -82,8 +83,18 @@ fn cli_candidates() -> Vec<PathBuf> {
 
 #[cfg(unix)]
 fn resolve_cli_binary(exe: &Path) -> PathBuf {
-    // If running inside Vela.app, prefer the canonical app bundle path if available.
+    // Prefer the bundled lightweight zero-GPUI `vela-cli` inside Vela.app when available.
+    if let Some(dir) = exe.parent() {
+        let sibling_cli = dir.join("vela-cli");
+        if sibling_cli.exists() {
+            return sibling_cli;
+        }
+    }
     if exe.to_string_lossy().contains("Vela.app/Contents/MacOS") {
+        let app_cli = PathBuf::from("/Applications/Vela.app/Contents/MacOS/vela-cli");
+        if app_cli.exists() {
+            return app_cli;
+        }
         let app_bin = PathBuf::from("/Applications/Vela.app/Contents/MacOS/vela");
         if app_bin.exists() {
             return app_bin;
@@ -111,6 +122,10 @@ Use the `vela` CLI with `--json` to inspect live traffic and control the running
 - **Capture & HTTPS / SSE / WebSocket Debugging**:
   - Start / stop capture: `vela capture on --takeover --json` / `vela capture off`
   - Stream live requests (NDJSON): `vela capture watch --host api.example.com --status 5xx --json`
+  - Wait for the next matching request (ideal for test runs): `vela capture wait --host api.example.com --path /v1/checkout --timeout 30 --json`
+  - Export redacted incident bundle (headers/tokens masked + DNS + matched rule): `vela capture bundle <id> --json`
+  - Interactive breakpoints: `vela capture breakpoint list|add|remove|pending|resume|abort`
+  - Import HAR 1.2 file into capture view: `vela capture import <file.har> --json`
   - List captured exchanges: `vela capture list --host api.example.com --stream --limit 20 --json`
   - Inspect headers, body, cURL, and SSE/WS frames: `vela capture show <id> --json`
   - Replay or compose modified requests:
@@ -657,6 +672,7 @@ fn capture_summary_json(ex: &vela_domain::CapturedExchange) -> Value {
         "url": ex.url,
         "elapsed_ms": ex.elapsed_ms,
         "action": ex.action.label(),
+        "graphql_operation": ex.graphql_operation(),
         "stream_kind": ex.stream_kind,
         "frames_count": ex.frames.len(),
         "request_bytes": ex.request_bytes,
@@ -1047,6 +1063,245 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
                 Ok(parsed)
             }
         }
+        "capture.bundle" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| VelaError::Configuration("missing capture id".into()))?;
+            let snap = handle.capture.borrow().clone();
+            let ex = snap
+                .exchanges
+                .iter()
+                .find(|e| e.id == id)
+                .cloned()
+                .ok_or_else(|| VelaError::Unavailable(format!("capture #{id} not found")))?;
+            let settings = handle.settings.borrow().clone();
+            let mode_str = format!("{:?}", settings.mode).to_lowercase();
+            let matched_rule = handle
+                .preview_rule(ex.host.clone())
+                .await
+                .ok()
+                .and_then(|p| p.matched)
+                .map(|m| format!("{},{} -> {}", m.kind, m.payload, m.policy));
+            let dns_snap = handle.dns_stream.borrow().clone();
+            let dns_answers: Vec<String> = dns_snap
+                .events
+                .iter()
+                .filter(|ev| ev.domain.eq_ignore_ascii_case(&ex.host))
+                .take(4)
+                .map(|ev| ev.answer.clone())
+                .filter(|a| !a.is_empty())
+                .collect();
+            let (_, bundle_json) =
+                build_incident_bundle(&ex, matched_rule.as_deref(), &dns_answers, &mode_str);
+            Ok(bundle_json)
+        }
+        "capture.wait" => {
+            let host_f = params
+                .get("host")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase);
+            let path_f = params
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase);
+            let method_f = params
+                .get("method")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_uppercase);
+            let status_f = params.get("status").and_then(|v| {
+                v.as_str()
+                    .map(str::to_ascii_lowercase)
+                    .or_else(|| v.as_u64().map(|n| n.to_string()))
+            });
+            let timeout_secs = params
+                .get("timeout")
+                .and_then(Value::as_u64)
+                .unwrap_or(30)
+                .clamp(1, 300);
+            let mut rx = handle.capture.clone();
+            let mut last_seen_id = rx
+                .borrow()
+                .exchanges
+                .iter()
+                .map(|e| e.id)
+                .max()
+                .unwrap_or(0);
+            let deadline =
+                tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+            loop {
+                let matched = {
+                    let snap = rx.borrow();
+                    let found = snap
+                        .exchanges
+                        .iter()
+                        .filter(|ex| ex.id > last_seen_id)
+                        .find(|ex| {
+                            matches_capture_filters(
+                                ex,
+                                host_f.as_deref(),
+                                method_f.as_deref(),
+                                status_f.as_deref(),
+                                None,
+                                None,
+                                None,
+                                false,
+                            ) && path_f
+                                .as_deref()
+                                .is_none_or(|p| ex.path.to_ascii_lowercase().contains(p))
+                        })
+                        .cloned();
+                    if let Some(max_id) = snap.exchanges.iter().map(|e| e.id).max() {
+                        last_seen_id = last_seen_id.max(max_id);
+                    }
+                    found
+                };
+                if let Some(ex) = matched {
+                    return Ok(json!({
+                        "exchange": ex,
+                        "pretty_response_body": ex.formatted_response_body(),
+                        "curl": ex.to_curl(),
+                    }));
+                }
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err(VelaError::Unavailable(format!(
+                        "Timed out after {timeout_secs}s waiting for a matching capture"
+                    )));
+                }
+                if tokio::time::timeout(remaining, rx.changed()).await.is_err() {
+                    return Err(VelaError::Unavailable(format!(
+                        "Timed out after {timeout_secs}s waiting for a matching capture"
+                    )));
+                }
+            }
+        }
+        "capture.import_har" => {
+            let path = params
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing HAR file path".into()))?;
+            let count = handle.import_har_file(PathBuf::from(path)).await?;
+            Ok(json!({ "imported": count, "path": path }))
+        }
+        "capture.breakpoint.list" => {
+            let snap = handle.capture.borrow().clone();
+            Ok(json!({
+                "rules": snap.config.breakpoints,
+                "pending": snap.pending_breakpoints,
+            }))
+        }
+        "capture.breakpoint.add" => {
+            let pattern = params
+                .get("pattern")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| VelaError::Configuration("missing url pattern".into()))?;
+            let method = params
+                .get("method")
+                .and_then(Value::as_str)
+                .map(|m| m.trim().to_ascii_uppercase())
+                .filter(|m| !m.is_empty());
+            let break_request = params
+                .get("request")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let break_response = params
+                .get("response")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut cfg = handle.capture.borrow().config.clone();
+            let rule = BreakpointRule {
+                id: format!("bp-{}", cfg.breakpoints.len() + 1),
+                enabled: true,
+                url_pattern: pattern.to_owned(),
+                method,
+                break_request,
+                break_response,
+            };
+            cfg.breakpoints.push(rule.clone());
+            handle.update_capture_config(cfg).await?;
+            Ok(json!({ "added": rule }))
+        }
+        "capture.breakpoint.remove" => {
+            let target = params
+                .get("target")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    VelaError::Configuration("missing breakpoint id or pattern".into())
+                })?;
+            let mut cfg = handle.capture.borrow().config.clone();
+            let before = cfg.breakpoints.len();
+            cfg.breakpoints
+                .retain(|r| r.id != target && r.url_pattern != target);
+            let removed = before.saturating_sub(cfg.breakpoints.len());
+            handle.update_capture_config(cfg).await?;
+            Ok(json!({ "removed": removed }))
+        }
+        "capture.breakpoint.pending" => {
+            let snap = handle.capture.borrow().clone();
+            Ok(json!({
+                "count": snap.pending_breakpoints.len(),
+                "pending": snap.pending_breakpoints,
+            }))
+        }
+        "capture.breakpoint.resume" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| VelaError::Configuration("missing breakpoint id".into()))?;
+            let snap = handle.capture.borrow().clone();
+            let bp = snap
+                .pending_breakpoints
+                .iter()
+                .find(|p| p.id == id)
+                .cloned()
+                .ok_or_else(|| VelaError::Unavailable(format!("breakpoint #{id} not pending")))?;
+            let method = params
+                .get("method")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or(Some(bp.method));
+            let url = params
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or(Some(bp.url));
+            let status = params
+                .get("status")
+                .and_then(Value::as_u64)
+                .map(|s| s as u16)
+                .or(bp.status);
+            let body = params
+                .get("body")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or(bp.body);
+            handle
+                .resolve_breakpoint(
+                    id,
+                    BreakpointDecision::Continue {
+                        method,
+                        url,
+                        status,
+                        headers: bp.headers,
+                        body,
+                    },
+                )
+                .await?;
+            Ok(json!({ "resumed": id }))
+        }
+        "capture.breakpoint.abort" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| VelaError::Configuration("missing breakpoint id".into()))?;
+            handle
+                .resolve_breakpoint(id, BreakpointDecision::Abort)
+                .await?;
+            Ok(json!({ "aborted": id }))
+        }
         "capture.mock.list" => {
             let cfg = handle.capture.borrow().config.clone();
             Ok(json!({ "rules": cfg.mock_rules }))
@@ -1069,10 +1324,16 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
                 .and_then(Value::as_str)
                 .unwrap_or("application/json")
                 .to_owned();
+            let group = params
+                .get("group")
+                .and_then(Value::as_str)
+                .unwrap_or("Default")
+                .to_owned();
             let mut cfg = handle.capture.borrow().config.clone();
             let rule = MockRule {
                 id: format!("mock-{}", cfg.mock_rules.len() + 1),
                 enabled: true,
+                group,
                 url_pattern: pattern.to_owned(),
                 status_code,
                 content_type,

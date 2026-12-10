@@ -18,25 +18,33 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::collections::HashSet;
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::Arc,
+};
 use vela_domain::{
-    CaptureAction, CaptureConfig, CapturedExchange, ComposeRequest, DiffEntry, DiffKind,
-    JsonValueKind, MockRule, RewriteKind, RewriteRule, SimulatorDevice, StreamKind, ThrottleConfig,
-    ThrottlePreset, diff_exchanges, flatten_json_tree, format_headers_text, parse_headers_text,
+    BreakpointDecision, BreakpointPhase, BreakpointRule, CaptureAction, CaptureConfig,
+    CaptureRuleBundle, CapturedExchange, ComposeRequest, DiffEntry, DiffKind, JsonValueKind,
+    MockRule, PendingBreakpoint, RewriteKind, RewriteRule, SimulatorDevice, StreamKind,
+    ThrottleConfig, ThrottlePreset, build_incident_bundle, decode_base64, diff_exchanges,
+    flatten_json_tree, format_headers_text, parse_form_fields, parse_headers_text,
+    parse_request_cookies, parse_response_cookies, redact_body, redact_header_value, redact_url,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum CaptureTab {
     #[default]
     Requests,
+    Breakpoints,
     MobileCa,
     RewriteMock,
     Throttle,
 }
 
 impl CaptureTab {
-    const ALL: [(Self, Text); 4] = [
+    const ALL: [(Self, Text); 5] = [
         (Self::Requests, Text::CaptureRequestsTab),
+        (Self::Breakpoints, Text::BreakpointsTab),
         (Self::MobileCa, Text::MobileCaTab),
         (Self::RewriteMock, Text::RewriteMockTab),
         (Self::Throttle, Text::ThrottleTab),
@@ -106,6 +114,13 @@ struct CaptureInputs {
     compose_url: Entity<InputState>,
     compose_headers: Entity<EditorState>,
     compose_body: Entity<EditorState>,
+    bp_pattern: Entity<InputState>,
+    bp_method: Entity<InputState>,
+    bp_edit_status: Entity<InputState>,
+    bp_edit_url: Entity<InputState>,
+    bp_edit_headers: Entity<EditorState>,
+    bp_edit_body: Entity<EditorState>,
+    rule_group: Entity<InputState>,
     listen_port: Entity<InputState>,
     mitm_host: Entity<InputState>,
     mock_pattern: Entity<InputState>,
@@ -126,8 +141,12 @@ pub(super) struct CaptureView {
     selected_id: Option<u64>,
     diff_target_id: Option<u64>,
     url_expanded: bool,
+    privacy_mode: bool,
     json_tree_mode: bool,
     collapsed_json: HashSet<String>,
+    bp_break_request: bool,
+    bp_break_response: bool,
+    loaded_bp_id: Option<u64>,
     rw_kind: RewriteDraftKind,
     inputs: Option<CaptureInputs>,
     exporting: bool,
@@ -161,8 +180,12 @@ impl CaptureView {
             selected_id: None,
             diff_target_id: None,
             url_expanded: false,
+            privacy_mode: false,
             json_tree_mode: true,
             collapsed_json: HashSet::new(),
+            bp_break_request: true,
+            bp_break_response: false,
+            loaded_bp_id: None,
             rw_kind: RewriteDraftKind::SetResponseHeader,
             inputs: None,
             exporting: false,
@@ -194,6 +217,11 @@ impl CaptureView {
             let body_search = make(cx);
             let compose_method = make(cx);
             let compose_url = make(cx);
+            let bp_pattern = make(cx);
+            let bp_method = make(cx);
+            let bp_edit_status = make(cx);
+            let bp_edit_url = make(cx);
+            let rule_group = make(cx);
             let listen_port = make(cx);
             let mitm_host = make(cx);
             let mock_pattern = make(cx);
@@ -220,6 +248,8 @@ impl CaptureView {
                     }
                 },
             ));
+            let bp_edit_headers = cx.new(|cx| EditorState::new(window, cx));
+            let bp_edit_body = cx.new(|cx| EditorState::new(window, cx));
             let (initial_port, initial_ip) = {
                 let cfg = &self.stores.capture.read(cx).0.config;
                 (
@@ -238,6 +268,13 @@ impl CaptureView {
                 compose_url,
                 compose_headers,
                 compose_body,
+                bp_pattern,
+                bp_method,
+                bp_edit_status,
+                bp_edit_url,
+                bp_edit_headers,
+                bp_edit_body,
+                rule_group,
                 listen_port,
                 mitm_host,
                 mock_pattern,
@@ -300,6 +337,141 @@ impl CaptureView {
         inputs.compose_body.update(cx, |s, cx| {
             s.set_placeholder(r#"{"key":"value"}"#, window, cx)
         });
+        inputs
+            .bp_pattern
+            .update(cx, |s, cx| s.set_placeholder("*/v1/checkout*", window, cx));
+        inputs.bp_method.update(cx, |s, cx| {
+            s.set_placeholder("Method (optional)", window, cx)
+        });
+        inputs.rule_group.update(cx, |s, cx| {
+            s.set_placeholder(t(locale, Text::RuleGroupPlaceholder), window, cx)
+        });
+    }
+
+    fn import_har(&mut self, cx: &mut Context<Self>) {
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select a HAR 1.2 file to import".into()),
+        });
+        let runtime = self.stores.runtime.clone();
+        self.status_note = None;
+        cx.spawn(async move |view, cx| {
+            let result = match prompt.await {
+                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+                    Some(path) => Some(
+                        runtime
+                            .import_har_file(path)
+                            .await
+                            .map(|n| format!("Imported {n} HAR entries."))
+                            .map_err(|e| e.to_string()),
+                    ),
+                    None => None,
+                },
+                Ok(Ok(None)) | Err(_) => None,
+                Ok(Err(err)) => Some(Err(err.to_string())),
+            };
+            let _ = view.update(cx, |view, cx| {
+                if result.is_some() {
+                    view.status_note = result;
+                    view.tab = CaptureTab::Requests;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn export_rules_json(&mut self, cfg: CaptureConfig, cx: &mut Context<Self>) {
+        let target = cx.prompt_for_new_path(std::path::Path::new("."), Some("vela-rules.json"));
+        let runtime = self.stores.runtime.clone();
+        let bundle = CaptureRuleBundle {
+            version: 1,
+            mock_rules: cfg.mock_rules,
+            rewrite_rules: cfg.rewrite_rules,
+            breakpoints: cfg.breakpoints,
+        };
+        cx.spawn(async move |view, cx| {
+            let result = match target.await {
+                Ok(Ok(Some(path))) => Some(
+                    runtime
+                        .export_rule_bundle(path, bundle)
+                        .await
+                        .map(|()| "Capture rules exported as JSON.".to_owned())
+                        .map_err(|e| e.to_string()),
+                ),
+                _ => None,
+            };
+            let _ = view.update(cx, |view, cx| {
+                if result.is_some() {
+                    view.status_note = result;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn import_rules_json(&mut self, mut cfg: CaptureConfig, cx: &mut Context<Self>) {
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select a Vela rules JSON file".into()),
+        });
+        let runtime = self.stores.runtime.clone();
+        let stores = self.stores.clone();
+        cx.spawn(async move |view, cx| {
+            let result = match prompt.await {
+                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+                    Some(path) => Some(runtime.import_rule_bundle(path).await),
+                    None => None,
+                },
+                _ => None,
+            };
+            if let Some(res) = result {
+                let _ = view.update(cx, |view, cx| {
+                    match res {
+                        Ok(bundle) => {
+                            let added = bundle.mock_rules.len()
+                                + bundle.rewrite_rules.len()
+                                + bundle.breakpoints.len();
+                            cfg.mock_rules.extend(bundle.mock_rules);
+                            cfg.rewrite_rules.extend(bundle.rewrite_rules);
+                            cfg.breakpoints.extend(bundle.breakpoints);
+                            stores.update_capture_config(cfg, cx);
+                            view.status_note = Some(Ok(format!("Imported {added} capture rules.")));
+                        }
+                        Err(err) => {
+                            view.status_note = Some(Err(err.to_string()));
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn resolve_breakpoint(
+        &mut self,
+        id: u64,
+        decision: BreakpointDecision,
+        cx: &mut Context<Self>,
+    ) {
+        let runtime = self.stores.runtime.clone();
+        self.loaded_bp_id = None;
+        cx.spawn(async move |view, cx| {
+            let res = runtime.resolve_breakpoint(id, decision).await;
+            let _ = view.update(cx, |view, cx| {
+                if let Err(err) = res {
+                    view.status_note = Some(Err(err.to_string()));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn export_har(&mut self, exchanges: Vec<CapturedExchange>, cx: &mut Context<Self>) {
@@ -547,6 +719,12 @@ impl Render for CaptureView {
             let selected = self.tab == tab;
             let text_label = if tab == CaptureTab::Requests && !snap.exchanges.is_empty() {
                 format!("{} ({})", t(locale, label), snap.exchanges.len())
+            } else if tab == CaptureTab::Breakpoints && !snap.pending_breakpoints.is_empty() {
+                format!(
+                    "⏸ {} ({})",
+                    t(locale, label),
+                    snap.pending_breakpoints.len()
+                )
             } else {
                 t(locale, label).to_owned()
             };
@@ -554,6 +732,12 @@ impl Render for CaptureView {
                 segment_tab(("capture-subtab", index), text_label, selected, cx).on_click(
                     cx.listener(move |view, _, _, cx| {
                         view.tab = tab;
+                        if tab == CaptureTab::MobileCa
+                            && cfg!(target_os = "macos")
+                            && !view.simulators_loaded
+                        {
+                            view.refresh_simulators(cx);
+                        }
                         cx.notify();
                     }),
                 ),
@@ -663,6 +847,34 @@ impl Render for CaptureView {
                                 row()
                                     .gap_1()
                                     .child(
+                                        Button::new("capture-privacy-toggle")
+                                            .small()
+                                            .when(self.privacy_mode, |b| b.primary())
+                                            .when(!self.privacy_mode, |b| b.ghost())
+                                            .h(height::CONTROL_SM)
+                                            .rounded(radius::CONTROL)
+                                            .text_size(text::COMPACT)
+                                            .icon(IconName::Shield)
+                                            .label(t(locale, Text::PrivacyMode))
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.privacy_mode = !view.privacy_mode;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("capture-import-har")
+                                            .small()
+                                            .ghost()
+                                            .h(height::CONTROL_SM)
+                                            .rounded(radius::CONTROL)
+                                            .text_size(text::COMPACT)
+                                            .icon(IconName::Download)
+                                            .label(t(locale, Text::ImportHarAction))
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.import_har(cx);
+                                            })),
+                                    )
+                                    .child(
                                         Button::new("capture-export-har")
                                             .small()
                                             .ghost()
@@ -720,6 +932,9 @@ impl Render for CaptureView {
             CaptureTab::Requests => self
                 .render_requests(&snap, locale, window, cx)
                 .into_any_element(),
+            CaptureTab::Breakpoints => self
+                .render_breakpoints(&snap, locale, window, cx)
+                .into_any_element(),
             CaptureTab::MobileCa => self.render_mobile_ca(&snap, locale, cx).into_any_element(),
             CaptureTab::RewriteMock => self
                 .render_rewrite_mock(&snap, locale, cx)
@@ -746,11 +961,44 @@ impl CaptureView {
     ) -> Div {
         let theme = cx.theme().clone();
         if snap.exchanges.is_empty() {
+            let cfg_quick = snap.config.clone();
+            let stores_quick = self.stores.clone();
             return card(cx)
                 .size_full()
                 .items_center()
                 .justify_center()
-                .child(muted(t(locale, Text::NoCaptureYet), cx));
+                .gap_3()
+                .child(muted(t(locale, Text::NoCaptureYet), cx))
+                .child(
+                    row()
+                        .gap_2()
+                        .child(
+                            Button::new("capture-empty-start")
+                                .small()
+                                .primary()
+                                .rounded(radius::CONTROL)
+                                .icon(IconName::Play)
+                                .label(t(locale, Text::StartCaptureNow))
+                                .on_click(move |_, _, cx| {
+                                    let mut next = cfg_quick.clone();
+                                    next.enabled = true;
+                                    next.mitm_enabled = true;
+                                    next.takeover_system_proxy = true;
+                                    stores_quick.update_capture_config(next, cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("capture-empty-import-har")
+                                .small()
+                                .outline()
+                                .rounded(radius::CONTROL)
+                                .icon(IconName::Download)
+                                .label(t(locale, Text::ImportHarAction))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.import_har(cx);
+                                })),
+                        ),
+                );
         }
 
         let search_input = self.inputs.as_ref().map(|i| i.search.clone());
@@ -1016,15 +1264,36 @@ impl CaptureView {
                                                     .child(ex.stream_kind.label()),
                                             )
                                         })
+                                        .when_some(ex.graphql_operation(), |r, op| {
+                                            r.child(
+                                                div()
+                                                    .flex_none()
+                                                    .px_1()
+                                                    .py(px(1.))
+                                                    .rounded(radius::BADGE)
+                                                    .bg(theme.warning.opacity(0.16))
+                                                    .text_size(text::BADGE)
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(theme.warning)
+                                                    .child(format!("GQL {op}")),
+                                            )
+                                        })
                                         .child(
-                                            data_text(format!("{}{}", ex.host, ex.path), cx)
-                                                .flex_1()
-                                                .min_w_0()
-                                                .whitespace_nowrap()
-                                                .truncate()
-                                                .text_size(text::COMPACT)
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(theme.foreground),
+                                            data_text(
+                                                if self.privacy_mode {
+                                                    redact_url(&format!("{}{}", ex.host, ex.path))
+                                                } else {
+                                                    format!("{}{}", ex.host, ex.path)
+                                                },
+                                                cx,
+                                            )
+                                            .flex_1()
+                                            .min_w_0()
+                                            .whitespace_nowrap()
+                                            .truncate()
+                                            .text_size(text::COMPACT)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.foreground),
                                         )
                                         .when_some(ex.client_process.clone(), |r, proc_name| {
                                             r.child(
@@ -1129,6 +1398,14 @@ impl CaptureView {
         let ex_for_replay = ex.clone();
         let ex_for_compose = ex.clone();
         let ex_for_mock = ex.clone();
+        let ex_for_bundle = ex.clone();
+        let display_url = if self.privacy_mode {
+            redact_url(&ex.url)
+        } else {
+            ex.url.clone()
+        };
+        let proxy_mode_label =
+            format!("{:?}", self.stores.settings.read(cx).snapshot.mode).to_ascii_lowercase();
         let has_diff_peer = snap.exchanges.len() >= 2;
         let default_diff_peer = snap
             .exchanges
@@ -1203,6 +1480,20 @@ impl CaptureView {
                                 .child(ex.stream_kind.label()),
                         )
                     })
+                    .when_some(ex.graphql_operation(), |r, op| {
+                        r.child(
+                            div()
+                                .flex_none()
+                                .px_1p5()
+                                .py(px(2.))
+                                .rounded(radius::BADGE)
+                                .bg(theme.warning.opacity(badge_alpha))
+                                .text_size(text::BADGE)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.warning)
+                                .child(format!("GQL {op}")),
+                        )
+                    })
                     .child(
                         div()
                             .id("capture-url-expand")
@@ -1214,7 +1505,7 @@ impl CaptureView {
                                 cx.notify();
                             }))
                             .child(
-                                data_text(ex.url.clone(), cx)
+                                data_text(display_url, cx)
                                     .text_size(text::BODY)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .when(!url_expanded, |d| d.truncate()),
@@ -1240,7 +1531,14 @@ impl CaptureView {
                                     .text_color(theme.foreground.opacity(0.8)),
                             )
                             .when(ex.client_process.is_some(), |r| {
-                                r.child(data_text(ex.client_ip.clone(), cx))
+                                r.child(data_text(
+                                    if self.privacy_mode {
+                                        "•••.•••.•••.•••".into()
+                                    } else {
+                                        ex.client_ip.clone()
+                                    },
+                                    cx,
+                                ))
                             })
                             .child(data_text(ex.local_time.clone(), cx))
                             .child(data_text(format!("{} ms", ex.elapsed_ms), cx))
@@ -1347,6 +1645,29 @@ impl CaptureView {
                                         })),
                                 )
                             })
+                            .child(
+                                Button::new("capture-copy-bundle")
+                                    .small()
+                                    .ghost()
+                                    .h(height::CONTROL_SM)
+                                    .rounded(radius::CONTROL)
+                                    .icon(IconName::Shield)
+                                    .label(t(locale, Text::CopyBundleAction))
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        let (md, _) = build_incident_bundle(
+                                            &ex_for_bundle,
+                                            None,
+                                            &[],
+                                            &proxy_mode_label,
+                                        );
+                                        cx.write_to_clipboard(ClipboardItem::new_string(md));
+                                        view.status_note = Some(Ok(
+                                            "Copied redacted diagnostic bundle to clipboard."
+                                                .into(),
+                                        ));
+                                        cx.notify();
+                                    })),
+                            )
                             .child(
                                 Button::new("capture-copy-url")
                                     .small()
@@ -1463,15 +1784,52 @@ impl CaptureView {
         let tab_body: AnyElement = match active_itab {
             InspectorTab::Headers => {
                 let query_params = parse_query_params(&ex.url);
+                let req_cookies = parse_request_cookies(&ex.request_headers);
+                let resp_cookies = parse_response_cookies(&ex.response_headers);
+                let privacy = self.privacy_mode;
                 let req_pairs: Vec<(String, String)> = ex
                     .request_headers
                     .iter()
-                    .map(|h| (h.name.clone(), h.value.clone()))
+                    .map(|h| {
+                        let val = if privacy {
+                            redact_header_value(&h.name, &h.value)
+                        } else {
+                            h.value.clone()
+                        };
+                        (h.name.clone(), val)
+                    })
                     .collect();
                 let resp_pairs: Vec<(String, String)> = ex
                     .response_headers
                     .iter()
-                    .map(|h| (h.name.clone(), h.value.clone()))
+                    .map(|h| {
+                        let val = if privacy {
+                            redact_header_value(&h.name, &h.value)
+                        } else {
+                            h.value.clone()
+                        };
+                        (h.name.clone(), val)
+                    })
+                    .collect();
+                let req_cookies_disp: Vec<(String, String)> = req_cookies
+                    .into_iter()
+                    .map(|(k, v)| {
+                        if privacy {
+                            (k, format!("[REDACTED:{}]", v.len()))
+                        } else {
+                            (k, v)
+                        }
+                    })
+                    .collect();
+                let resp_cookies_disp: Vec<(String, String)> = resp_cookies
+                    .into_iter()
+                    .map(|(k, v)| {
+                        if privacy {
+                            (k, format!("[REDACTED:{}]", v.len()))
+                        } else {
+                            (k, v)
+                        }
+                    })
                     .collect();
 
                 column()
@@ -1483,6 +1841,24 @@ impl CaptureView {
                             "kv-query",
                             t(locale, Text::QueryParamsSection),
                             &query_params,
+                            locale,
+                            cx,
+                        ))
+                    })
+                    .when(!req_cookies_disp.is_empty(), |col| {
+                        col.child(render_kv_table(
+                            "kv-req-cookies",
+                            t(locale, Text::CookiesSection),
+                            &req_cookies_disp,
+                            locale,
+                            cx,
+                        ))
+                    })
+                    .when(!resp_cookies_disp.is_empty(), |col| {
+                        col.child(render_kv_table(
+                            "kv-resp-cookies",
+                            t(locale, Text::SetCookiesSection),
+                            &resp_cookies_disp,
                             locale,
                             cx,
                         ))
@@ -1505,34 +1881,91 @@ impl CaptureView {
             }
             InspectorTab::Frames => render_stream_frames(ex, locale, cx).into_any_element(),
             InspectorTab::ResponseBody => {
-                let body = ex.formatted_response_body();
+                let raw_body = ex.formatted_response_body();
+                let body = if self.privacy_mode {
+                    redact_body(&raw_body)
+                } else {
+                    raw_body
+                };
                 let content_type = header_value(&ex.response_headers, "content-type")
                     .unwrap_or("text/plain")
                     .to_owned();
-                self.render_body_viewer(
-                    "resp-body",
-                    &content_type,
-                    ex.response_bytes,
-                    &body,
-                    locale,
-                    cx,
-                )
-                .into_any_element()
+                let image_preview = ex.response_image_base64.as_deref().and_then(|b64| {
+                    let bytes_vec = decode_base64(b64)?;
+                    let mime = ex.response_image_mime().unwrap_or("image/png");
+                    let fmt = match mime.to_ascii_lowercase().as_str() {
+                        "image/jpeg" | "image/jpg" => ImageFormat::Jpeg,
+                        "image/gif" => ImageFormat::Gif,
+                        "image/webp" => ImageFormat::Webp,
+                        _ => ImageFormat::Png,
+                    };
+                    Some(Arc::new(Image::from_bytes(fmt, bytes_vec)))
+                });
+                column()
+                    .w_full()
+                    .min_w_0()
+                    .gap_3()
+                    .when_some(image_preview, |col, image| {
+                        col.child(
+                            div()
+                                .p_4()
+                                .rounded(radius::PANEL)
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.muted.opacity(0.3))
+                                .flex()
+                                .justify_center()
+                                .child(
+                                    img(image)
+                                        .max_w(px(460.))
+                                        .max_h(px(320.))
+                                        .object_fit(ObjectFit::Contain),
+                                ),
+                        )
+                    })
+                    .child(self.render_body_viewer(
+                        "resp-body",
+                        &content_type,
+                        ex.response_bytes,
+                        &body,
+                        locale,
+                        cx,
+                    ))
+                    .into_any_element()
             }
             InspectorTab::RequestBody => {
-                let body = ex.formatted_request_body();
+                let raw_body = ex.formatted_request_body();
+                let body = if self.privacy_mode {
+                    redact_body(&raw_body)
+                } else {
+                    raw_body
+                };
                 let content_type = header_value(&ex.request_headers, "content-type")
                     .unwrap_or("text/plain")
                     .to_owned();
-                self.render_body_viewer(
-                    "req-body",
-                    &content_type,
-                    ex.request_bytes,
-                    &body,
-                    locale,
-                    cx,
-                )
-                .into_any_element()
+                let form_fields = parse_form_fields(&content_type, &ex.request_body);
+                column()
+                    .w_full()
+                    .min_w_0()
+                    .gap_4()
+                    .when_some(form_fields, |col, pairs| {
+                        col.child(render_kv_table(
+                            "kv-form-fields",
+                            t(locale, Text::FormDataSection),
+                            &pairs,
+                            locale,
+                            cx,
+                        ))
+                    })
+                    .child(self.render_body_viewer(
+                        "req-body",
+                        &content_type,
+                        ex.request_bytes,
+                        &body,
+                        locale,
+                        cx,
+                    ))
+                    .into_any_element()
             }
             InspectorTab::Raw => {
                 let raw_text = build_raw_http(ex);
@@ -1914,10 +2347,6 @@ impl CaptureView {
             )
             .child(host_chips);
 
-        if cfg!(target_os = "macos") && !self.simulators_loaded {
-            self.refresh_simulators(cx);
-        }
-
         let simulator_card = cfg!(target_os = "macos").then(|| {
             let mut sim_list = column().gap_1p5();
             if self.simulators.is_empty() {
@@ -2039,12 +2468,126 @@ impl CaptureView {
         let rw_pattern = inputs.rw_pattern.clone();
         let rw_name = inputs.rw_name.clone();
         let rw_value = inputs.rw_value.clone();
+        let rule_group_input = inputs.rule_group.clone();
 
         let mp_val = mock_pattern.read(cx).value().trim().to_owned();
         let mb_val = mock_body.read(cx).value().to_owned();
         let rp_val = rw_pattern.read(cx).value().trim().to_owned();
         let rn_val = rw_name.read(cx).value().trim().to_owned();
         let rv_val = rw_value.read(cx).value().to_owned();
+        let group_val = {
+            let raw = rule_group_input.read(cx).value().trim().to_owned();
+            if raw.is_empty() {
+                "Default".into()
+            } else {
+                raw
+            }
+        };
+        let group_val_mock = group_val.clone();
+        let group_val_rw = group_val;
+
+        let groups: BTreeSet<String> = snap
+            .config
+            .mock_rules
+            .iter()
+            .map(|r| r.group_label().to_owned())
+            .chain(
+                snap.config
+                    .rewrite_rules
+                    .iter()
+                    .map(|r| r.group_label().to_owned()),
+            )
+            .collect();
+        let mut group_chips = row().flex_wrap().gap_1p5();
+        for (idx, group_name) in groups.iter().enumerate() {
+            let any_enabled = snap
+                .config
+                .mock_rules
+                .iter()
+                .any(|r| r.group_label() == group_name && r.enabled)
+                || snap
+                    .config
+                    .rewrite_rules
+                    .iter()
+                    .any(|r| r.group_label() == group_name && r.enabled);
+            let cfg_grp = snap.config.clone();
+            let stores_grp = self.stores.clone();
+            let gname = group_name.clone();
+            group_chips = group_chips.child(
+                Button::new(("rule-group-chip", idx))
+                    .small()
+                    .when(any_enabled, |b| b.primary())
+                    .when(!any_enabled, |b| b.outline())
+                    .rounded(radius::CONTROL)
+                    .label(format!(
+                        "{} {}",
+                        if any_enabled { "●" } else { "○" },
+                        group_name
+                    ))
+                    .on_click(move |_, _, cx| {
+                        let mut next = cfg_grp.clone();
+                        let target_state = !any_enabled;
+                        for r in &mut next.mock_rules {
+                            if r.group_label() == gname {
+                                r.enabled = target_state;
+                            }
+                        }
+                        for r in &mut next.rewrite_rules {
+                            if r.group_label() == gname {
+                                r.enabled = target_state;
+                            }
+                        }
+                        stores_grp.update_capture_config(next, cx);
+                    }),
+            );
+        }
+        let cfg_exp = snap.config.clone();
+        let cfg_imp = snap.config.clone();
+        let groups_bar = card(cx).p_3p5().gap_2().child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .justify_between()
+                .gap_2()
+                .child(
+                    row()
+                        .flex_wrap()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .w(px(170.))
+                                .child(Input::new(&rule_group_input).small()),
+                        )
+                        .child(group_chips),
+                )
+                .child(
+                    row()
+                        .gap_1p5()
+                        .child(
+                            Button::new("export-rules-json")
+                                .small()
+                                .ghost()
+                                .rounded(radius::CONTROL)
+                                .icon(IconName::Upload)
+                                .label(t(locale, Text::ExportRulesJson))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.export_rules_json(cfg_exp.clone(), cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("import-rules-json")
+                                .small()
+                                .outline()
+                                .rounded(radius::CONTROL)
+                                .icon(IconName::Download)
+                                .label(t(locale, Text::ImportRulesJson))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.import_rules_json(cfg_imp.clone(), cx);
+                                })),
+                        ),
+                ),
+        );
 
         let cfg_add_mock = snap.config.clone();
         let mut mock_list = column().gap_2();
@@ -2078,7 +2621,12 @@ impl CaptureView {
                             .gap_0p5()
                             .child(
                                 data_text(
-                                    format!("{} · HTTP {}", rule.url_pattern, rule.status_code),
+                                    format!(
+                                        "[{}] {} · HTTP {}",
+                                        rule.group_label(),
+                                        rule.url_pattern,
+                                        rule.status_code
+                                    ),
                                     cx,
                                 )
                                 .text_size(px(13.5))
@@ -2144,6 +2692,7 @@ impl CaptureView {
                                 next.mock_rules.push(MockRule {
                                     id: format!("mock-{}", next.mock_rules.len() + 1),
                                     enabled: true,
+                                    group: group_val_mock.clone(),
                                     url_pattern: mp_val.clone(),
                                     status_code: 200,
                                     content_type: "application/json".into(),
@@ -2235,10 +2784,13 @@ impl CaptureView {
                             .min_w_0()
                             .gap_0p5()
                             .child(
-                                data_text(rule.url_pattern.clone(), cx)
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .truncate(),
+                                data_text(
+                                    format!("[{}] {}", rule.group_label(), rule.url_pattern),
+                                    cx,
+                                )
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .truncate(),
                             )
                             .child(
                                 data_text(desc, cx)
@@ -2325,6 +2877,7 @@ impl CaptureView {
                                 next.rewrite_rules.push(RewriteRule {
                                     id: format!("rw-{}", next.rewrite_rules.len() + 1),
                                     enabled: true,
+                                    group: group_val_rw.clone(),
                                     url_pattern: rp_val.clone(),
                                     kind,
                                 });
@@ -2352,8 +2905,355 @@ impl CaptureView {
             .overflow_y_scroll()
             .gap_3()
             .pr_1()
+            .child(groups_bar)
             .child(mock_card)
             .child(rw_card)
+    }
+
+    fn render_breakpoints(
+        &mut self,
+        snap: &vela_domain::CaptureSnapshot,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme().clone();
+        if let Some(first_bp) = snap.pending_breakpoints.first()
+            && self.loaded_bp_id != Some(first_bp.id)
+            && let Some(inputs) = &self.inputs
+        {
+            self.loaded_bp_id = Some(first_bp.id);
+            inputs
+                .bp_edit_url
+                .update(cx, |s, cx| s.set_value(first_bp.url.clone(), window, cx));
+            inputs.bp_edit_status.update(cx, |s, cx| {
+                s.set_value(
+                    first_bp
+                        .status
+                        .map(|code| code.to_string())
+                        .unwrap_or_default(),
+                    window,
+                    cx,
+                )
+            });
+            inputs.bp_edit_headers.update(cx, |s, cx| {
+                s.set_value(format_headers_text(&first_bp.headers), window, cx)
+            });
+            inputs
+                .bp_edit_body
+                .update(cx, |s, cx| s.set_value(first_bp.body.clone(), window, cx));
+        }
+        let Some(inputs) = &self.inputs else {
+            return column().id("capture-bp-empty");
+        };
+        let bp_pattern = inputs.bp_pattern.clone();
+        let bp_method = inputs.bp_method.clone();
+        let bp_edit_status = inputs.bp_edit_status.clone();
+        let bp_edit_url = inputs.bp_edit_url.clone();
+        let bp_edit_headers = inputs.bp_edit_headers.clone();
+        let bp_edit_body = inputs.bp_edit_body.clone();
+
+        let pat_val = bp_pattern.read(cx).value().trim().to_owned();
+        let method_val = bp_method.read(cx).value().trim().to_ascii_uppercase();
+
+        let pending_card = snap
+            .pending_breakpoints
+            .first()
+            .map(|bp: &PendingBreakpoint| {
+                let bp_id = bp.id;
+                let bp_method_orig = bp.method.clone();
+                let bp_phase = bp.phase;
+                let edit_url_r = bp_edit_url.clone();
+                let edit_status_r = bp_edit_status.clone();
+                let edit_headers_r = bp_edit_headers.clone();
+                let edit_body_r = bp_edit_body.clone();
+                card(cx)
+                    .p_4()
+                    .gap_3()
+                    .border_color(theme.warning)
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                row()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .py(px(2.))
+                                            .rounded(radius::BADGE)
+                                            .bg(theme.warning.opacity(0.18))
+                                            .text_size(text::CAPTION)
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(theme.warning)
+                                            .child(format!("⏸ {}", bp.phase.label())),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(text::SECTION)
+                                            .child(format!(
+                                                "{} #{} ({})",
+                                                t(locale, Text::BreakpointPaused),
+                                                bp.id,
+                                                bp.matched_rule
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                row()
+                                    .gap_1p5()
+                                    .child(
+                                        Button::new("bp-abort-btn")
+                                            .small()
+                                            .outline()
+                                            .rounded(radius::CONTROL)
+                                            .icon(IconName::CircleX)
+                                            .label(t(locale, Text::AbortAction))
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                view.resolve_breakpoint(
+                                                    bp_id,
+                                                    BreakpointDecision::Abort,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("bp-resume-btn")
+                                            .small()
+                                            .primary()
+                                            .rounded(radius::CONTROL)
+                                            .icon(IconName::Play)
+                                            .label(t(locale, Text::ResumeAction))
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                let url =
+                                                    edit_url_r.read(cx).value().trim().to_owned();
+                                                let status = edit_status_r
+                                                    .read(cx)
+                                                    .value()
+                                                    .trim()
+                                                    .parse::<u16>()
+                                                    .ok();
+                                                let headers = parse_headers_text(
+                                                    &edit_headers_r.read(cx).value(),
+                                                );
+                                                let body = edit_body_r.read(cx).value().to_string();
+                                                view.resolve_breakpoint(
+                                                    bp_id,
+                                                    BreakpointDecision::Continue {
+                                                        method: Some(bp_method_orig.clone()),
+                                                        url: Some(url),
+                                                        status,
+                                                        headers,
+                                                        body,
+                                                    },
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .gap_2()
+                            .when(bp_phase == BreakpointPhase::Response, |r| {
+                                r.child(
+                                    div()
+                                        .w(px(90.))
+                                        .flex_none()
+                                        .child(Input::new(&bp_edit_status).small()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&bp_edit_url).small()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(110.))
+                            .child(Editor::new(&bp_edit_headers).h_full()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(150.))
+                            .child(Editor::new(&bp_edit_body).h_full()),
+                    )
+            });
+
+        let cfg_add_bp = snap.config.clone();
+        let req_checked = self.bp_break_request;
+        let resp_checked = self.bp_break_response;
+        let mut bp_list = column().gap_2();
+        for (idx, rule) in snap.config.breakpoints.iter().enumerate() {
+            let cfg_t = snap.config.clone();
+            let cfg_d = snap.config.clone();
+            let stores_t = self.stores.clone();
+            let stores_d = self.stores.clone();
+            let phase_desc = match (rule.break_request, rule.break_response) {
+                (true, true) => "Request + Response",
+                (true, false) => "Request",
+                (false, true) => "Response",
+                (false, false) => "Disabled",
+            };
+            bp_list = bp_list.child(
+                row()
+                    .w_full()
+                    .p_2p5()
+                    .gap_2()
+                    .rounded(px(8.))
+                    .bg(theme.muted)
+                    .child(
+                        Switch::new(("bp-rule-toggle", idx))
+                            .checked(rule.enabled)
+                            .on_click(move |next, _, cx| {
+                                let mut next_cfg = cfg_t.clone();
+                                if let Some(r) = next_cfg.breakpoints.get_mut(idx) {
+                                    r.enabled = *next;
+                                    stores_t.update_capture_config(next_cfg, cx);
+                                }
+                            }),
+                    )
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                data_text(
+                                    format!(
+                                        "{}{}",
+                                        rule.method
+                                            .as_deref()
+                                            .map(|m| format!("{m} "))
+                                            .unwrap_or_default(),
+                                        rule.url_pattern
+                                    ),
+                                    cx,
+                                )
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .truncate(),
+                            )
+                            .child(
+                                data_text(phase_desc, cx)
+                                    .text_size(px(12.))
+                                    .text_color(theme.muted_foreground),
+                            ),
+                    )
+                    .child(
+                        Button::new(("bp-rule-del", idx))
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Trash)
+                            .on_click(move |_, _, cx| {
+                                let mut next_cfg = cfg_d.clone();
+                                if idx < next_cfg.breakpoints.len() {
+                                    next_cfg.breakpoints.remove(idx);
+                                    stores_d.update_capture_config(next_cfg, cx);
+                                }
+                            }),
+                    ),
+            );
+        }
+
+        let rules_card = card(cx)
+            .p_4()
+            .gap_3()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(text::SECTION)
+                    .child(t(locale, Text::BreakpointsTab)),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(200.))
+                            .child(Input::new(&bp_pattern).small()),
+                    )
+                    .child(div().w(px(130.)).child(Input::new(&bp_method).small()))
+                    .child(
+                        Button::new("bp-toggle-req-draft")
+                            .small()
+                            .when(req_checked, |b| b.primary())
+                            .when(!req_checked, |b| b.outline())
+                            .rounded(radius::CONTROL)
+                            .label(t(locale, Text::BreakOnRequest))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.bp_break_request = !view.bp_break_request;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("bp-toggle-resp-draft")
+                            .small()
+                            .when(resp_checked, |b| b.primary())
+                            .when(!resp_checked, |b| b.outline())
+                            .rounded(radius::CONTROL)
+                            .label(t(locale, Text::BreakOnResponse))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.bp_break_response = !view.bp_break_response;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("add-bp-rule")
+                            .small()
+                            .primary()
+                            .icon(IconName::Plus)
+                            .label(t(locale, Text::AddAction))
+                            .disabled(pat_val.is_empty() || (!req_checked && !resp_checked))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                let mut next = cfg_add_bp.clone();
+                                next.breakpoints.push(BreakpointRule {
+                                    id: format!("bp-{}", next.breakpoints.len() + 1),
+                                    enabled: true,
+                                    url_pattern: pat_val.clone(),
+                                    method: if method_val.is_empty() {
+                                        None
+                                    } else {
+                                        Some(method_val.clone())
+                                    },
+                                    break_request: req_checked,
+                                    break_response: resp_checked,
+                                });
+                                view.apply_config(next, cx);
+                                if let Some(inputs) = &view.inputs {
+                                    inputs
+                                        .bp_pattern
+                                        .update(cx, |s, cx| s.set_value("", window, cx));
+                                    inputs
+                                        .bp_method
+                                        .update(cx, |s, cx| s.set_value("", window, cx));
+                                }
+                            })),
+                    ),
+            )
+            .child(bp_list);
+
+        column()
+            .id("capture-bp-scroll")
+            .size_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_3()
+            .pr_1()
+            .when_some(pending_card, |c, card_el| c.child(card_el))
+            .child(rules_card)
     }
 
     fn render_throttle(

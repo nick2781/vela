@@ -25,9 +25,10 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 use vela_domain::{
-    CAPTURE_CAPACITY, CaptureAction, CaptureConfig, CaptureHeader, CaptureSnapshot,
-    CapturedExchange, ComposeRequest, FrameDirection, MAX_CAPTURED_BODY_BYTES, MAX_CAPTURED_FRAMES,
-    RewriteKind, SimulatorDevice, StreamFrame, StreamKind, VelaError, glob_match,
+    BreakpointDecision, BreakpointPhase, BreakpointRule, CAPTURE_CAPACITY, CaptureAction,
+    CaptureConfig, CaptureHeader, CaptureSnapshot, CapturedExchange, ComposeRequest,
+    FrameDirection, MAX_CAPTURED_BODY_BYTES, MAX_CAPTURED_FRAMES, PendingBreakpoint, RewriteKind,
+    SimulatorDevice, StreamFrame, StreamKind, VelaError, encode_base64, glob_match,
     host_matches_mitm, parse_sse_frames,
 };
 
@@ -181,7 +182,9 @@ async fn detect_lan_ipv4() -> Option<Ipv4Addr> {
 pub(super) struct SharedState {
     config: RwLock<CaptureConfig>,
     exchanges: Mutex<VecDeque<CapturedExchange>>,
+    pending_bps: Mutex<HashMap<u64, (PendingBreakpoint, oneshot::Sender<BreakpointDecision>)>>,
     next_id: AtomicU64,
+    next_bp_id: AtomicU64,
     upstream_port: AtomicU64,
     ca: Arc<CaAuthority>,
     tx: watch::Sender<Arc<CaptureSnapshot>>,
@@ -201,6 +204,12 @@ impl SharedState {
             .lock()
             .map(|g| g.iter().cloned().collect())
             .unwrap_or_default();
+        let mut pending_breakpoints: Vec<PendingBreakpoint> = self
+            .pending_bps
+            .lock()
+            .map(|g| g.values().map(|(bp, _)| bp.clone()).collect())
+            .unwrap_or_default();
+        pending_breakpoints.sort_by_key(|bp| bp.id);
         let running = self.running.lock().map(|g| *g).unwrap_or(false);
         let listen_addr = self
             .listen_addr
@@ -221,9 +230,63 @@ impl SharedState {
             ca_fingerprint: self.ca.fingerprint.clone(),
             config,
             exchanges,
+            pending_breakpoints,
             total_captured,
             last_error,
         }));
+    }
+
+    async fn pause_at_breakpoint(&self, mut bp: PendingBreakpoint) -> Option<BreakpointDecision> {
+        let id = self.next_bp_id.fetch_add(1, Ordering::Relaxed) + 1;
+        bp.id = id;
+        let (tx, rx) = oneshot::channel();
+        if let Ok(mut guard) = self.pending_bps.lock() {
+            guard.insert(id, (bp, tx));
+        }
+        self.publish();
+        let decision = tokio::time::timeout(Duration::from_secs(120), rx)
+            .await
+            .ok()
+            .and_then(Result::ok);
+        if let Ok(mut guard) = self.pending_bps.lock() {
+            guard.remove(&id);
+        }
+        self.publish();
+        decision
+    }
+
+    pub(super) fn resolve_breakpoint(
+        &self,
+        id: u64,
+        decision: BreakpointDecision,
+    ) -> Result<(), VelaError> {
+        let sender = self
+            .pending_bps
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.remove(&id).map(|(_, tx)| tx))
+            .ok_or_else(|| {
+                VelaError::Unavailable(format!("breakpoint #{id} is no longer pending"))
+            })?;
+        self.publish();
+        let _ = sender.send(decision);
+        Ok(())
+    }
+
+    pub(super) fn import_exchanges(&self, imported: Vec<CapturedExchange>) -> usize {
+        let count = imported.len();
+        if let Ok(mut guard) = self.exchanges.lock() {
+            for mut ex in imported.into_iter().rev() {
+                let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+                ex.id = id;
+                guard.push_front(ex);
+                while guard.len() > CAPTURE_CAPACITY {
+                    guard.pop_back();
+                }
+            }
+        }
+        self.publish();
+        count
     }
 
     fn record(&self, mut exchange: CapturedExchange) -> CapturedExchange {
@@ -266,7 +329,9 @@ impl CaptureManager {
         let state = Arc::new(SharedState {
             config: RwLock::new(config),
             exchanges: Mutex::new(VecDeque::new()),
+            pending_bps: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(0),
+            next_bp_id: AtomicU64::new(0),
             upstream_port: AtomicU64::new(0),
             ca,
             tx,
@@ -292,6 +357,14 @@ impl CaptureManager {
 
     pub(super) fn replay_state(&self) -> Arc<SharedState> {
         self.state.clone()
+    }
+
+    pub(super) fn resolve_breakpoint(
+        &self,
+        id: u64,
+        decision: BreakpointDecision,
+    ) -> Result<(), VelaError> {
+        self.state.resolve_breakpoint(id, decision)
     }
 
     pub(super) fn set_upstream_port(&self, port: u16) {
@@ -739,6 +812,7 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                 action: CaptureAction::Dropped,
                 stream_kind: StreamKind::None,
                 frames: Vec::new(),
+                response_image_base64: None,
                 note: Some("Simulated packet drop".into()),
             });
             return Ok(false);
@@ -800,14 +874,17 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
             action: CaptureAction::Mocked,
             stream_kind: StreamKind::None,
             frames: Vec::new(),
+            response_image_base64: None,
             note: Some(format!("Map Local: {}", mock.url_pattern)),
         });
         return Ok(false);
     }
 
     // 3. Apply Rewrite rules (URL redirect / request headers / response headers)
+    let mut final_method = input.method;
     let mut final_url = input.url.clone();
     let mut req_headers = input.headers;
+    let mut req_body_bytes = input.body;
     let mut extra_resp_headers: Vec<(String, String)> = Vec::new();
     let mut rewritten = false;
     let mut rewrite_note = None;
@@ -836,6 +913,92 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
         }
     }
 
+    // 3.5 Interactive Request Breakpoint check
+    if let Some(bp_rule) = config
+        .breakpoints
+        .iter()
+        .find(|r| r.matches(&final_method, &final_url, BreakpointPhase::Request))
+    {
+        let initial_body = decode_preview(&req_body_bytes, None);
+        if let Some(decision) = state
+            .pause_at_breakpoint(PendingBreakpoint {
+                id: 0,
+                phase: BreakpointPhase::Request,
+                client_ip: input.client_ip.to_owned(),
+                client_process: input.client_process.map(str::to_owned),
+                method: final_method.clone(),
+                url: final_url.clone(),
+                status: None,
+                headers: req_headers.clone(),
+                body: initial_body,
+                matched_rule: bp_rule.url_pattern.clone(),
+                created_at_ms: started_at_ms,
+            })
+            .await
+        {
+            match decision {
+                BreakpointDecision::Continue {
+                    method,
+                    url,
+                    headers,
+                    body,
+                    ..
+                } => {
+                    if let Some(m) = method.filter(|s| !s.trim().is_empty()) {
+                        final_method = m.trim().to_ascii_uppercase();
+                    }
+                    if let Some(u) = url.filter(|s| !s.trim().is_empty()) {
+                        final_url = u.trim().to_owned();
+                    }
+                    req_headers = headers;
+                    req_body_bytes = body.into_bytes();
+                    rewritten = true;
+                    rewrite_note = Some(format!("Breakpoint (Req): {}", bp_rule.url_pattern));
+                }
+                BreakpointDecision::Abort => {
+                    let body = b"Request aborted at Vela Breakpoint";
+                    write_http_response(
+                        writer,
+                        502,
+                        &[CaptureHeader {
+                            name: "Content-Type".into(),
+                            value: "text/plain; charset=utf-8".into(),
+                        }],
+                        body,
+                        0,
+                    )
+                    .await?;
+                    state.record(CapturedExchange {
+                        id: 0,
+                        started_at_ms,
+                        local_time,
+                        client_ip: input.client_ip.to_owned(),
+                        client_process: input.client_process.map(str::to_owned),
+                        method: final_method,
+                        scheme: input.scheme.to_owned(),
+                        host: input.host,
+                        path: input.path,
+                        url: final_url,
+                        status: Some(502),
+                        elapsed_ms: start.elapsed().as_millis() as u64,
+                        request_headers: req_headers,
+                        response_headers: Vec::new(),
+                        request_body: decode_preview(&req_body_bytes, None),
+                        response_body: String::from_utf8_lossy(body).into_owned(),
+                        request_bytes: req_body_bytes.len(),
+                        response_bytes: body.len(),
+                        action: CaptureAction::Dropped,
+                        stream_kind: StreamKind::None,
+                        frames: Vec::new(),
+                        response_image_base64: None,
+                        note: Some("Aborted at request breakpoint".into()),
+                    });
+                    return Ok(false);
+                }
+            }
+        }
+    }
+
     // 4. Forward upstream via Mihomo mixed port (so all Mihomo rules apply!)
     let upstream_port = state.upstream_port.load(Ordering::Relaxed) as u16;
     let mut client_builder = Client::builder()
@@ -849,7 +1012,7 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
     }
     let client = client_builder.build().map_err(|_| VelaError::Transport)?;
     let req_method =
-        reqwest::Method::from_bytes(input.method.as_bytes()).unwrap_or(reqwest::Method::GET);
+        reqwest::Method::from_bytes(final_method.as_bytes()).unwrap_or(reqwest::Method::GET);
     let mut req_builder = client.request(req_method, &final_url);
     for header in &req_headers {
         let lower = header.name.to_ascii_lowercase();
@@ -861,8 +1024,8 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
         }
         req_builder = req_builder.header(&header.name, &header.value);
     }
-    if !input.body.is_empty() {
-        req_builder = req_builder.body(input.body.clone());
+    if !req_body_bytes.is_empty() {
+        req_builder = req_builder.body(req_body_bytes.clone());
     }
 
     let request_body = {
@@ -870,9 +1033,9 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
             .iter()
             .find(|h| h.name.eq_ignore_ascii_case("content-encoding"))
             .map(|h| h.value.as_str());
-        decode_preview(&input.body, req_encoding)
+        decode_preview(&req_body_bytes, req_encoding)
     };
-    let action = if rewritten {
+    let mut action = if rewritten {
         CaptureAction::Rewritten
     } else if throttled {
         CaptureAction::Throttled
@@ -882,7 +1045,7 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
 
     match req_builder.send().await {
         Ok(mut resp) => {
-            let status_code = resp.status().as_u16();
+            let mut status_code = resp.status().as_u16();
             let mut resp_headers = Vec::new();
             for (k, v) in resp.headers() {
                 if let Ok(val) = v.to_str() {
@@ -953,7 +1116,7 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                     local_time,
                     client_ip: input.client_ip.to_owned(),
                     client_process: input.client_process.map(str::to_owned),
-                    method: input.method,
+                    method: final_method,
                     scheme: input.scheme.to_owned(),
                     host: input.host,
                     path: input.path,
@@ -964,17 +1127,108 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                     response_headers: resp_headers,
                     request_body,
                     response_body: truncate_str(&raw_text),
-                    request_bytes: input.body.len(),
+                    request_bytes: req_body_bytes.len(),
                     response_bytes: total_bytes,
                     action,
                     stream_kind: StreamKind::Sse,
                     frames,
+                    response_image_base64: None,
                     note,
                 });
                 return Ok(true);
             }
 
-            let resp_bytes = resp.bytes().await.unwrap_or_default().to_vec();
+            let mut resp_bytes = resp.bytes().await.unwrap_or_default().to_vec();
+
+            // 4.5 Interactive Response Breakpoint check
+            if let Some(bp_rule) = config
+                .breakpoints
+                .iter()
+                .find(|r| r.matches(&final_method, &final_url, BreakpointPhase::Response))
+            {
+                let content_encoding = resp_headers
+                    .iter()
+                    .find(|h| h.name.eq_ignore_ascii_case("content-encoding"))
+                    .map(|h| h.value.as_str());
+                let decoded_resp = decode_preview(&resp_bytes, content_encoding);
+                if let Some(decision) = state
+                    .pause_at_breakpoint(PendingBreakpoint {
+                        id: 0,
+                        phase: BreakpointPhase::Response,
+                        client_ip: input.client_ip.to_owned(),
+                        client_process: input.client_process.map(str::to_owned),
+                        method: final_method.clone(),
+                        url: final_url.clone(),
+                        status: Some(status_code),
+                        headers: resp_headers.clone(),
+                        body: decoded_resp,
+                        matched_rule: bp_rule.url_pattern.clone(),
+                        created_at_ms: started_at_ms,
+                    })
+                    .await
+                {
+                    match decision {
+                        BreakpointDecision::Continue {
+                            status,
+                            headers,
+                            body,
+                            ..
+                        } => {
+                            if let Some(s) = status {
+                                status_code = s;
+                            }
+                            resp_headers = headers;
+                            resp_headers
+                                .retain(|h| !h.name.eq_ignore_ascii_case("content-encoding"));
+                            resp_bytes = body.into_bytes();
+                            action = CaptureAction::Rewritten;
+                            rewrite_note =
+                                Some(format!("Breakpoint (Resp): {}", bp_rule.url_pattern));
+                        }
+                        BreakpointDecision::Abort => {
+                            let body = b"Response aborted at Vela Breakpoint";
+                            write_http_response(
+                                writer,
+                                502,
+                                &[CaptureHeader {
+                                    name: "Content-Type".into(),
+                                    value: "text/plain; charset=utf-8".into(),
+                                }],
+                                body,
+                                0,
+                            )
+                            .await?;
+                            state.record(CapturedExchange {
+                                id: 0,
+                                started_at_ms,
+                                local_time,
+                                client_ip: input.client_ip.to_owned(),
+                                client_process: input.client_process.map(str::to_owned),
+                                method: final_method,
+                                scheme: input.scheme.to_owned(),
+                                host: input.host,
+                                path: input.path,
+                                url: final_url,
+                                status: Some(502),
+                                elapsed_ms: start.elapsed().as_millis() as u64,
+                                request_headers: req_headers,
+                                response_headers: resp_headers,
+                                request_body,
+                                response_body: String::from_utf8_lossy(body).into_owned(),
+                                request_bytes: req_body_bytes.len(),
+                                response_bytes: body.len(),
+                                action: CaptureAction::Dropped,
+                                stream_kind: StreamKind::None,
+                                frames: Vec::new(),
+                                response_image_base64: None,
+                                note: Some("Aborted at response breakpoint".into()),
+                            });
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+
             write_http_response(
                 writer,
                 status_code,
@@ -987,18 +1241,31 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                 },
             )
             .await?;
+            let is_image = resp_headers.iter().any(|h| {
+                h.name.eq_ignore_ascii_case("content-type")
+                    && h.value.to_ascii_lowercase().starts_with("image/")
+            });
+            let response_image_base64 = if is_image && resp_bytes.len() <= MAX_CAPTURED_BODY_BYTES {
+                Some(encode_base64(&resp_bytes))
+            } else {
+                None
+            };
             let content_encoding = resp_headers
                 .iter()
                 .find(|h| h.name.eq_ignore_ascii_case("content-encoding"))
                 .map(|h| h.value.as_str());
-            let response_body = decode_preview(&resp_bytes, content_encoding);
+            let response_body = if is_image {
+                format!("<image binary · {} bytes>", resp_bytes.len())
+            } else {
+                decode_preview(&resp_bytes, content_encoding)
+            };
             state.record(CapturedExchange {
                 id: 0,
                 started_at_ms,
                 local_time,
                 client_ip: input.client_ip.to_owned(),
                 client_process: input.client_process.map(str::to_owned),
-                method: input.method,
+                method: final_method,
                 scheme: input.scheme.to_owned(),
                 host: input.host,
                 path: input.path,
@@ -1009,11 +1276,12 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                 response_headers: resp_headers,
                 request_body,
                 response_body,
-                request_bytes: input.body.len(),
+                request_bytes: req_body_bytes.len(),
                 response_bytes: resp_bytes.len(),
                 action,
                 stream_kind: StreamKind::None,
                 frames: Vec::new(),
+                response_image_base64,
                 note: rewrite_note,
             });
             Ok(false)
@@ -1034,7 +1302,7 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                 local_time,
                 client_ip: input.client_ip.to_owned(),
                 client_process: input.client_process.map(str::to_owned),
-                method: input.method,
+                method: final_method,
                 scheme: input.scheme.to_owned(),
                 host: input.host,
                 path: input.path,
@@ -1045,11 +1313,12 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                 response_headers: resp_headers,
                 request_body,
                 response_body: String::from_utf8_lossy(&msg).into_owned(),
-                request_bytes: input.body.len(),
+                request_bytes: req_body_bytes.len(),
                 response_bytes: msg.len(),
                 action,
                 stream_kind: StreamKind::None,
                 frames: Vec::new(),
+                response_image_base64: None,
                 note: rewrite_note,
             });
             Ok(false)
@@ -1125,6 +1394,7 @@ async fn handle_raw_tunnel(
         },
         stream_kind: StreamKind::None,
         frames: Vec::new(),
+        response_image_base64: None,
         note: Some("TLS passthrough (add host to MITM allowlist to inspect body)".into()),
     });
     Ok(())
@@ -1409,6 +1679,7 @@ where
         },
         stream_kind: StreamKind::WebSocket,
         frames: captured_frames,
+        response_image_base64: None,
         note: Some(format!("WebSocket · {frame_count} frames")),
     });
     Ok(())
@@ -1879,6 +2150,7 @@ pub(super) async fn replay_exchange(
             action: CaptureAction::Mocked,
             stream_kind: StreamKind::None,
             frames: Vec::new(),
+            response_image_base64: None,
             note: Some(format!("Replayed · Map Local: {}", mock.url_pattern)),
         });
         return Ok(recorded);
@@ -1968,6 +2240,7 @@ pub(super) async fn replay_exchange(
             StreamKind::None
         },
         frames,
+        response_image_base64: None,
         note: Some("Replayed from Vela".into()),
     });
     Ok(recorded)
@@ -2021,6 +2294,7 @@ pub(super) async fn compose_exchange(
         },
         stream_kind: StreamKind::None,
         frames: Vec::new(),
+        response_image_base64: None,
         note: Some("Composed from Vela".into()),
     };
     let mut recorded = replay_exchange(state.clone(), draft).await?;
@@ -2225,6 +2499,7 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
         cfg.mock_rules.push(vela_domain::MockRule {
             id: "demo-mock-1".into(),
             enabled: true,
+            group: "Staging".into(),
             url_pattern: "*/v1/feature-flags*".into(),
             status_code: 200,
             content_type: "application/json".into(),
@@ -2236,6 +2511,7 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
         cfg.rewrite_rules.push(vela_domain::RewriteRule {
             id: "demo-rw-1".into(),
             enabled: true,
+            group: "Staging".into(),
             url_pattern: "*api.github.com*".into(),
             kind: RewriteKind::SetResponseHeader {
                 name: "X-Vela-Debug".into(),
@@ -2243,8 +2519,69 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
             },
         });
     }
+    if cfg.breakpoints.is_empty() {
+        cfg.breakpoints.push(BreakpointRule {
+            id: "demo-bp-1".into(),
+            enabled: false,
+            url_pattern: "*/v1/checkout*".into(),
+            method: Some("POST".into()),
+            break_request: true,
+            break_response: false,
+        });
+    }
     let ca_url = "http://192.168.1.24:9098/ca".to_owned();
     let exchanges = vec![
+        CapturedExchange {
+            id: 7,
+            started_at_ms: 1_765_000_136_000,
+            local_time: "10:42:34".into(),
+            client_ip: "127.0.0.1".into(),
+            client_process: Some("Google Chrome".into()),
+            method: "POST".into(),
+            scheme: "https".into(),
+            host: "api.example.test".into(),
+            path: "/graphql".into(),
+            url: "https://api.example.test/graphql".into(),
+            status: Some(200),
+            elapsed_ms: 68,
+            request_headers: vec![
+                CaptureHeader {
+                    name: "Host".into(),
+                    value: "api.example.test".into(),
+                },
+                CaptureHeader {
+                    name: "Content-Type".into(),
+                    value: "application/json".into(),
+                },
+                CaptureHeader {
+                    name: "Cookie".into(),
+                    value: "vela_sid=demo_991a7f; theme=light".into(),
+                },
+                CaptureHeader {
+                    name: "Authorization".into(),
+                    value: "Bearer eyJhbGciOiJIUzI1NiJ9.demo-secret-token".into(),
+                },
+            ],
+            response_headers: vec![
+                CaptureHeader {
+                    name: "content-type".into(),
+                    value: "application/json; charset=utf-8".into(),
+                },
+                CaptureHeader {
+                    name: "set-cookie".into(),
+                    value: "csrf_token=tok_88a1bc; Path=/; HttpOnly; SameSite=Lax".into(),
+                },
+            ],
+            request_body: r#"{"operationName":"GetOrderList","variables":{"limit":5,"status":"PAID"},"query":"query GetOrderList($limit: Int!) { orders(limit: $limit) { id total status } }"}"#.into(),
+            response_body: r#"{"data":{"orders":[{"id":"ord_101","total":49.0,"status":"PAID"},{"id":"ord_102","total":19.5,"status":"PAID"}]}}"#.into(),
+            request_bytes: 164,
+            response_bytes: 121,
+            action: CaptureAction::Mitm,
+            stream_kind: StreamKind::None,
+            frames: Vec::new(),
+            response_image_base64: None,
+            note: None,
+        },
         CapturedExchange {
             id: 6,
             started_at_ms: 1_765_000_132_000,
@@ -2322,6 +2659,7 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
                 },
             ],
             note: Some("SSE stream · 3 events".into()),
+            response_image_base64: None,
         },
         CapturedExchange {
             id: 5,
@@ -2400,6 +2738,7 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
                 },
             ],
             note: Some("WebSocket · 3 frames".into()),
+            response_image_base64: None,
         },
         CapturedExchange {
             id: 4,
@@ -2466,6 +2805,7 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
             stream_kind: StreamKind::None,
             frames: Vec::new(),
             note: Some("Map Local: */v1/feature-flags*".into()),
+            response_image_base64: None,
         },
         CapturedExchange {
             id: 3,
@@ -2527,6 +2867,7 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
             action: CaptureAction::Mitm,
             stream_kind: StreamKind::None,
             frames: Vec::new(),
+            response_image_base64: None,
             note: None,
         },
         CapturedExchange {
@@ -2579,13 +2920,14 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
                 },
             ],
             request_body: String::new(),
-            response_body: r#"{"tag_name":"v0.9.0","name":"Vela v0.9.0","draft":false,"prerelease":false}"#.into(),
+            response_body: r#"{"tag_name":"v1.0.0","name":"Vela v1.0.0","draft":false,"prerelease":false}"#.into(),
             request_bytes: 0,
             response_bytes: 74,
             action: CaptureAction::Rewritten,
             stream_kind: StreamKind::None,
             frames: Vec::new(),
             note: Some("Set Resp Header X-Vela-Debug".into()),
+            response_image_base64: None,
         },
         CapturedExchange {
             id: 1,
@@ -2609,6 +2951,7 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
             action: CaptureAction::Tunnel,
             stream_kind: StreamKind::None,
             frames: Vec::new(),
+            response_image_base64: None,
             note: Some("TLS passthrough (add host to MITM allowlist to inspect body)".into()),
         },
     ];
@@ -2621,7 +2964,8 @@ pub(super) fn demo_snapshot(config: Option<CaptureConfig>) -> CaptureSnapshot {
         ca_fingerprint: "A4:9F:31:7C:8E:02:D5:19".into(),
         config: cfg,
         exchanges,
-        total_captured: 6,
+        pending_breakpoints: Vec::new(),
+        total_captured: 7,
         last_error: None,
     }
 }

@@ -119,8 +119,13 @@ EOF
 plutil -lint "$app/Contents/Info.plist"
 plutil -lint "$dash_app/Contents/Info.plist"
 
+MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release -p vela-cli --bin vela-cli --target "$target"
+cli_built="${CARGO_TARGET_DIR:-target}/$target/release/vela-cli"
+install -m 755 "$cli_built" "$app/Contents/MacOS/vela-cli"
+
 identity="${VELA_CODESIGN_IDENTITY:--}"
 codesign --force --sign "$identity" "$dylib_dst"
+codesign --force --sign "$identity" "$app/Contents/MacOS/vela-cli"
 codesign --force --sign "$identity" "$app/Contents/Resources/mihomo"
 codesign --force --sign "$identity" "$app/Contents/Resources/clash-verge-service"
 codesign --force --sign "$identity" "$app/Contents/Resources/clash-verge-service-install"
@@ -134,12 +139,17 @@ ln -s /Applications "$payload/Applications"
 image="$output/Vela-$version-$core.dmg"
 hdiutil create -quiet -format UDZO -volname "Vela" -srcfolder "$payload" "$staging/Vela.dmg"
 mv -f "$staging/Vela.dmg" "$image"
+
+if [[ -n "${VELA_NOTARY_PROFILE:-}" ]]; then
+    xcrun notarytool submit "$image" --keychain-profile "$VELA_NOTARY_PROFILE" --wait
+    xcrun stapler staple "$image"
+fi
+
 (cd "$output" && shasum -a 256 "$(basename "$image")" > "$(basename "$image").sha256")
 cat "$image.sha256"
 
-MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release -p vela-cli --bin vela-cli --target "$target"
 cli_bin="$output/vela-cli-$version-$core"
-install -m 755 "${CARGO_TARGET_DIR:-target}/$target/release/vela-cli" "$cli_bin"
+install -m 755 "$cli_built" "$cli_bin"
 codesign --force --sign "$identity" "$cli_bin"
 (cd "$output" && shasum -a 256 "$(basename "$cli_bin")" > "$(basename "$cli_bin").sha256")
 cat "$cli_bin.sha256"

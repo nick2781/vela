@@ -51,8 +51,8 @@ Modern desktop and mobile apps generate hundreds of background connections every
 
 ### 2. Inspect — HTTPS MITM Capture, Debugging & Diagnostics
 - **Local, Mobile & iOS Simulator HTTPS Capture (Pure Rust MITM)**: Built-in `rcgen` + `rustls` capture proxy toggled right from the top bar or menu bar (`⇧⌘C`). Scan the QR code or visit `http://vela.ca` on iOS/Android to download the Root CA (`.crt` / `.cer`), install & trust the Root CA on your Mac or running **Xcode iOS Simulators** in one click, attribute local captures to their source Mac app/process, and control decryption via a safe domain allowlist (or one-click `Decrypt All (*)`).
-- **SSE / WebSocket Streams, JSON Tree, Compose & Diff**: Resizable split view with **SSE (`text/event-stream`)** and **WebSocket** frame capture (`Frames` tab), interactive collapsible **JSON Tree / Pretty** viewer, inline **Compose (Edit & Replay)** request editor, side-by-side structured **Diff** (headers + recursive JSON path changes), one-click **`Replay`**, **`Create Mock`**, `Copy as cURL`, and **HAR 1.2** export.
-- **Map Local, Rewrite & Weak Network Simulation**: Mock API responses locally, inject/override request & response headers or URL redirects, and throttle bandwidth/latency/packet loss (`Fast 4G`, `Slow 3G`, `Lossy Mobile`) globally or scoped to a single mobile device IP.
+- **SSE / WebSocket Streams, JSON Tree, Breakpoints, Compose & Diff**: Resizable split view with **SSE (`text/event-stream`)** and **WebSocket** frame capture (`Frames` tab), **GraphQL `operationName`** badges, structured **Cookies**, **Form Data**, and inline **Image** previews, interactive collapsible **JSON Tree / Pretty** viewer, live **Breakpoints** (pause & modify requests/responses), inline **Compose (Edit & Replay)** editor, structured **Diff**, global **Privacy** redaction toggle, one-click redacted diagnostic **Bundle**, and **HAR 1.2** import/export.
+- **Map Local, Rewrite Groups & Weak Network Simulation**: Mock API responses locally, inject/override headers or URL redirects organized into one-click toggleable **Rule Groups** with JSON import/export, and throttle bandwidth/latency/packet loss (`Fast 4G`, `Slow 3G`, `Lossy Mobile`) globally or scoped to a single mobile device IP.
 - **Connectivity Diagnostics**: Dedicated diagnostic workspace comparing **Proxy vs. Direct** exit IP, ASN, and geolocation, testing any specific policy group or node, checking 12 categorized services, probing custom URLs, and copying structured diagnostic reports.
 
 ### 3. Independent Vela Dashboard (`⌘⇧D`)
@@ -67,7 +67,13 @@ Modern desktop and mobile apps generate hundreds of background connections every
 - **Side-by-Side Profile Editor**: Edit base YAML, global/per-profile merge overrides, and JavaScript transform scripts with live effective-YAML preview, pre-apply validation with rollback safety, and read-only Clash Verge Rev import.
 
 ### 5. AI-Friendly CLI (`vela`)
-Install the `vela` command into your `PATH` with one click from **Settings → Command-Line Tool**, or download the standalone CLI binary (`vela-cli-<version>-macos-<arch>`) directly from [GitHub Releases](https://github.com/nick2781/vela/releases/latest). Talk to your running Vela instance from terminal scripts or AI coding agents with clean `--json` output, zero duplicate processes, and built-in SHA-256 verified self-updates (`vela update`):
+Install the `vela` command into your `PATH` with one click from **Settings → Command-Line Tool** (links directly to the lightweight zero-UI `vela-cli` bundled inside `Vela.app`), or install the standalone CLI binary directly with one command:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nick2781/vela/main/scripts/install-cli.sh | sh
+```
+
+Talk to your running Vela instance from terminal scripts or AI coding agents with clean `--json` output, zero duplicate processes, and built-in SHA-256 verified self-updates (`vela update`):
 
 ```bash
 # Overview & Health Diagnostics
@@ -82,15 +88,19 @@ vela route rule test example.com --json
 vela route dns query github.com --json
 vela route check --url https://api.github.com --json
 
-# Capture (HTTPS/SSE/WS MITM, live watch, inspect, compose, diff, mock, iOS Simulator CA)
+# Capture (HTTPS/SSE/WS MITM, watch/wait, breakpoints, compose, diff, redacted bundle, HAR, iOS Simulator CA)
 vela capture on --takeover
 vela capture watch --host api.example.com --status 5xx --json
+vela capture wait --host api.example.com --path /v1/checkout --timeout 30 --json
 vela capture list --stream --process Cursor --json
-vela capture show 6 --json
+vela capture show 7 --json
+vela capture bundle 7
+vela capture breakpoint add "*/v1/pay*" -X POST
 vela capture compose -X POST --url https://api.example.com/v1/test -H "Content-Type: application/json" -d '{"ok":true}' --json
 vela capture diff 4 3 --json
+vela capture import session.har --json
 vela capture simulator install-ca --json
-vela capture mock add "*/v1/flags*" --body '{"beta":true}'
+vela capture mock add "*/v1/flags*" --group Staging --body '{"beta":true}'
 
 # Traffic (live watch, connections & history)
 vela traffic watch --process curl --json
@@ -136,7 +146,7 @@ vela update
 
 ## Development
 
-- [Architecture & Specification](docs/SPEC.md)
+- [Changelog](CHANGELOG.md) · [Architecture & Specification](docs/SPEC.md)
 - [Engineering Guidelines](AGENTS.md) · [Implementation Notes](docs/IMPLEMENTATION.md)
 - Launch offline mock preview: `cargo run --locked -p vela-app -- --mock`
 - Run workspace checks: `cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace`

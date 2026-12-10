@@ -502,6 +502,22 @@ labels! {
     InstallSimCa => ("Install CA to Simulator", "一键安装至模拟器"),
     RefreshSimulators => ("Refresh", "刷新"),
     NoBootedSimulator => ("No booted iOS Simulator detected. Boot a simulator in Xcode and click Refresh.", "未检测到运行中的 iOS 模拟器，请先在 Xcode 启动模拟器后再点击刷新。"),
+    BreakpointsTab => ("Breakpoints", "断点拦截"),
+    BreakpointPaused => ("Paused at Breakpoint", "已命中断点"),
+    ResumeAction => ("Resume", "放行"),
+    AbortAction => ("Abort", "中止"),
+    BreakOnRequest => ("Request", "拦截请求"),
+    BreakOnResponse => ("Response", "拦截响应"),
+    ImportHarAction => ("Import HAR", "导入 HAR"),
+    PrivacyMode => ("Privacy", "脱敏"),
+    CopyBundleAction => ("Bundle", "脱敏诊断包"),
+    CookiesSection => ("Cookies", "Cookies"),
+    SetCookiesSection => ("Set-Cookie", "Set-Cookie"),
+    FormDataSection => ("Form Data", "表单数据"),
+    RuleGroupPlaceholder => ("Group, e.g. Staging", "分组，如 Staging"),
+    ExportRulesJson => ("Export JSON", "导出规则"),
+    ImportRulesJson => ("Import JSON", "导入规则"),
+    StartCaptureNow => ("Start Capturing This Mac", "一键开启本机抓包"),
 }
 
 #[cfg(test)]
