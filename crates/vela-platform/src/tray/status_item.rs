@@ -99,33 +99,39 @@ impl Appearance {
     }
 }
 
-fn fill_polygon(origin: NSPoint, size: NSSize, points: &[(f64, f64)]) {
-    let path = NSBezierPath::bezierPath();
-    if let Some(&(first_x, first_y)) = points.first() {
-        path.moveToPoint(NSPoint::new(
-            origin.x + first_x * size.width,
-            origin.y + first_y * size.height,
-        ));
-        for &(x, y) in &points[1..] {
-            path.lineToPoint(NSPoint::new(
-                origin.x + x * size.width,
-                origin.y + y * size.height,
-            ));
-        }
-        path.closePath();
-        path.fill();
-    }
+fn draw_signal_foil(origin: NSPoint, size: NSSize) {
+    let pt = |x: f64, y: f64| NSPoint::new(origin.x + x * size.width, origin.y + y * size.height);
+
+    // 1. Sleek outer sweeping hydrofoil keel (matches Vela Signal Foil app icon).
+    let outer = NSBezierPath::bezierPath();
+    outer.moveToPoint(pt(0.84, 0.96));
+    outer.curveToPoint_controlPoint1_controlPoint2(pt(0.11, 0.30), pt(0.46, 0.86), pt(0.16, 0.58));
+    outer.curveToPoint_controlPoint1_controlPoint2(pt(0.76, 0.05), pt(0.08, 0.12), pt(0.32, 0.05));
+    outer.lineToPoint(pt(0.77, 0.11));
+    outer.curveToPoint_controlPoint1_controlPoint2(pt(0.28, 0.31), pt(0.44, 0.13), pt(0.26, 0.19));
+    outer.curveToPoint_controlPoint1_controlPoint2(pt(0.84, 0.96), pt(0.31, 0.52), pt(0.56, 0.78));
+    outer.closePath();
+    outer.fill();
+
+    // 2. Crisp inner hydrofoil sail blade with optical separation gap.
+    let inner = NSBezierPath::bezierPath();
+    inner.moveToPoint(pt(0.82, 0.86));
+    inner.curveToPoint_controlPoint1_controlPoint2(pt(0.38, 0.33), pt(0.58, 0.68), pt(0.39, 0.49));
+    inner.curveToPoint_controlPoint1_controlPoint2(pt(0.66, 0.25), pt(0.46, 0.25), pt(0.58, 0.27));
+    inner.curveToPoint_controlPoint1_controlPoint2(pt(0.82, 0.86), pt(0.64, 0.44), pt(0.71, 0.67));
+    inner.closePath();
+    inner.fill();
 }
 
 fn status_image(mode: OutboundMode, rates: Option<(&str, &str)>) -> (Retained<NSImage>, f64) {
     // Follow Apple macOS Menu Bar HIG: 22pt bar height with a ~16pt optical glyph
     // vertically centered on the same y≈3..19pt baseline as standard system/app icons.
     let height = 22.0;
-    let logo_origin = NSPoint::new(0.5, 3.5);
-    let logo_size = NSSize::new(18.0, 15.0);
-    // Overlay a compact mode badge tucked under the lower-right fold flank.
+    let logo_origin = NSPoint::new(0.5, 2.5);
+    let logo_size = NSSize::new(16.5, 17.5);
+    // Overlay a compact mode badge tucked under the lower-right keel curve.
     let tile = NSRect::new(
-        NSPoint::new(logo_origin.x + logo_size.width - 4.8, 2.5),
+        NSPoint::new(logo_origin.x + logo_size.width - 4.2, 2.2),
         NSSize::new(8.2, 8.2),
     );
     let badge_end = (logo_origin.x + logo_size.width).max(tile.origin.x + tile.size.width);
@@ -156,19 +162,8 @@ fn status_image(mode: OutboundMode, rates: Option<(&str, &str)>) -> (Retained<NS
             return Bool::NO;
         };
         NSColor::blackColor().setFill();
-        // Soaring diagonal origami fold rendered as a crisp vector polygon for all Retina scales.
-        fill_polygon(
-            logo_origin,
-            logo_size,
-            &[
-                (0.000, 0.000),
-                (0.238, 0.694),
-                (1.000, 1.000),
-                (0.857, 0.333),
-                (0.500, 0.111),
-                (0.560, 0.472),
-            ],
-        );
+        // Sweeping hydrofoil sail rendered as crisp Retina Bézier paths.
+        draw_signal_foil(logo_origin, logo_size);
         context.saveGraphicsState();
         NSColor::blackColor().setFill();
         context.setCompositingOperation(NSCompositingOperation::DestinationOut);

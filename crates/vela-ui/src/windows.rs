@@ -478,7 +478,7 @@ impl Render for MainWindow {
         let locale = self.stores.locale(cx);
         let state = &self.stores.settings.read(cx).snapshot;
         let mut sidebar = column()
-            .w(px(if self.collapsed { 76. } else { 220. }))
+            .w(px(if self.collapsed { 88. } else { 220. }))
             .h_full()
             .flex_shrink_0()
             .gap_1()

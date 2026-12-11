@@ -2,6 +2,13 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [1.0.2] - 2026-12-11
+### Changed
+- **New Signal Foil Icon Suite**: Refreshed the full macOS artwork family — **Vela** main app icon (`assets/macos/vela-app.png`), independent **Vela Dashboard** Dock icon (`assets/macos/vela-dashboard.png`), and matching Retina vector **Menu Bar** tray icon (`assets/vela-tray.png` + CoreGraphics `NSBezierPath` renderer) — automatically reflected in the Dock, About / Update dialogs, Menu Bar, and README.
+
+### Fixed
+- **Collapsed Sidebar Spacing**: Widened the collapsed sidebar from `76px` to `88px` so the macOS window traffic lights have clean, balanced breathing room from the sidebar divider.
+
 ## [1.0.1] - 2026-12-10
 ### Added
 - **First-Run Onboarding Card**: Dismissible quick-start card on **Activity** when no profiles are configured yet, letting users jump directly into **Start HTTPS Capture** (no subscription required) or **Import Profile**.
