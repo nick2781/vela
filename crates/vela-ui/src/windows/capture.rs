@@ -2033,12 +2033,27 @@ impl CaptureView {
         let cfg_wildcard = snap.config.clone();
         let has_wildcard = snap.config.mitm_hosts.iter().any(|h| h.trim() == "*");
 
-        let lan_host = snap
+        let detected_lan_host = snap
             .lan_addr
             .as_deref()
-            .and_then(|addr| addr.rsplit_once(':').map(|(h, _)| h.to_owned()))
-            .unwrap_or_else(|| "127.0.0.1".into());
-        let lan_host_copy = lan_host.clone();
+            .and_then(|addr| addr.rsplit_once(':').map(|(h, _)| h.to_owned()));
+        let effective_port = snap
+            .lan_addr
+            .as_deref()
+            .and_then(|addr| {
+                addr.rsplit_once(':')
+                    .and_then(|(_, p)| p.parse::<u16>().ok())
+            })
+            .unwrap_or(snap.config.listen_port);
+        let lan_host_display = detected_lan_host
+            .clone()
+            .unwrap_or_else(|| t(locale, Text::NoLanIpHint).to_owned());
+        let lan_host_copy = detected_lan_host.clone();
+        let proxy_url_display = detected_lan_host
+            .as_deref()
+            .map(|h| format!("http://{h}:{effective_port}"))
+            .unwrap_or_else(|| format!("http://127.0.0.1:{effective_port}"));
+        let proxy_url_copy = proxy_url_display.clone();
 
         let qr_widget = if !snap.ca_qr.is_empty() {
             let data = snap.ca_qr.clone();
@@ -2071,130 +2086,296 @@ impl CaptureView {
         let ca_url = snap
             .ca_url
             .clone()
-            .unwrap_or_else(|| "Enable Capture Proxy to generate CA URL".into());
+            .unwrap_or_else(|| format!("{proxy_url_display}/ca"));
         let ca_url_copy = ca_url.clone();
+        let cfg_start = snap.config.clone();
+        let stores_start = self.stores.clone();
 
         let mobile_card = card(cx)
             .p_4()
             .gap_3()
             .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(text::SECTION)
-                    .child(t(locale, Text::MobileSetup)),
+                row()
+                    .w_full()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(text::SECTION)
+                            .child(t(locale, Text::MobileSetup)),
+                    )
+                    .child(if snap.running {
+                        row()
+                            .px_2p5()
+                            .py_1()
+                            .rounded_full()
+                            .bg(theme.success.opacity(0.14))
+                            .gap_1p5()
+                            .child(div().size(px(7.)).rounded_full().bg(theme.success))
+                            .child(
+                                data_text(
+                                    format!(
+                                        "{}:{effective_port}",
+                                        detected_lan_host.as_deref().unwrap_or("127.0.0.1")
+                                    ),
+                                    cx,
+                                )
+                                .text_size(text::COMPACT)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.success),
+                            )
+                            .into_any_element()
+                    } else {
+                        row()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_full()
+                                    .bg(theme.warning.opacity(0.14))
+                                    .text_size(text::COMPACT)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.warning)
+                                    .child(t(locale, Text::CaptureProxyStopped)),
+                            )
+                            .child(
+                                Button::new("mobile-start-capture")
+                                    .small()
+                                    .primary()
+                                    .rounded(radius::CONTROL)
+                                    .label(t(locale, Text::StartCaptureProxy))
+                                    .on_click(move |_, _, cx| {
+                                        let mut next = cfg_start.clone();
+                                        next.enabled = true;
+                                        stores_start.update_capture_config(next, cx);
+                                    }),
+                            )
+                            .into_any_element()
+                    }),
             )
             .child(
                 row()
                     .items_start()
                     .gap_4()
-                    .when_some(qr_widget, |r, qr| {
-                        r.child(
-                            div()
-                                .flex_none()
-                                .p_1()
-                                .rounded(radius::CONTROL)
-                                .bg(rgb(0xffffff))
-                                .child(qr),
-                        )
-                    })
+                    .child(
+                        column()
+                            .flex_none()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .p_2()
+                                    .rounded(radius::PANEL)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .bg(rgb(0xffffff))
+                                    .child(match qr_widget {
+                                        Some(qr) => qr.into_any_element(),
+                                        None => div()
+                                            .size(px(117.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                gpui_kit::component::Icon::new(IconName::QrCode)
+                                                    .size(px(36.))
+                                                    .text_color(theme.muted_foreground),
+                                            )
+                                            .into_any_element(),
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(text::CAPTION)
+                                    .text_color(theme.muted_foreground)
+                                    .child(t(locale, Text::ScanQrToInstallCa)),
+                            ),
+                    )
                     .child(
                         column()
                             .flex_1()
                             .min_w_0()
-                            .gap_2p5()
+                            .gap_3()
                             .child(
-                                row()
-                                    .flex_wrap()
-                                    .gap_3()
+                                column()
+                                    .gap_2()
                                     .child(
-                                        column()
-                                            .gap_1()
-                                            .child(muted(t(locale, Text::ServerHost), cx))
+                                        div()
+                                            .text_size(text::BODY)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.foreground)
+                                            .child(t(locale, Text::MobileSetupStep1)),
+                                    )
+                                    .child(
+                                        row()
+                                            .flex_wrap()
+                                            .gap_3()
+                                            .child(
+                                                column()
+                                                    .gap_1()
+                                                    .child(muted(t(locale, Text::ServerHost), cx))
+                                                    .child(
+                                                        row()
+                                                            .px_2p5()
+                                                            .py_1()
+                                                            .rounded(radius::CONTROL)
+                                                            .bg(theme.muted)
+                                                            .gap_1p5()
+                                                            .child(
+                                                                data_text(lan_host_display, cx)
+                                                                    .text_size(px(14.))
+                                                                    .font_weight(
+                                                                        FontWeight::SEMIBOLD,
+                                                                    ),
+                                                            )
+                                                            .when_some(lan_host_copy, |r, host| {
+                                                                r.child(
+                                                                    Button::new("copy-lan-host")
+                                                                        .xsmall()
+                                                                        .ghost()
+                                                                        .icon(IconName::Copy)
+                                                                        .on_click(move |_, _, cx| {
+                                                                            cx.write_to_clipboard(
+                                                                                ClipboardItem::new_string(
+                                                                                    host.clone(),
+                                                                                ),
+                                                                            )
+                                                                        }),
+                                                                )
+                                                            }),
+                                                    ),
+                                            )
+                                            .child(
+                                                column()
+                                                    .gap_1()
+                                                    .child(muted(t(locale, Text::ServerPort), cx))
+                                                    .child(
+                                                        row()
+                                                            .gap_1p5()
+                                                            .child(
+                                                                div().w(px(90.)).child(
+                                                                    Input::new(&listen_port_input)
+                                                                        .small(),
+                                                                ),
+                                                            )
+                                                            .child(
+                                                                Button::new("save-capture-port")
+                                                                    .small()
+                                                                    .primary()
+                                                                    .rounded(radius::CONTROL)
+                                                                    .label(t(locale, Text::Save))
+                                                                    .disabled(!port_dirty)
+                                                                    .on_click(cx.listener(
+                                                                        move |view, _, _, cx| {
+                                                                            if let Some(port) =
+                                                                                parsed_port
+                                                                            {
+                                                                                let mut next =
+                                                                                    cfg_port.clone();
+                                                                                next.listen_port =
+                                                                                    port;
+                                                                                view.apply_config(
+                                                                                    next, cx,
+                                                                                );
+                                                                            }
+                                                                        },
+                                                                    )),
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(
+                                                column()
+                                                    .gap_1()
+                                                    .child(muted(
+                                                        t(locale, Text::ProxyUrlLabel),
+                                                        cx,
+                                                    ))
+                                                    .child(
+                                                        row()
+                                                            .px_2p5()
+                                                            .py_1()
+                                                            .rounded(radius::CONTROL)
+                                                            .bg(theme.muted)
+                                                            .gap_1p5()
+                                                            .child(
+                                                                data_text(proxy_url_display, cx)
+                                                                    .text_size(px(13.5))
+                                                                    .font_weight(
+                                                                        FontWeight::MEDIUM,
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                Button::new("copy-proxy-url")
+                                                                    .xsmall()
+                                                                    .ghost()
+                                                                    .icon(IconName::Copy)
+                                                                    .on_click(move |_, _, cx| {
+                                                                        cx.write_to_clipboard(
+                                                                            ClipboardItem::new_string(
+                                                                                proxy_url_copy
+                                                                                    .clone(),
+                                                                            ),
+                                                                        )
+                                                                    }),
+                                                            ),
+                                                    ),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                column()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .text_size(text::BODY)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.foreground)
+                                            .child(t(locale, Text::MobileSetupStep2)),
+                                    )
+                                    .child(
+                                        row()
+                                            .gap_1p5()
                                             .child(
                                                 row()
                                                     .px_2p5()
                                                     .py_1()
-                                                    .rounded(px(6.))
+                                                    .rounded(radius::CONTROL)
                                                     .bg(theme.muted)
                                                     .gap_1p5()
                                                     .child(
-                                                        data_text(lan_host, cx)
-                                                            .text_size(px(14.))
-                                                            .font_weight(FontWeight::SEMIBOLD),
+                                                        data_text(ca_url, cx)
+                                                            .text_size(px(13.5))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .truncate(),
                                                     )
                                                     .child(
-                                                        Button::new("copy-lan-host")
+                                                        Button::new("copy-ca-url")
                                                             .xsmall()
                                                             .ghost()
                                                             .icon(IconName::Copy)
                                                             .on_click(move |_, _, cx| {
                                                                 cx.write_to_clipboard(
                                                                     ClipboardItem::new_string(
-                                                                        lan_host_copy.clone(),
+                                                                        ca_url_copy.clone(),
                                                                     ),
                                                                 )
                                                             }),
                                                     ),
                                             ),
                                     )
-                                    .child(
-                                        column()
-                                            .gap_1()
-                                            .child(muted(t(locale, Text::ServerPort), cx))
-                                            .child(
-                                                row()
-                                                    .gap_1p5()
-                                                    .child(div().w(px(96.)).child(
-                                                        Input::new(&listen_port_input).small(),
-                                                    ))
-                                                    .child(
-                                                        Button::new("save-capture-port")
-                                                            .small()
-                                                            .primary()
-                                                            .label(t(locale, Text::Save))
-                                                            .disabled(!port_dirty)
-                                                            .on_click(cx.listener(
-                                                                move |view, _, _, cx| {
-                                                                    if let Some(port) = parsed_port
-                                                                    {
-                                                                        let mut next =
-                                                                            cfg_port.clone();
-                                                                        next.listen_port = port;
-                                                                        view.apply_config(next, cx);
-                                                                    }
-                                                                },
-                                                            )),
-                                                    ),
-                                            ),
-                                    ),
-                            )
-                            .child(muted(t(locale, Text::MobileSetupSteps), cx))
-                            .child(
-                                row()
-                                    .gap_2()
-                                    .child(
-                                        data_text(ca_url, cx)
-                                            .text_size(px(13.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .truncate(),
-                                    )
-                                    .child(
-                                        Button::new("copy-ca-url")
-                                            .xsmall()
-                                            .ghost()
-                                            .icon(IconName::Copy)
-                                            .on_click(move |_, _, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    ca_url_copy.clone(),
-                                                ))
-                                            }),
-                                    ),
+                                    .child(muted(t(locale, Text::MobileCaShortcutHint), cx)),
                             )
                             .child(
                                 row()
                                     .flex_wrap()
                                     .justify_between()
                                     .gap_2()
+                                    .pt_1()
+                                    .border_t_1()
+                                    .border_color(theme.border.opacity(0.6))
                                     .child(
                                         row()
                                             .gap_2()

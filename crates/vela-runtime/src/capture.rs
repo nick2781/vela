@@ -168,15 +168,44 @@ fn build_qr(text: &str) -> Vec<Vec<bool>> {
 }
 
 async fn detect_lan_ipv4() -> Option<Ipv4Addr> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok()?;
-    socket
-        .connect((Ipv4Addr::new(192, 0, 2, 1), 9))
-        .await
-        .ok()?;
-    match socket.local_addr().ok()?.ip() {
-        IpAddr::V4(ip) if ip.is_private() => Some(ip),
-        _ => None,
+    if let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await
+        && socket
+            .connect((Ipv4Addr::new(192, 0, 2, 1), 9))
+            .await
+            .is_ok()
+        && let Ok(local) = socket.local_addr()
+        && let IpAddr::V4(ip) = local.ip()
+        && ip.is_private()
+    {
+        return Some(ip);
     }
+    // When TUN mode or a VPN owns the default route (e.g. 198.18.0.1), the UDP probe
+    // no longer resolves to the physical Wi-Fi / Ethernet NIC. Fall back to querying
+    // physical macOS interfaces so mobile devices on the same LAN always get the real IP.
+    #[cfg(target_os = "macos")]
+    {
+        for iface in [
+            "en0", "en1", "en2", "en3", "en4", "en5", "en6", "en7", "en8",
+        ] {
+            let Ok(output) = tokio::process::Command::new("/usr/sbin/ipconfig")
+                .args(["getifaddr", iface])
+                .output()
+                .await
+            else {
+                continue;
+            };
+            if !output.status.success() {
+                continue;
+            }
+            let raw = String::from_utf8_lossy(&output.stdout);
+            if let Ok(ip) = raw.trim().parse::<Ipv4Addr>()
+                && ip.is_private()
+            {
+                return Some(ip);
+            }
+        }
+    }
+    None
 }
 
 pub(super) struct SharedState {
@@ -374,9 +403,39 @@ impl CaptureManager {
     }
 
     pub(super) async fn sync_startup(&mut self) {
-        let enabled = self.state.config.read().map(|c| c.enabled).unwrap_or(false);
+        let (enabled, port) = self
+            .state
+            .config
+            .read()
+            .map(|c| (c.enabled, c.listen_port))
+            .unwrap_or((false, 9098));
         if enabled {
             let _ = self.start().await;
+        } else {
+            self.refresh_endpoints(port).await;
+            self.state.publish();
+        }
+    }
+
+    async fn refresh_endpoints(&self, port: u16) {
+        let lan_ip = detect_lan_ipv4().await;
+        let lan_addr = lan_ip.map(|ip| format!("{ip}:{port}"));
+        let ca_url = lan_ip
+            .map(|ip| format!("http://{ip}:{port}/ca"))
+            .or_else(|| Some(format!("http://127.0.0.1:{port}/ca")));
+        let ca_qr = ca_url.as_deref().map(build_qr).unwrap_or_default();
+
+        if let Ok(mut guard) = self.state.listen_addr.lock() {
+            *guard = format!("127.0.0.1:{port}");
+        }
+        if let Ok(mut guard) = self.state.lan_addr.lock() {
+            *guard = lan_addr;
+        }
+        if let Ok(mut guard) = self.state.ca_url.lock() {
+            *guard = ca_url;
+        }
+        if let Ok(mut guard) = self.state.ca_qr.lock() {
+            *guard = ca_qr;
         }
     }
 
@@ -399,10 +458,13 @@ impl CaptureManager {
                 self.stop();
                 self.start().await?;
             } else {
+                self.refresh_endpoints(config.listen_port).await;
                 self.state.publish();
             }
         } else {
             self.stop();
+            self.refresh_endpoints(config.listen_port).await;
+            self.state.publish();
         }
         Ok(())
     }
@@ -445,25 +507,7 @@ impl CaptureManager {
             }
         };
         let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
-        let lan_ip = detect_lan_ipv4().await;
-        let lan_addr = lan_ip.map(|ip| format!("{ip}:{actual_port}"));
-        let ca_url = lan_ip
-            .map(|ip| format!("http://{ip}:{actual_port}/ca"))
-            .or_else(|| Some(format!("http://127.0.0.1:{actual_port}/ca")));
-        let ca_qr = ca_url.as_deref().map(build_qr).unwrap_or_default();
-
-        if let Ok(mut guard) = self.state.listen_addr.lock() {
-            *guard = format!("127.0.0.1:{actual_port}");
-        }
-        if let Ok(mut guard) = self.state.lan_addr.lock() {
-            *guard = lan_addr;
-        }
-        if let Ok(mut guard) = self.state.ca_url.lock() {
-            *guard = ca_url;
-        }
-        if let Ok(mut guard) = self.state.ca_qr.lock() {
-            *guard = ca_qr;
-        }
+        self.refresh_endpoints(actual_port).await;
         if let Ok(mut guard) = self.state.last_error.lock() {
             *guard = None;
         }

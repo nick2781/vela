@@ -2,6 +2,11 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [1.0.3] - 2026-12-11
+### Fixed
+- **Mobile CA QR Code & LAN IP Detection**: Pre-detect the Mac's real LAN IPv4 (including macOS `en0..en8` physical interface fallback when TUN Mode / VPN owns the default route) and generate the CA QR code on startup and port updates even before Capture Proxy is enabled.
+- **Mobile CA Setup UX**: Always render the QR code with a clear 2-step guide displaying **Proxy Host (LAN IP)**, **Port**, copyable **Proxy Address** (`http://<LAN_IP>:<Port>`), copyable **CA Portal URL** (`http://<LAN_IP>:<Port>/ca`), `http://vela.ca` shortcut hint, and an inline **Start Capture Proxy** button when Capture Proxy is off.
+
 ## [1.0.2] - 2026-12-11
 ### Changed
 - **New Signal Foil Icon Suite**: Refreshed the full macOS artwork family — **Vela** main app icon (`assets/macos/vela-app.png`), independent **Vela Dashboard** Dock icon (`assets/macos/vela-dashboard.png`), and matching Retina vector **Menu Bar** tray icon (`assets/vela-tray.png` + CoreGraphics `NSBezierPath` renderer) — automatically reflected in the Dock, About / Update dialogs, Menu Bar, and README.
