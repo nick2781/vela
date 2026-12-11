@@ -39,7 +39,9 @@ build_icns() {
 }
 
 build_icns "assets/macos/vela-app.png" "$app/Contents/Resources/Vela.icns" "Vela"
+build_icns "assets/macos/vela-app-dark.png" "$app/Contents/Resources/VelaDark.icns" "VelaDark"
 build_icns "assets/macos/vela-dashboard.png" "$dash_app/Contents/Resources/VelaDashboard.icns" "VelaDashboard"
+build_icns "assets/macos/vela-dashboard-dark.png" "$dash_app/Contents/Resources/VelaDashboardDark.icns" "VelaDashboardDark"
 
 python3 scripts/prepare-mihomo.py "$core" "$app/Contents/Resources"
 python3 scripts/prepare-macos-service.py "$arch" "$app/Contents/Resources"

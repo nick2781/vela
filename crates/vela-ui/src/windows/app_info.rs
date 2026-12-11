@@ -13,14 +13,24 @@ use vela_runtime::{AppUpdateState, ReleaseInfo};
 
 actions!(vela, [RestartForAppUpdate]);
 
-fn app_icon() -> Arc<Image> {
-    static ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
+fn app_icon(dark: bool) -> Arc<Image> {
+    static LIGHT_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
         Arc::new(Image::from_bytes(
             ImageFormat::Png,
             include_bytes!("../../../../assets/macos/vela-app.png").to_vec(),
         ))
     });
-    ICON.clone()
+    static DARK_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../../../../assets/macos/vela-app-dark.png").to_vec(),
+        ))
+    });
+    if dark {
+        DARK_ICON.clone()
+    } else {
+        LIGHT_ICON.clone()
+    }
 }
 
 pub(super) fn version_label(locale: Locale) -> String {
@@ -43,7 +53,12 @@ pub fn open_about(window: &mut Window, cx: &mut App) {
                 .items_center()
                 .gap_3()
                 .py_3()
-                .child(img(app_icon()).size(px(68.)).rounded(px(15.)).shadow_md())
+                .child(
+                    img(app_icon(cx.theme().mode.is_dark()))
+                        .size(px(68.))
+                        .rounded(px(15.))
+                        .shadow_md(),
+                )
                 .child(
                     column()
                         .items_center()
@@ -248,7 +263,12 @@ impl Render for ReleaseStatus {
             .w_full()
             .gap_3()
             .items_center()
-            .child(img(app_icon()).size(px(46.)).rounded(px(11.)).shadow_sm())
+            .child(
+                img(app_icon(cx.theme().mode.is_dark()))
+                    .size(px(46.))
+                    .rounded(px(11.))
+                    .shadow_sm(),
+            )
             .child(
                 column()
                     .flex_1()

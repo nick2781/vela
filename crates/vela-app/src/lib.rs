@@ -133,6 +133,33 @@ fn may_keep_running(cx: &App) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+#[derive(Default)]
+struct DockIconTheme(Option<bool>);
+#[cfg(target_os = "macos")]
+impl Global for DockIconTheme {}
+
+#[cfg(target_os = "macos")]
+fn sync_dock_artwork(force: bool, cx: &mut App) {
+    let is_dark = gpui_kit::component::theme::Theme::global(cx).mode.is_dark();
+    let changed = cx
+        .try_global::<DockIconTheme>()
+        .is_none_or(|state| state.0 != Some(is_dark));
+    if force || changed {
+        cx.set_global(DockIconTheme(Some(is_dark)));
+        vela_platform::refresh_dock_artwork(is_dark);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn install_dock_artwork_observer(cx: &mut App) {
+    sync_dock_artwork(true, cx);
+    cx.observe_global::<gpui_kit::component::theme::Theme>(|cx| {
+        sync_dock_artwork(false, cx);
+    })
+    .detach();
+}
+
+#[cfg(target_os = "macos")]
 fn update_dock_visibility(cx: &mut App) {
     let main = cx.global::<MainHandle>();
     let any_visible = main.opening || !cx.windows().is_empty();
@@ -148,7 +175,7 @@ fn update_dock_visibility(cx: &mut App) {
             ActivationPolicy::Regular
         });
         if !hidden {
-            vela_platform::refresh_dock_artwork();
+            sync_dock_artwork(true, cx);
             if any_visible {
                 cx.activate(true);
             }
@@ -398,13 +425,13 @@ fn run_standalone_dashboard(cli: Cli) -> Result<()> {
     });
     app.run(move |cx| {
         gpui_kit::init(cx);
-        #[cfg(target_os = "macos")]
-        vela_platform::refresh_dock_artwork();
         if let Err(error) = install_appearance(cx) {
             tracing::warn!(%error, "using gpui-kit’s default theme");
         }
         cx.set_global(QuitState::default());
         AppStores::install(engine.handle.clone(), locale, cx);
+        #[cfg(target_os = "macos")]
+        install_dock_artwork_observer(cx);
         let emergency_shutdown = engine.handle.clone();
         cx.set_global(RuntimeOwner { _engine: engine });
         cx.on_app_quit(move |cx| {
@@ -525,8 +552,6 @@ pub fn run(default_dashboard: bool) -> Result<()> {
     });
     app.run(move |cx| {
         gpui_kit::init(cx);
-        #[cfg(target_os = "macos")]
-        vela_platform::refresh_dock_artwork();
         if let Err(error) = install_appearance(cx) {
             tracing::warn!(%error, "using gpui-kit’s default theme");
         }
@@ -534,6 +559,8 @@ pub fn run(default_dashboard: bool) -> Result<()> {
         cx.set_global(TrayReady::default());
         cx.set_global(MainHandle::default());
         AppStores::install(engine.handle.clone(), locale, cx);
+        #[cfg(target_os = "macos")]
+        install_dock_artwork_observer(cx);
         #[cfg(target_os = "macos")]
         if !cli.smoke_test {
             let mock = cli.mock;

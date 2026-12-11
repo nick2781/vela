@@ -2,6 +2,11 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [1.0.4] - 2026-12-11
+### Added
+- **Adaptive Apple Light & Dark Icon Suite**: Clean modern 3D luminous optical icon pairs for both **Vela** (`vela-app.png` / `vela-app-dark.png`) and **Vela Dashboard** (`vela-dashboard.png` / `vela-dashboard-dark.png`), free of heavy metallic borders or noisy background rings.
+- **Live Dock, Dialog & README Appearance Switching**: Both `Vela.app` and `Vela Dashboard.app` bundle Light & Dark `.icns` resources and automatically switch their live Dock icon, About / Update dialog icons, and GitHub README header logo to match macOS Light / Dark appearance or Vela's theme setting.
+
 ## [1.0.3] - 2026-12-11
 ### Fixed
 - **Mobile CA QR Code & LAN IP Detection**: Pre-detect the Mac's real LAN IPv4 (including macOS `en0..en8` physical interface fallback when TUN Mode / VPN owns the default route) and generate the CA QR code on startup and port updates even before Capture Proxy is enabled.

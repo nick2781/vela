@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="assets/macos/vela-app.png" width="96" height="96" alt="Vela" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/macos/vela-app-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/macos/vela-app.png" />
+    <img src="assets/macos/vela-app.png" width="96" height="96" alt="Vela" />
+  </picture>
 </p>
 
 <h1 align="center">Vela</h1>

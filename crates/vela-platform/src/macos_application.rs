@@ -11,19 +11,29 @@ fn is_dashboard_bundle() -> bool {
         .is_some_and(|id| id.to_string() == DASHBOARD_BUNDLE_ID)
 }
 
-pub fn refresh_dock_artwork() {
+pub fn refresh_dock_artwork(dark: bool) {
     let Some(main) = MainThreadMarker::new() else {
         return;
     };
-    let resource = if is_dashboard_bundle() {
-        "VelaDashboard"
+    let (primary, fallback) = if is_dashboard_bundle() {
+        if dark {
+            ("VelaDashboardDark", "VelaDashboard")
+        } else {
+            ("VelaDashboard", "VelaDashboard")
+        }
+    } else if dark {
+        ("VelaDark", "Vela")
     } else {
-        "Vela"
+        ("Vela", "Vela")
     };
-    let Some(url) = NSBundle::mainBundle().URLForResource_withExtension(
-        Some(&NSString::from_str(resource)),
-        Some(&NSString::from_str("icns")),
-    ) else {
+    let bundle = NSBundle::mainBundle();
+    let ext = NSString::from_str("icns");
+    let Some(url) = bundle
+        .URLForResource_withExtension(Some(&NSString::from_str(primary)), Some(&ext))
+        .or_else(|| {
+            bundle.URLForResource_withExtension(Some(&NSString::from_str(fallback)), Some(&ext))
+        })
+    else {
         return;
     };
     let image = NSImage::initByReferencingURL(NSImage::alloc(), &url);
