@@ -2,6 +2,12 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [1.0.5] - 2026-12-11
+### Changed
+- **Midnight & Clean Primer Visual Refresh**: Adopted balanced developer telemetry palettes for both Dark Mode (**Midnight**: `#121820` canvas, `#1A2230` cards, `#2A3444` borders, `#D1D9E0` / `#7D8895` ink, `#58A6FF` / `#3FB950` / `#D29922` / `#F0883E` / `#BC8CFF` semantic accents) and Light Mode (**Clean**: `#FFFFFF` canvas, `#F6F8FA` cards, `#D8DEE4` borders, `#24292F` / `#656D76` ink, `#0969DA` / `#1A7F37` / `#9A6700` / `#8250DF` semantic accents).
+- **Refined Typography & Card Hierarchy**: Tightened card radius (`10px`) with subtle `shadow_xs()`, subtle throughput chart gridlines, and calibrated desktop typography (`26px` bold KPI metrics, `22px` page titles, `13.5px` UI controls, `13px` dense tables, `11.5px` uppercase card eyebrows).
+- **Updated README Screenshots**: Refreshed all Light & Dark Retina screenshots in `docs/screenshots/` to showcase the new visual design.
+
 ## [1.0.4] - 2026-12-11
 ### Added
 - **Adaptive Apple Light & Dark Icon Suite**: Clean modern 3D luminous optical icon pairs for both **Vela** (`vela-app.png` / `vela-app-dark.png`) and **Vela Dashboard** (`vela-dashboard.png` / `vela-dashboard-dark.png`), free of heavy metallic borders or noisy background rings.

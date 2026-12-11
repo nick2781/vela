@@ -939,12 +939,19 @@ pub fn run(default_dashboard: bool) -> Result<()> {
 fn apply_mock_preview_overrides(main: Option<&Entity<MainWindow>>, cx: &mut App) {
     let stores = cx.global::<AppStores>().clone();
     if let Ok(theme) = std::env::var("VELA_MOCK_THEME") {
-        let pref = match theme.trim().to_ascii_lowercase().as_str() {
-            "light" => Some(vela_domain::ThemePreference::Light),
-            "dark" => Some(vela_domain::ThemePreference::Dark),
+        let parsed = match theme.trim().to_ascii_lowercase().as_str() {
+            "light" => Some((
+                vela_domain::ThemePreference::Light,
+                gpui_kit::component::theme::ThemeMode::Light,
+            )),
+            "dark" => Some((
+                vela_domain::ThemePreference::Dark,
+                gpui_kit::component::theme::ThemeMode::Dark,
+            )),
             _ => None,
         };
-        if let Some(pref) = pref {
+        if let Some((pref, mode)) = parsed {
+            gpui_kit::component::theme::Theme::change(mode, None, cx);
             stores.send(
                 vela_domain::AppCommand::UpdateDesktop(vela_domain::DesktopSetting::Theme(pref)),
                 cx,

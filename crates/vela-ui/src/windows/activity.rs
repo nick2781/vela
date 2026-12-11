@@ -74,12 +74,12 @@ fn split_metric(formatted: &str) -> (&str, &str) {
     formatted.split_once(' ').unwrap_or((formatted, ""))
 }
 
-fn micro_label(text: &str, cx: &App) -> Div {
+fn micro_label(label: &str, cx: &App) -> Div {
     div()
-        .text_size(px(12.5))
+        .text_size(text::CAPTION)
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(cx.theme().muted_foreground)
-        .child(text.to_uppercase())
+        .text_color(cx.theme().muted_foreground.opacity(0.85))
+        .child(label.to_uppercase())
 }
 
 fn spark_shade(color: Hsla, opacity: f32) -> Background {
@@ -121,14 +121,14 @@ fn telemetry_lane(lane: TelemetryLane<'_>, cx: &App) -> Div {
         .x(|point| point.0.clone())
         .y(|point| point.1 as f64)
         .stroke(color)
-        .fill(spark_shade(color, 0.24))
+        .fill(spark_shade(color, 0.32))
         .linear()
         .name(title)
         .y_domain(0., ceiling as f64)
         .y_padding(0., 0.)
         .x_axis(false)
         .y_axis(false)
-        .grid(false)
+        .grid(true)
         .tooltip_value(|_, _, value| rate(value as u64).into())
         .appear(false);
 
@@ -148,7 +148,7 @@ fn telemetry_lane(lane: TelemetryLane<'_>, cx: &App) -> Div {
                 )
                 .child(
                     data_text(format!("peak {}", rate(peak_rate)), cx)
-                        .text_size(px(12.5))
+                        .text_size(text::CAPTION)
                         .text_color(cx.theme().muted_foreground),
                 ),
         )
@@ -158,7 +158,7 @@ fn telemetry_lane(lane: TelemetryLane<'_>, cx: &App) -> Div {
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(16.))
+                        .text_size(px(15.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(color)
                         .child(arrow),
@@ -166,7 +166,7 @@ fn telemetry_lane(lane: TelemetryLane<'_>, cx: &App) -> Div {
                 .child(
                     data_text(number.to_owned(), cx)
                         .text_size(text::METRIC)
-                        .font_weight(FontWeight::SEMIBOLD),
+                        .font_weight(FontWeight::BOLD),
                 )
                 .child(
                     data_text(unit.to_owned(), cx)

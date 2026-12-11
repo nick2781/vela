@@ -153,7 +153,7 @@ fn card(cx: &App) -> Div {
         .border_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().group_box)
-        .shadow_sm()
+        .shadow_xs()
 }
 fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
