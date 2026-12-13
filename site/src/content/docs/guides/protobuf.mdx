@@ -1,0 +1,52 @@
+---
+title: Protobuf and gRPC Decoding
+description: Compile .proto source directories in pure Rust without protoc to decode gRPC and HTTP+Protobuf traffic and patch binary responses with YAML rules.
+---
+
+Vela's `vela.decoder.protobuf` built-in plugin compiles `.proto` source files directly in pure Rust (`protox` + `prost-reflect`) — no external `protoc` binary is required.
+
+## Configuration (`protobuf.yaml`)
+
+Schemas and endpoint mappings are stored in `protobuf.yaml` inside Vela's data directory and can be edited either in **Plugins → Protobuf Schemas** or via CLI:
+
+```yaml
+include_dirs:
+  - /path/to/my-repo/proto
+files: []
+mappings:
+  - id: user-get-profile
+    match:
+      path: "*/user.v1.UserService/GetProfile*"
+    request_type: user.v1.GetProfileRequest
+    response_type: user.v1.GetProfileResponse
+```
+
+- When `files` is empty, Vela automatically compiles all `*.proto` files discovered inside `include_dirs` (including relative imports).
+- For **gRPC** (`content-type: application/grpc*`), Vela unwraps the 5-byte length-prefixed gRPC frame (including gzip-compressed frames) and automatically resolves `/<package>.<Service>/<Method>` against compiled `service` definitions even without an explicit mapping.
+- For **HTTP+Protobuf** (`application/x-protobuf`, `application/protobuf`, or custom binary endpoints), add an explicit `mappings` entry to bind the URL/path matcher to fully qualified request/response message types.
+
+## CLI Workflow
+
+```bash
+vela plugin protobuf add-dir /path/to/proto --json
+vela plugin protobuf add-mapping \
+  --url "*/v1/user/profile*" \
+  --req user.v1.GetProfileRequest \
+  --res user.v1.GetProfileResponse \
+  --json
+vela plugin protobuf status --json
+```
+
+Decode an offline base64 or binary payload directly against your loaded schemas:
+
+```bash
+vela plugin protobuf decode --type user.v1.GetProfileResponse --base64 "CgR1XzQyEgROaWNrGAEgZA==" --json
+```
+
+Inspect decoded gRPC or Protobuf responses directly as pipeable JSON:
+
+```bash
+vela capture list --protocol grpc --json
+vela capture show 1 --format decoded
+vela capture show 1 --diff
+```

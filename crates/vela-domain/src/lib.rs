@@ -7,7 +7,9 @@ mod desktop;
 mod network;
 mod network_tools;
 mod observability;
+mod plugin;
 mod profile_editor;
+mod rules;
 pub use capture::*;
 pub use connection_details::{ConnectionFacet, ConnectionProtocol, ConnectionRow, ConnectionStart};
 pub use connection_search::{ConnectionQuery, ConnectionSearch};
@@ -16,7 +18,9 @@ pub use desktop::*;
 pub use network::*;
 pub use network_tools::*;
 pub use observability::*;
+pub use plugin::*;
 pub use profile_editor::*;
+pub use rules::*;
 use serde::{Deserialize, Serialize};
 
 pub const TELEMETRY_CAPACITY: usize = 300;
@@ -270,6 +274,7 @@ pub struct SettingsSnapshot {
     pub network_automation: NetworkAutomationSettings,
     pub active_automation_rule: Option<String>,
     pub login_item: LoginItemStatus,
+    pub plugins: PluginRegistrySnapshot,
     /// An error code or diagnostic; presentation is localized by the UI.
     pub error: Option<String>,
 }
@@ -306,6 +311,7 @@ impl Default for SettingsSnapshot {
             network_automation: NetworkAutomationSettings::default(),
             active_automation_rule: None,
             login_item: LoginItemStatus::Unavailable,
+            plugins: PluginRegistrySnapshot::default(),
             error: None,
         }
     }

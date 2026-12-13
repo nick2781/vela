@@ -1,0 +1,9 @@
+id = "ext.custom-header-decoder"
+name = "Custom Payload Decoder (Example)"
+version = "0.1.0"
+description = "Reference Python JSON-RPC plugin demonstrating payload decoding and response tagging."
+command = "python3"
+args = ["plugin.py"]
+hooks = ["decode_payload", "rewrite_response"]
+content_types = ["application/x-vela-custom"]
+timeout_ms = 2000

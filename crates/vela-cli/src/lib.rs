@@ -1,17 +1,20 @@
 //! AI-friendly CLI subcommands (`vela <status|route|capture|traffic|update> [--json]`).
 //!
 //! Talks to the running Vela desktop instance over its private Unix domain socket
-//! (`vela-ctl.sock`) without initializing GPUI or spawning a second Mihomo core.
+//! (`vela-ctl.sock`) without initializing GPUI or spawning a second routing engine.
 use anyhow::{Context as _, Result, bail};
+use base64::Engine as _;
 use clap::{Subcommand, ValueEnum};
 use semver::Version;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use std::path::Path;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use vela_runtime::ipc::{
     agent_skill_markdown, cli_install_status, control_socket_path, install_agent_skill,
     send_ipc_request, send_ipc_stream,
 };
+use vela_runtime::scaffold_external_plugin;
 
 const REPO_RELEASES_BASE: &str = "https://github.com/nick2781/vela/releases";
 
@@ -46,7 +49,17 @@ pub enum Command {
         #[command(subcommand)]
         action: TrafficCmd,
     },
-    /// Diagnose Vela desktop, Mihomo kernel, System Proxy/TUN, Capture, Root CA, and CLI health.
+    /// Manage declarative YAML Rule Packs for automated Request/Response Mock, Rewrite & JSON/Protobuf Patch.
+    Rules {
+        #[command(subcommand)]
+        action: RulesPackCmd,
+    },
+    /// Manage Vela plugins, capability modules, and Protobuf / RPC schema registries.
+    Plugin {
+        #[command(subcommand)]
+        action: PluginCmd,
+    },
+    /// Diagnose Vela desktop, routing engine, System Proxy/TUN, Capture, Root CA, and CLI health.
     Doctor,
     /// Install or print the Vela AI Agent Skill (`SKILL.md`) for Claude Code, Codex, Cursor, and Antigravity.
     Skill {
@@ -175,6 +188,30 @@ impl ToggleArg {
     }
 }
 
+#[derive(Clone, Copy, ValueEnum, Default)]
+pub enum ShowFormatArg {
+    #[default]
+    Summary,
+    Curl,
+    Fetch,
+    Python,
+    Raw,
+    Decoded,
+}
+
+impl ShowFormatArg {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Summary => "summary",
+            Self::Curl => "curl",
+            Self::Fetch => "fetch",
+            Self::Python => "python",
+            Self::Raw => "raw",
+            Self::Decoded => "decoded",
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub enum CaptureCmd {
     /// Start the HTTPS capture proxy.
@@ -188,7 +225,7 @@ pub enum CaptureCmd {
     },
     /// Stop the HTTPS capture proxy.
     Off,
-    /// Stream captured HTTP/HTTPS/SSE/WebSocket exchanges in real time (NDJSON with `--json`).
+    /// Stream captured HTTP/HTTPS/gRPC/SSE/WebSocket exchanges in real time (NDJSON with `--json`).
     Watch {
         #[arg(long)]
         host: Option<String>,
@@ -200,6 +237,21 @@ pub enum CaptureCmd {
         /// Filter by client app/process name or IP.
         #[arg(long)]
         process: Option<String>,
+        /// Unified filter bar query (e.g. `host:api.example.com status:5xx proto:grpc`).
+        #[arg(long)]
+        query: Option<String>,
+        /// Treat `--query` as a raw regular expression.
+        #[arg(long)]
+        regex: bool,
+        /// Filter by protocol tag (`grpc`, `protobuf`, `sse`, `ws`, `graphql`).
+        #[arg(long)]
+        protocol: Option<String>,
+        /// Filter by matched YAML rule pack or rule ID.
+        #[arg(long)]
+        rule: Option<String>,
+        /// Regular expression matched against request/response/decoded bodies.
+        #[arg(long)]
+        body_regex: Option<String>,
         /// Only emit SSE or WebSocket streaming exchanges.
         #[arg(long)]
         stream: bool,
@@ -210,7 +262,7 @@ pub enum CaptureCmd {
         #[arg(long)]
         count: Option<u64>,
     },
-    /// List captured HTTP/HTTPS/SSE/WebSocket exchanges.
+    /// List captured HTTP/HTTPS/gRPC/SSE/WebSocket exchanges.
     List {
         #[arg(long)]
         host: Option<String>,
@@ -226,6 +278,21 @@ pub enum CaptureCmd {
         /// Filter by client app/process name or source label.
         #[arg(long)]
         process: Option<String>,
+        /// Unified filter bar query (e.g. `host:api.example.com status:5xx proto:grpc`).
+        #[arg(long)]
+        query: Option<String>,
+        /// Treat `--query` as a raw regular expression.
+        #[arg(long)]
+        regex: bool,
+        /// Filter by protocol tag (`grpc`, `protobuf`, `sse`, `ws`, `graphql`).
+        #[arg(long)]
+        protocol: Option<String>,
+        /// Filter by matched YAML rule pack or rule ID.
+        #[arg(long)]
+        rule: Option<String>,
+        /// Regular expression matched against request/response/decoded bodies.
+        #[arg(long)]
+        body_regex: Option<String>,
         /// Only list SSE / WebSocket streaming exchanges.
         #[arg(long)]
         stream: bool,
@@ -243,12 +310,35 @@ pub enum CaptureCmd {
         /// Exact status code (e.g. `500`) or status class (`2xx`, `4xx`, `5xx`).
         #[arg(long)]
         status: Option<String>,
+        /// Unified filter bar query (e.g. `host:api.example.com status:200 proto:grpc`).
+        #[arg(long)]
+        query: Option<String>,
+        /// Treat `--query` as a raw regular expression.
+        #[arg(long)]
+        regex: bool,
+        /// Filter by protocol tag (`grpc`, `protobuf`, `sse`, `ws`, `graphql`).
+        #[arg(long)]
+        protocol: Option<String>,
+        /// Filter by matched YAML rule pack or rule ID.
+        #[arg(long)]
+        rule: Option<String>,
+        /// Regular expression matched against request/response/decoded bodies.
+        #[arg(long)]
+        body_regex: Option<String>,
         /// Maximum seconds to wait before timing out (default 30).
         #[arg(long, default_value_t = 30)]
         timeout: u64,
     },
-    /// Inspect full headers, body, cURL command, and SSE/WS frames for a captured exchange ID.
-    Show { id: u64 },
+    /// Inspect full headers, body, cURL/Fetch/Python, raw HTTP, decoded Protobuf, or rewrite diff for a capture ID.
+    Show {
+        id: u64,
+        /// Output format when printing human-readable output.
+        #[arg(long, value_enum, default_value_t = ShowFormatArg::Summary)]
+        format: ShowFormatArg,
+        /// Include Original vs Rewritten diff when the exchange was mutated by rules.
+        #[arg(long)]
+        diff: bool,
+    },
     /// Export a redacted incident diagnostic bundle (Markdown + matched rule + DNS) for a capture ID.
     Bundle { id: u64 },
     /// Replay a captured HTTP/HTTPS exchange and return the new response.
@@ -383,8 +473,156 @@ pub enum PolicyCmd {
 pub enum RuleCmd {
     /// Preview which routing rule matches a domain or IP.
     Test { target: String },
-    /// Add a quick Mihomo rule (e.g. "DOMAIN-SUFFIX,example.com,DIRECT") and reload.
+    /// Add a quick routing rule (e.g. "DOMAIN-SUFFIX,example.com,DIRECT") and reload.
     Add { rule: String },
+}
+
+#[derive(Subcommand)]
+pub enum RulesPackCmd {
+    /// List active YAML Rule Packs (persistent and ephemeral Agent packs).
+    List,
+    /// Print the raw YAML and metadata of a loaded Rule Pack.
+    Show { name: String },
+    /// Generate a starter YAML Rule Pack directly from a captured exchange ID.
+    FromCapture { id: u64 },
+    /// Validate syntax and regex matchers in a YAML Rule Pack file (or `-` for stdin).
+    Validate {
+        /// Path to the YAML rule pack file, or `-` to read from stdin.
+        file: String,
+    },
+    /// Dry-run a YAML Rule Pack against a synthetic request/response.
+    Test {
+        /// Path to the YAML rule pack file, or `-` to read from stdin.
+        file: String,
+        #[arg(short = 'X', long, default_value = "GET")]
+        method: String,
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        status: Option<u16>,
+        #[arg(long, default_value = "")]
+        body: String,
+        #[arg(long, default_value = "")]
+        response_body: String,
+    },
+    /// Apply a YAML Rule Pack (supports `-` for stdin and human `--ttl` like `15m`, `1h`, `300s`).
+    Apply {
+        /// Path to the YAML rule pack file, or `-` to read from stdin.
+        file: String,
+        /// Keep rule pack in memory only and auto-expire after `--ttl`.
+        #[arg(long)]
+        ephemeral: bool,
+        /// Time-to-live for ephemeral packs (e.g., `15m`, `1h`, `300s`, or seconds like `900`).
+        #[arg(long)]
+        ttl: Option<String>,
+    },
+    /// Enable a loaded Rule Pack by name.
+    Enable { name: String },
+    /// Disable a loaded Rule Pack by name.
+    Disable { name: String },
+    /// Remove a Rule Pack by name.
+    Remove { name: String },
+    /// Immediately clear all temporary Agent ephemeral Rule Packs.
+    ClearEphemeral,
+    /// Reload persistent YAML Rule Packs from disk.
+    Reload,
+}
+
+#[derive(Subcommand)]
+pub enum PluginCmd {
+    /// List all built-in capability modules, protocol decoders, and external JSON-RPC plugins.
+    List,
+    /// Inspect full details of a plugin (hooks, path, health, and Protobuf schemas).
+    Inspect { id: String },
+    /// Scaffold a new runnable external JSON-RPC plugin (`python`, `node`, or `sh`).
+    New {
+        /// Plugin slug name (e.g. `my-decoder`).
+        name: String,
+        /// Language template: `python`, `node`, or `sh`.
+        #[arg(long, default_value = "python")]
+        lang: String,
+        /// Parent directory where the plugin folder will be created (defaults to current dir).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Immediately install the scaffolded plugin into the running Vela instance.
+        #[arg(long)]
+        install: bool,
+        /// Use a symlink instead of copying when paired with `--install`.
+        #[arg(long)]
+        link: bool,
+    },
+    /// Install an external JSON-RPC plugin folder (must contain `plugin.toml`).
+    Install {
+        /// Path to the plugin directory.
+        path: PathBuf,
+        /// Symlink the directory for live development instead of copying.
+        #[arg(long)]
+        link: bool,
+    },
+    /// Remove an installed external plugin by ID (e.g. `ext.my-decoder`).
+    Remove { id: String },
+    /// Run a live JSON-RPC smoke test against an external plugin.
+    Test {
+        /// Plugin ID (e.g. `ext.my-decoder`).
+        id: String,
+        /// Hook method to invoke (`decode_payload`, `rewrite_request`, or `rewrite_response`).
+        #[arg(long, default_value = "decode_payload")]
+        method: String,
+        /// Optional JSON object string (or `@path/to/params.json`) passed as RPC params.
+        #[arg(long)]
+        input: Option<String>,
+    },
+    /// Enable a plugin by ID (e.g., `vela.routing`, `vela.rules.yaml`, `vela.decoder.protobuf`).
+    Enable { id: String },
+    /// Disable a plugin by ID.
+    Disable { id: String },
+    /// Reload all plugins, external manifests, and Protobuf schemas from disk.
+    Reload,
+    /// Configure Protobuf / RPC schema registry (`protobuf.yaml`).
+    Protobuf {
+        #[command(subcommand)]
+        action: ProtobufCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ProtobufCmd {
+    /// Show loaded `.proto` directories, services, message types, and endpoint mappings.
+    Status,
+    /// Apply and compile a `protobuf.yaml` configuration file (or `-` for stdin).
+    Apply { file: String },
+    /// Add a `.proto` source include directory and recompile.
+    AddDir { dir: PathBuf },
+    /// Remove a `.proto` source include directory and recompile.
+    RemoveDir { dir: PathBuf },
+    /// Add or update an HTTP/gRPC endpoint → Protobuf message type mapping.
+    AddMapping {
+        /// Unique mapping ID.
+        #[arg(long)]
+        id: Option<String>,
+        /// URL glob or `/regex/` pattern.
+        #[arg(long)]
+        url: String,
+        /// Optional HTTP method filter (e.g., `POST`).
+        #[arg(long)]
+        method: Option<String>,
+        /// Fully qualified request Protobuf message type.
+        #[arg(long)]
+        req: Option<String>,
+        /// Fully qualified response Protobuf message type.
+        #[arg(long)]
+        res: Option<String>,
+    },
+    /// Remove an endpoint mapping by ID.
+    RemoveMapping { id: String },
+    /// Decode a binary Protobuf/gRPC payload file, `-` (stdin), or base64 string using loaded schemas.
+    Decode {
+        /// Fully qualified Protobuf message type (omit for schema-less wire decode).
+        #[arg(long = "type")]
+        message_type: Option<String>,
+        /// File path, `-` for stdin, or raw base64 string.
+        input: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -413,6 +651,11 @@ pub fn run(command: Command, json_output: bool) -> Result<()> {
                     method,
                     status,
                     process,
+                    query,
+                    regex,
+                    protocol,
+                    rule,
+                    body_regex,
                     stream,
                     existing,
                     count,
@@ -423,6 +666,11 @@ pub fn run(command: Command, json_output: bool) -> Result<()> {
                 "method": method,
                 "status": status,
                 "process": process,
+                "query": query,
+                "regex": regex,
+                "protocol": protocol,
+                "rule": rule,
+                "body_regex": body_regex,
                 "stream": stream,
                 "existing": existing,
                 "count": count,
@@ -483,6 +731,15 @@ pub fn run(command: Command, json_output: bool) -> Result<()> {
                         if let Some(md) = data["markdown"].as_str() {
                             print!("{md}");
                         }
+                    } else if (op == "rules.show" || op == "rules.from_capture") && !json_output {
+                        if let Some(yaml) =
+                            data["raw_yaml"].as_str().or_else(|| data["yaml"].as_str())
+                        {
+                            print!("{yaml}");
+                            if !yaml.ends_with('\n') {
+                                println!();
+                            }
+                        }
                     } else if json_output {
                         println!("{}", serde_json::to_string_pretty(&data)?);
                     } else {
@@ -532,6 +789,68 @@ fn print_capture_watch_line(item: &Value) {
     );
 }
 
+fn read_text_arg(file: &str) -> Result<String> {
+    if file == "-" {
+        let mut buf = String::new();
+        std::io::stdin()
+            .read_to_string(&mut buf)
+            .context("failed to read from stdin")?;
+        Ok(buf)
+    } else {
+        std::fs::read_to_string(file).with_context(|| format!("failed to read {file}"))
+    }
+}
+
+fn read_bytes_or_base64_arg(input: &str) -> Result<Vec<u8>> {
+    if input == "-" {
+        let mut buf = Vec::new();
+        std::io::stdin()
+            .read_to_end(&mut buf)
+            .context("failed to read binary payload from stdin")?;
+        return Ok(buf);
+    }
+    let path = Path::new(input);
+    if path.exists() && path.is_file() {
+        return std::fs::read(path).with_context(|| format!("failed to read {}", path.display()));
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(input.trim())
+        .with_context(|| format!("`{input}` is neither an existing file nor valid base64"))
+}
+
+fn parse_duration_secs(raw: &str) -> Result<u64> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        bail!("duration cannot be empty");
+    }
+    if let Some(s) = trimmed.strip_suffix('s') {
+        return s
+            .parse::<u64>()
+            .with_context(|| format!("invalid duration `{raw}`"));
+    }
+    if let Some(m) = trimmed.strip_suffix('m') {
+        return m
+            .parse::<u64>()
+            .map(|v| v.saturating_mul(60))
+            .with_context(|| format!("invalid duration `{raw}`"));
+    }
+    if let Some(h) = trimmed.strip_suffix('h') {
+        return h
+            .parse::<u64>()
+            .map(|v| v.saturating_mul(3600))
+            .with_context(|| format!("invalid duration `{raw}`"));
+    }
+    if let Some(d) = trimmed.strip_suffix('d') {
+        return d
+            .parse::<u64>()
+            .map(|v| v.saturating_mul(86400))
+            .with_context(|| format!("invalid duration `{raw}`"));
+    }
+    trimmed.parse::<u64>().with_context(|| {
+        format!("invalid duration `{raw}` (use e.g. `15m`, `1h`, `300s`, or `900`)")
+    })
+}
+
 async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
     match command {
         Command::Update { check } => {
@@ -556,6 +875,43 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
         Command::Doctor => {
             let data = run_doctor().await;
             return Ok(("doctor".to_owned(), data));
+        }
+        Command::Plugin {
+            action:
+                PluginCmd::New {
+                    name,
+                    lang,
+                    dir,
+                    install,
+                    link,
+                },
+        } => {
+            let parent = match dir {
+                Some(d) => d,
+                None => std::env::current_dir().context("resolve current directory")?,
+            };
+            let created = scaffold_external_plugin(&parent, &name, &lang)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let mut installed = None;
+            if install {
+                let res = send_ipc_request(
+                    "plugin.install",
+                    json!({
+                        "path": created.to_string_lossy(),
+                        "link": link,
+                    }),
+                )
+                .await?;
+                installed = Some(res["installed"].clone());
+            }
+            return Ok((
+                "plugin.new".to_owned(),
+                json!({
+                    "created": created,
+                    "lang": lang,
+                    "installed": installed,
+                }),
+            ));
         }
         _ => {}
     }
@@ -599,6 +955,11 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                 action,
                 client_ip,
                 process,
+                query,
+                regex,
+                protocol,
+                rule,
+                body_regex,
                 stream,
                 limit,
             } => (
@@ -610,6 +971,11 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                     "action": action,
                     "client_ip": client_ip,
                     "process": process,
+                    "query": query,
+                    "regex": regex,
+                    "protocol": protocol,
+                    "rule": rule,
+                    "body_regex": body_regex,
                     "stream": stream,
                     "limit": limit,
                 }),
@@ -619,6 +985,11 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                 path,
                 method,
                 status,
+                query,
+                regex,
+                protocol,
+                rule,
+                body_regex,
                 timeout,
             } => (
                 "capture.wait",
@@ -627,10 +998,22 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                     "path": path,
                     "method": method,
                     "status": status,
+                    "query": query,
+                    "regex": regex,
+                    "protocol": protocol,
+                    "rule": rule,
+                    "body_regex": body_regex,
                     "timeout": timeout,
                 }),
             ),
-            CaptureCmd::Show { id } => ("capture.show", json!({ "id": id })),
+            CaptureCmd::Show { id, format, diff } => {
+                let mut data = send_ipc_request("capture.show", json!({ "id": id })).await?;
+                if let Some(obj) = data.as_object_mut() {
+                    obj.insert("_cli_format".into(), json!(format.as_str()));
+                    obj.insert("_cli_diff".into(), json!(diff));
+                }
+                return Ok(("capture.show".to_owned(), data));
+            }
             CaptureCmd::Bundle { id } => ("capture.bundle", json!({ "id": id })),
             CaptureCmd::Replay { id } => ("capture.replay", json!({ "id": id })),
             CaptureCmd::Compose {
@@ -746,6 +1129,153 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
             ),
             TrafficCmd::History { days } => ("history", json!({ "days": days })),
             TrafficCmd::Watch { .. } => unreachable!(),
+        },
+        Command::Rules { action } => match action {
+            RulesPackCmd::List => ("rules.list", json!({})),
+            RulesPackCmd::Show { name } => ("rules.show", json!({ "name": name })),
+            RulesPackCmd::FromCapture { id } => ("rules.from_capture", json!({ "id": id })),
+            RulesPackCmd::Validate { file } => {
+                let yaml = read_text_arg(&file)?;
+                ("rules.validate", json!({ "yaml": yaml }))
+            }
+            RulesPackCmd::Test {
+                file,
+                method,
+                url,
+                status,
+                body,
+                response_body,
+            } => {
+                let yaml = read_text_arg(&file)?;
+                (
+                    "rules.test",
+                    json!({
+                        "yaml": yaml,
+                        "input": {
+                            "method": method,
+                            "url": url,
+                            "status": status,
+                            "request_body": body,
+                            "response_body": response_body,
+                        }
+                    }),
+                )
+            }
+            RulesPackCmd::Apply {
+                file,
+                ephemeral,
+                ttl,
+            } => {
+                let yaml = read_text_arg(&file)?;
+                let ttl_secs = ttl.as_deref().map(parse_duration_secs).transpose()?;
+                (
+                    "rules.apply",
+                    json!({
+                        "yaml": yaml,
+                        "ephemeral": ephemeral,
+                        "ttl_secs": ttl_secs,
+                    }),
+                )
+            }
+            RulesPackCmd::Enable { name } => (
+                "rules.set_enabled",
+                json!({ "name": name, "enabled": true }),
+            ),
+            RulesPackCmd::Disable { name } => (
+                "rules.set_enabled",
+                json!({ "name": name, "enabled": false }),
+            ),
+            RulesPackCmd::Remove { name } => ("rules.remove", json!({ "name": name })),
+            RulesPackCmd::ClearEphemeral => ("rules.clear_ephemeral", json!({})),
+            RulesPackCmd::Reload => ("rules.reload", json!({})),
+        },
+        Command::Plugin { action } => match action {
+            PluginCmd::List => ("plugin.list", json!({})),
+            PluginCmd::Inspect { id } => ("plugin.inspect", json!({ "id": id })),
+            PluginCmd::New { .. } => unreachable!(),
+            PluginCmd::Install { path, link } => (
+                "plugin.install",
+                json!({ "path": path.to_string_lossy(), "link": link }),
+            ),
+            PluginCmd::Remove { id } => ("plugin.remove", json!({ "id": id })),
+            PluginCmd::Test { id, method, input } => {
+                let params_val = match input {
+                    Some(raw) => {
+                        let text = if let Some(path) = raw.strip_prefix('@') {
+                            std::fs::read_to_string(path)
+                                .with_context(|| format!("failed to read {path}"))?
+                        } else {
+                            raw
+                        };
+                        serde_json::from_str::<Value>(&text)
+                            .context("invalid JSON passed to --input")?
+                    }
+                    None => Value::Null,
+                };
+                if params_val.is_null() {
+                    ("plugin.test", json!({ "id": id, "method": method }))
+                } else {
+                    (
+                        "plugin.test",
+                        json!({ "id": id, "method": method, "params": params_val }),
+                    )
+                }
+            }
+            PluginCmd::Enable { id } => {
+                ("plugin.set_enabled", json!({ "id": id, "enabled": true }))
+            }
+            PluginCmd::Disable { id } => {
+                ("plugin.set_enabled", json!({ "id": id, "enabled": false }))
+            }
+            PluginCmd::Reload => ("plugin.reload", json!({})),
+            PluginCmd::Protobuf { action } => match action {
+                ProtobufCmd::Status => ("plugin.protobuf.status", json!({})),
+                ProtobufCmd::Apply { file } => {
+                    let yaml = read_text_arg(&file)?;
+                    ("plugin.protobuf.save", json!({ "yaml": yaml }))
+                }
+                ProtobufCmd::AddDir { dir } => (
+                    "plugin.protobuf.add_dir",
+                    json!({ "dir": dir.to_string_lossy() }),
+                ),
+                ProtobufCmd::RemoveDir { dir } => (
+                    "plugin.protobuf.remove_dir",
+                    json!({ "dir": dir.to_string_lossy() }),
+                ),
+                ProtobufCmd::AddMapping {
+                    id,
+                    url,
+                    method,
+                    req,
+                    res,
+                } => (
+                    "plugin.protobuf.add_mapping",
+                    json!({
+                        "id": id,
+                        "url": url,
+                        "method": method,
+                        "request_type": req,
+                        "response_type": res,
+                    }),
+                ),
+                ProtobufCmd::RemoveMapping { id } => {
+                    ("plugin.protobuf.remove_mapping", json!({ "id": id }))
+                }
+                ProtobufCmd::Decode {
+                    message_type,
+                    input,
+                } => {
+                    let raw = read_bytes_or_base64_arg(&input)?;
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
+                    (
+                        "plugin.protobuf.decode",
+                        json!({
+                            "message_type": message_type,
+                            "payload_base64": b64,
+                        }),
+                    )
+                }
+            },
         },
         Command::Update { .. } | Command::Doctor | Command::Skill { .. } => unreachable!(),
     };
@@ -1078,7 +1608,36 @@ fn print_human(op: &str, data: &Value) {
             }
         }
         "capture.show" | "capture.wait" => {
+            let fmt = data["_cli_format"].as_str().unwrap_or("summary");
+            let show_diff = data["_cli_diff"].as_bool().unwrap_or(false);
             let ex = &data["exchange"];
+            match fmt {
+                "curl" => {
+                    println!("{}", data["curl"].as_str().unwrap_or(""));
+                    return;
+                }
+                "fetch" => {
+                    println!("{}", data["fetch"].as_str().unwrap_or(""));
+                    return;
+                }
+                "python" => {
+                    println!("{}", data["python"].as_str().unwrap_or(""));
+                    return;
+                }
+                "raw" => {
+                    print!("{}", data["raw_http"].as_str().unwrap_or(""));
+                    return;
+                }
+                "decoded" => {
+                    let body = ex["decoded_response_body"]
+                        .as_str()
+                        .or_else(|| data["pretty_response_body"].as_str())
+                        .unwrap_or("");
+                    println!("{body}");
+                    return;
+                }
+                _ => {}
+            }
             println!(
                 "#{} {} {} -> {} ({} ms) [{}] ({})",
                 ex["id"].as_u64().unwrap_or(0),
@@ -1095,6 +1654,47 @@ fn print_human(op: &str, data: &Value) {
                     .or_else(|| ex["client_ip"].as_str())
                     .unwrap_or(""),
             );
+            if let Some(proto) = ex["protocol_tag"].as_str() {
+                let ty = ex["decoded_response_type"]
+                    .as_str()
+                    .or_else(|| ex["decoded_request_type"].as_str())
+                    .unwrap_or("wire-format");
+                println!("Protocol: {proto} ({ty})");
+            }
+            if let Some(hits) = ex["matched_rules"].as_array()
+                && !hits.is_empty()
+            {
+                println!("\n--- Matched Rules ({}) ---", hits.len());
+                for h in hits {
+                    println!(
+                        "[{}] {}/{}: {}",
+                        h["stage"].as_str().unwrap_or(""),
+                        h["pack"].as_str().unwrap_or(""),
+                        h["rule_id"].as_str().unwrap_or(""),
+                        h["summary"].as_str().unwrap_or(""),
+                    );
+                }
+            }
+            if show_diff {
+                if let Some(orig_req) = ex["original_request_body"].as_str() {
+                    println!("\n--- Request Body (Original) ---\n{orig_req}");
+                    println!(
+                        "\n--- Request Body (Rewritten) ---\n{}",
+                        data["pretty_request_body"].as_str().unwrap_or("")
+                    );
+                }
+                if let Some(orig_res) = ex["original_response_body"].as_str() {
+                    println!("\n--- Response Body (Original) ---\n{orig_res}");
+                    println!(
+                        "\n--- Response Body (Rewritten) ---\n{}",
+                        data["pretty_response_body"].as_str().unwrap_or("")
+                    );
+                }
+                if ex["original_request_body"].is_null() && ex["original_response_body"].is_null() {
+                    println!("\n(No rewrite diff recorded for this exchange)");
+                }
+                return;
+            }
             if let Some(headers) = ex["request_headers"].as_array()
                 && !headers.is_empty()
             {
@@ -1238,6 +1838,134 @@ fn print_human(op: &str, data: &Value) {
                 }
             }
         }
+        "rules.list" => {
+            if let Some(packs) = data["packs"].as_array() {
+                if packs.is_empty() {
+                    println!("No YAML rule packs loaded.");
+                } else {
+                    println!(
+                        "{:<22} {:<8} {:<14} {:<6} {:<6}",
+                        "PACK", "STATE", "SOURCE", "RULES", "HITS"
+                    );
+                    for p in packs {
+                        println!(
+                            "{:<22} {:<8} {:<14} {:<6} {:<6}",
+                            p["name"].as_str().unwrap_or(""),
+                            if p["enabled"].as_bool().unwrap_or(false) {
+                                "on"
+                            } else {
+                                "off"
+                            },
+                            p["source"].as_str().unwrap_or(""),
+                            p["rule_count"].as_u64().unwrap_or(0),
+                            p["hit_count"].as_u64().unwrap_or(0),
+                        );
+                    }
+                }
+            }
+        }
+        "plugin.list"
+        | "plugin.set_enabled"
+        | "plugin.reload"
+        | "plugin.protobuf.save"
+        | "plugin.protobuf.add_dir"
+        | "plugin.protobuf.remove_dir"
+        | "plugin.protobuf.add_mapping"
+        | "plugin.protobuf.remove_mapping" => {
+            if let Some(plugins) = data["plugins"].as_array() {
+                println!("{:<24} {:<18} {:<8} NAME", "ID", "KIND", "STATE");
+                for p in plugins {
+                    println!(
+                        "{:<24} {:<18} {:<8} {}",
+                        p["id"].as_str().unwrap_or(""),
+                        p["kind"].as_str().unwrap_or(""),
+                        if p["enabled"].as_bool().unwrap_or(false) {
+                            "on"
+                        } else {
+                            "off"
+                        },
+                        p["name"].as_str().unwrap_or(""),
+                    );
+                }
+            }
+            println!(
+                "Protobuf schemas: {} files · {} services · {} message types",
+                data["protobuf_loaded_files"].as_u64().unwrap_or(0),
+                data["protobuf_services"]
+                    .as_array()
+                    .map(|a| a.len())
+                    .unwrap_or(0),
+                data["protobuf_message_types"].as_u64().unwrap_or(0),
+            );
+            if let Some(err) = data["protobuf_error"].as_str() {
+                println!("Protobuf error: {err}");
+            }
+        }
+        "plugin.new" => {
+            println!(
+                "Scaffolded external plugin ({}) at {}",
+                data["lang"].as_str().unwrap_or("python"),
+                data["created"].as_str().unwrap_or(""),
+            );
+            if let Some(id) = data["installed"]["id"].as_str() {
+                println!("Installed and enabled as `{id}`.");
+            } else {
+                println!(
+                    "Run `vela plugin install {} --link` to activate it.",
+                    data["created"].as_str().unwrap_or("")
+                );
+            }
+        }
+        "plugin.install" => {
+            println!(
+                "Installed plugin `{}` ({})",
+                data["installed"]["id"].as_str().unwrap_or(""),
+                data["installed"]["name"].as_str().unwrap_or(""),
+            );
+        }
+        "plugin.remove" => {
+            println!(
+                "Removed plugin `{}`: {}",
+                data["id"].as_str().unwrap_or(""),
+                data["removed"].as_bool().unwrap_or(false),
+            );
+        }
+        "plugin.protobuf.status" => {
+            println!(
+                "Config: {}\nLoaded: {} files · {} services · {} messages",
+                data["config_path"].as_str().unwrap_or(""),
+                data["loaded_files"].as_u64().unwrap_or(0),
+                data["services"].as_array().map(|a| a.len()).unwrap_or(0),
+                data["message_types"].as_u64().unwrap_or(0),
+            );
+            if let Some(dirs) = data["config"]["include_dirs"].as_array()
+                && !dirs.is_empty()
+            {
+                println!("\nInclude Dirs:");
+                for d in dirs {
+                    println!("  - {}", d.as_str().unwrap_or(""));
+                }
+            }
+            if let Some(svcs) = data["services"].as_array()
+                && !svcs.is_empty()
+            {
+                println!("\nServices:");
+                for s in svcs {
+                    println!("  - {}", s.as_str().unwrap_or(""));
+                }
+            }
+            if let Some(err) = data["error"].as_str() {
+                println!("\nError: {err}");
+            }
+        }
+        "plugin.protobuf.decode" => {
+            println!(
+                "{}",
+                data["pretty_text"]
+                    .as_str()
+                    .unwrap_or_else(|| data["json"].as_str().unwrap_or(""))
+            );
+        }
         _ => {
             if let Ok(pretty) = serde_json::to_string_pretty(data) {
                 println!("{pretty}");
@@ -1284,5 +2012,15 @@ mod tests {
             "/Applications/Vela.app/Contents/MacOS/vela"
         )));
         assert!(!is_bundled_in_app(Path::new("/usr/local/bin/vela")));
+    }
+
+    #[test]
+    fn parses_human_readable_ttl_durations() {
+        assert_eq!(parse_duration_secs("300").ok(), Some(300));
+        assert_eq!(parse_duration_secs("300s").ok(), Some(300));
+        assert_eq!(parse_duration_secs("15m").ok(), Some(900));
+        assert_eq!(parse_duration_secs("2h").ok(), Some(7200));
+        assert_eq!(parse_duration_secs("1d").ok(), Some(86400));
+        assert!(parse_duration_secs("bad").is_err());
     }
 }

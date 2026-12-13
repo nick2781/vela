@@ -1,4 +1,4 @@
-use crate::VelaError;
+use crate::{RuleHitRecord, RulePackSummary, VelaError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -189,6 +189,24 @@ pub struct CapturedExchange {
     pub frames: Vec<StreamFrame>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_image_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matched_rules: Vec<RuleHitRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_request_body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_response_body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decoded_request_body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decoded_response_body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decoded_request_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decoded_response_type: Option<String>,
     pub note: Option<String>,
 }
 
@@ -274,11 +292,96 @@ impl CapturedExchange {
         out
     }
 
+    pub fn to_fetch(&self) -> String {
+        let mut headers = serde_json::Map::new();
+        for header in &self.request_headers {
+            let lower = header.name.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "host" | "content-length" | "proxy-connection" | "connection"
+            ) {
+                continue;
+            }
+            headers.insert(header.name.clone(), Value::String(header.value.clone()));
+        }
+        let mut opts = serde_json::Map::new();
+        opts.insert("method".into(), Value::String(self.method.clone()));
+        if !headers.is_empty() {
+            opts.insert("headers".into(), Value::Object(headers));
+        }
+        if !self.request_body.is_empty() {
+            opts.insert("body".into(), Value::String(self.request_body.clone()));
+        }
+        let opts_json = serde_json::to_string_pretty(&Value::Object(opts)).unwrap_or_default();
+        format!(
+            "const res = await fetch({}, {});\nconsole.log(res.status, await res.text());",
+            serde_json::to_string(&self.url).unwrap_or_else(|_| format!("\"{}\"", self.url)),
+            opts_json
+        )
+    }
+
+    pub fn to_python_requests(&self) -> String {
+        let mut out = String::from("import requests\n\n");
+        let mut headers = serde_json::Map::new();
+        for header in &self.request_headers {
+            let lower = header.name.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "host" | "content-length" | "proxy-connection" | "connection"
+            ) {
+                continue;
+            }
+            headers.insert(header.name.clone(), Value::String(header.value.clone()));
+        }
+        out.push_str(&format!(
+            "url = {}\n",
+            serde_json::to_string(&self.url).unwrap_or_else(|_| format!("\"{}\"", self.url))
+        ));
+        let has_headers = !headers.is_empty();
+        if has_headers {
+            out.push_str(&format!(
+                "headers = {}\n",
+                serde_json::to_string_pretty(&Value::Object(headers)).unwrap_or_default()
+            ));
+        }
+        if !self.request_body.is_empty() {
+            out.push_str(&format!(
+                "data = {}\n",
+                serde_json::to_string(&self.request_body).unwrap_or_default()
+            ));
+        }
+        let mut call_args = vec![
+            serde_json::to_string(&self.method).unwrap_or_else(|_| "\"GET\"".into()),
+            "url".into(),
+        ];
+        if has_headers {
+            call_args.push("headers=headers".into());
+        }
+        if !self.request_body.is_empty() {
+            call_args.push("data=data".into());
+        }
+        out.push_str(&format!(
+            "\nresponse = requests.request({})\nprint(response.status_code, response.text)",
+            call_args.join(", ")
+        ));
+        out
+    }
+
     pub fn formatted_request_body(&self) -> String {
+        if let Some(decoded) = self.decoded_request_body.as_deref()
+            && !decoded.trim().is_empty()
+        {
+            return pretty_body(decoded);
+        }
         pretty_body(&self.request_body)
     }
 
     pub fn formatted_response_body(&self) -> String {
+        if let Some(decoded) = self.decoded_response_body.as_deref()
+            && !decoded.trim().is_empty()
+        {
+            return pretty_body(decoded);
+        }
         pretty_body(&self.response_body)
     }
 }
@@ -638,6 +741,7 @@ pub struct CaptureSnapshot {
     pub config: CaptureConfig,
     pub exchanges: Vec<CapturedExchange>,
     pub pending_breakpoints: Vec<PendingBreakpoint>,
+    pub rule_packs: Vec<RulePackSummary>,
     pub total_captured: u64,
     pub last_error: Option<String>,
 }
@@ -1390,6 +1494,7 @@ pub fn import_har(raw_json: &str) -> Result<Vec<CapturedExchange>, VelaError> {
             frames,
             response_image_base64,
             note: Some("Imported from HAR".into()),
+            ..CapturedExchange::default()
         });
     }
     Ok(out)
@@ -1679,6 +1784,7 @@ mod tests {
             frames: Vec::new(),
             response_image_base64: None,
             note: None,
+            ..CapturedExchange::default()
         };
         let curl = ex.to_curl();
         assert!(curl.contains("curl -X POST 'https://api.example.com/v1/items'"));

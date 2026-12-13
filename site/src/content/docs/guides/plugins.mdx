@@ -1,0 +1,219 @@
+---
+title: Plugins and External Plugin Spec
+description: Understand Vela's unified Built-in and Custom Plugin model and follow the exact specification required to build, install, and test external JSON-RPC plugins.
+---
+
+Everything in Vela is modeled as a **Plugin**. Built-in capabilities (`Capture`, `Routing`, `Diagnostics`, `YAML Rule Packs`, `Protobuf / RPC Decoder`) and user-installed custom plugins share one lifecycle: enabling or disabling a plugin controls both its runtime pipeline behavior and its UI entry points.
+
+![Vela Plugins View](/assets/plugins-light.png)
+
+## Built-in Plugins
+
+| Plugin ID | Capability | UI Surface Controlled |
+| --- | --- | --- |
+| `vela.capture` | HTTPS/SSE/WS/gRPC MITM capture proxy, breakpoints, throttle | Core capture engine (`Capture`) |
+| `vela.routing` | Policy routing, System Proxy, TUN, DNS & profiles | `Policies`, `Rules`, `Profiles` |
+| `vela.diagnostics` | Egress IP/ASN audit, DNS stream, endpoint reachability | `Probe` |
+| `vela.rules.yaml` | Declarative YAML Rule Packs, JSON/Protobuf patch, Map Local mock | `Rewrite` |
+| `vela.decoder.protobuf` | Pure-Rust `.proto` compiler, gRPC & HTTP+Protobuf codec | `Protobuf Schemas` tab |
+
+---
+
+## External Plugin Specification (Rules to Follow)
+
+Any external plugin that follows the contract below can be installed into Vela (via **Plugins → Install Plugin…** or `vela plugin install`) and will execute live in the MITM traffic pipeline.
+
+### Rule 1: Directory Layout and `plugin.toml`
+
+Every external plugin must be a folder containing a valid `plugin.toml` manifest at its root (installed under `<vela-data-dir>/plugins/<dir>/` by copy or `--link` symlink):
+
+```text
+my-decoder/
+├── plugin.toml
+└── plugin.py
+```
+
+Required and optional `plugin.toml` fields:
+
+```toml
+id = "ext.my-decoder"
+name = "My Custom Decoder"
+version = "0.1.0"
+description = "Decodes custom binary frames and injects diagnostic headers"
+command = "python3"
+args = ["plugin.py"]
+hooks = ["decode_payload", "rewrite_request", "rewrite_response"]
+content_types = ["application/x-my-proto"]
+timeout_ms = 2000
+```
+
+| Field | Required | Contract |
+| --- | --- | --- |
+| `id` | Yes | Unique plugin identifier. If it does not start with `ext.`, Vela normalizes it to `ext.<id>`. |
+| `name` | Yes | Human-readable display name shown in UI and CLI. |
+| `version` | No | SemVer string (defaults to `"0.1.0"`). |
+| `description` | No | Short summary shown on the plugin card. |
+| `command` | Yes | Executable to spawn (e.g., `python3`, `node`, `sh`, or a compiled binary such as `./my-plugin`). |
+| `args` | No | Argument array passed to `command`. Process `CWD` is always the plugin folder. |
+| `hooks` | Yes | Non-empty subset of `"decode_payload"`, `"rewrite_request"`, `"rewrite_response"`. |
+| `content_types` | No | Case-insensitive substring filters for `decode_payload` (e.g., `["application/x-vela-custom"]`). Empty matches all content types. |
+| `timeout_ms` | No | Hard execution deadline in milliseconds (`100` to `30000`, default `2000`). Slow processes are killed automatically. |
+
+### Rule 2: JSON-RPC 2.0 Transport Over Stdin / Stdout
+
+Vela invokes external plugins out-of-process using **single-request JSON-RPC 2.0 over stdin/stdout**:
+
+1. **Input (`stdin`)**: Vela writes **one single-line JSON object** terminated by `\n` and closes stdin:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"decode_payload","params":{...}}
+```
+
+2. **Output (`stdout`)**: Your plugin MUST write **one single-line JSON object** terminated by `\n` to `stdout` and exit with code `0`:
+
+```json
+{"jsonrpc":"2.0","id":1,"result":{...}}
+```
+
+3. **No-op / Pass-through**: Return `"result": null` when a hook chooses not to decode or mutate the exchange.
+4. **Error reporting**: Return `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"reason"}}` or exit non-zero.
+5. **Stdout hygiene (critical)**: Never write `print(...)` or debug logs to `stdout` — `stdout` is strictly reserved for the JSON-RPC response line. Send all diagnostic logs to `stderr`.
+6. **Timeout safety**: Finish well inside `timeout_ms`. Vela enforces a hard kill timeout so a buggy plugin can never stall live network traffic.
+
+### Rule 3: Hook Method Contracts
+
+#### `decode_payload`
+
+Invoked when a plugin declares `"decode_payload"` and the payload matches `content_types`.
+
+**Request `params`**:
+
+```json
+{
+  "url": "https://api.example.com/custom/binary",
+  "method": "POST",
+  "direction": "response",
+  "content_type": "application/x-vela-custom",
+  "headers": [["content-type", "application/x-vela-custom"]],
+  "payload_base64": "ZW52PXN0YWdpbmc7ZmxhZz1vbg=="
+}
+```
+
+**Response `result`** (or `null` if not recognized):
+
+```json
+{
+  "protocol": "VelaCustom",
+  "message_type": "KeyValueFrame",
+  "json": {
+    "env": "staging",
+    "flag": "on"
+  }
+}
+```
+
+#### `rewrite_request`
+
+Invoked before forwarding a captured HTTP/HTTPS request upstream.
+
+**Request `params`**:
+
+```json
+{
+  "method": "POST",
+  "url": "https://api.example.com/v1/orders",
+  "headers": {"content-type": "application/json"},
+  "body_base64": "eyJpdGVtIjoiYm9vayJ9"
+}
+```
+
+**Response `result`** (all fields optional; return `null` to skip):
+
+```json
+{
+  "set_headers": {"X-Plugin-Trace": "enabled"},
+  "del_headers": ["X-Unwanted"],
+  "set_body_base64": "eyJpdGVtIjoiYm9vayIsInZpcCI6dHJ1ZX0="
+}
+```
+
+#### `rewrite_response`
+
+Invoked after receiving an upstream response and before delivering it to the client.
+
+**Request `params`**:
+
+```json
+{
+  "method": "POST",
+  "url": "https://api.example.com/custom/binary",
+  "status": 200,
+  "headers": {"content-type": "application/x-vela-custom"},
+  "body_base64": "ZW52PXN0YWdpbmc7ZmxhZz1vbg=="
+}
+```
+
+**Response `result`** (all fields optional; return `null` to skip):
+
+```json
+{
+  "set_status": 200,
+  "set_headers": {"X-Vela-Example-Plugin": "custom-header-decoder"},
+  "del_headers": ["Server"],
+  "set_body_base64": null
+}
+```
+
+## Minimal Runnable Python Plugin
+
+```python
+#!/usr/bin/env python3
+import base64
+import json
+import sys
+
+
+def main() -> None:
+    line = sys.stdin.readline().strip()
+    if not line:
+        return
+    req = json.loads(line)
+    method = req.get("method")
+    params = req.get("params") or {}
+    result = None
+
+    if method == "decode_payload":
+        raw = base64.b64decode(params.get("payload_base64", ""))
+        text = raw.decode("utf-8", errors="replace")
+        fields = dict(
+            pair.split("=", 1) for pair in text.split(";") if "=" in pair
+        )
+        result = {
+            "protocol": "VelaCustom",
+            "message_type": "KeyValueFrame",
+            "json": {"byte_length": len(raw), "fields": fields},
+        }
+    elif method == "rewrite_response":
+        result = {"set_headers": {"X-Vela-Example-Plugin": "custom-header-decoder"}}
+
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req.get("id", 1), "result": result}) + "\n")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+## Scaffold, Install, and Live Test
+
+Generate a runnable starter in Python, Node.js, or Shell, symlink it for live editing, and run a smoke test directly against Vela:
+
+```bash
+vela plugin new my-decoder --lang python --install --link --json
+vela plugin list --json
+vela plugin test ext.my-decoder --method decode_payload \
+  --input '{"content_type":"application/x-custom","payload_base64":"aGVsbG8="}' --json
+vela plugin disable ext.my-decoder --json
+vela plugin remove ext.my-decoder --json
+```
+
+See the complete runnable reference plugin inside the repository at `examples/plugins/custom-header-decoder/`.

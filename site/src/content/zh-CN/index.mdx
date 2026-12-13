@@ -1,0 +1,24 @@
+---
+title: Vela 文档
+description: 原生 macOS 流量分析与网络调试工具，支持 HTTPS/gRPC/Protobuf MITM 抓包、声明式 YAML 改写与 Mock、统一插件体系，以及完整 CLI 与 AI Agent 自动化控制。
+---
+
+Vela 是基于 Rust 与 GPUI 打造的原生 macOS 网络流量分析与调试工作台，融合了实时 HTTPS / gRPC / Protobuf / SSE / WebSocket 抓包分析、声明式 YAML 规则改写与 Mock、统一插件架构、策略分流能力，以及面向工程师和 AI Agent 的本地 CLI 控制面。
+
+![Vela 抓包与详情检视](/assets/capture-light.png)
+
+## 核心能力
+
+- **抓包与 MITM 调试**：解密并检视 macOS 本机应用、局域网移动设备及 iOS 模拟器的 HTTPS、HTTP/2、gRPC、Protobuf、GraphQL、SSE 与 WebSocket 流量。
+- **声明式 YAML 改写与 Mock**：自动化注入请求头、改写响应内容、对 JSON 与二进制 Protobuf 执行 RFC 7396 `json_patch` 补丁、配置 Map Local 短路 Mock，支持持久化规则包和带 TTL 的 Agent 临时规则包。
+- **统一内置与自定义插件体系**：一切皆插件。内置能力（抓包、分流、探测、YAML 改写、Protobuf 解码）与用户安装的自定义 JSON-RPC 插件采用统一生命周期，支持 Python、Node.js、Go、Rust、Shell 等任意语言扩展。
+- **策略分流与网络诊断**：支持规则 / 全局 / 直连模式，兼容 System Proxy 与 TUN 模式同时开启，内置忽略列表、网络自动化联动、实时 DNS 流与连通性探测。
+- **GUI 与 CLI 统一 Runtime**：桌面端与 `vela` CLI 共用同一个 `vela-runtime` 内核（经 `vela-ctl.sock` 通信），全面支持 `--json` 与 NDJSON 流式输出。
+
+## 文档导航
+
+- [快速开始](/zh-CN/quick-start/) — 安装 Vela、信任本地根证书、完成首次抓包与 YAML 改写。
+- [抓包与 MITM](/zh-CN/guides/capture/) — 统一搜索与正则过滤、断点、限速、重放、构造请求及移动端调试。
+- [声明式 YAML 改写与 Mock](/zh-CN/guides/rewrite/) — YAML 规则包语法、Protobuf 二进制 `json_patch` 与临时 TTL 规则包。
+- [插件体系与外部插件规范](/zh-CN/guides/plugins/) — 外部插件接入规则（目录结构、`plugin.toml`、JSON-RPC 2.0 协议、Hook 契约与约束）。
+- [CLI 与 AI Agent 参考](/zh-CN/reference/cli/) — 完整的 `vela` 命令行参考与 Agent Skill 接入方式。

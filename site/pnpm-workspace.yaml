@@ -1,0 +1,21 @@
+# Declines install scripts for esbuild and sharp (they ship prebuilds),
+# clearing pnpm's build-scripts gate. Adding a package here lets it run scripts.
+packages: []
+supportedArchitectures:
+  cpu:
+    - current
+    - wasm32
+allowBuilds: # pnpm 11
+  esbuild: false
+  sharp: false
+  workerd: false
+ignoredBuiltDependencies: # pnpm 10
+  - esbuild
+  - sharp
+  - workerd
+overrides:
+  "cross-spawn@>=7.0.0 <7.1.1": "^7.1.2"
+  "css-what@<8.1.0": "^8.1.0"
+  "undici@>=7.0.0 <7.30.1": "^7.30.5"
+  "undici@>=8.0.0 <8.12.2": "^8.14.1"
+  "ws@>=8.0.0 <8.23.0": "^8.23.0"

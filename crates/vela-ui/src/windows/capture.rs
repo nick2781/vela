@@ -12,23 +12,21 @@ use gpui_kit::{
         ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
         input::{Editor, EditorState, Input, InputEvent, InputState},
-        resizable::{h_resizable, resizable_panel},
+        menu::{DropdownMenu, PopupMenuItem},
+        resizable::{h_resizable, resizable_panel, v_resizable},
         switch::Switch,
     },
     prelude::FluentBuilder as _,
     *,
 };
-use std::{
-    collections::{BTreeSet, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashSet, sync::Arc};
 use vela_domain::{
     BreakpointDecision, BreakpointPhase, BreakpointRule, CaptureAction, CaptureConfig,
-    CaptureRuleBundle, CapturedExchange, ComposeRequest, DiffEntry, DiffKind, JsonValueKind,
-    MockRule, PendingBreakpoint, RewriteKind, RewriteRule, SimulatorDevice, StreamKind,
-    ThrottleConfig, ThrottlePreset, build_incident_bundle, decode_base64, diff_exchanges,
-    flatten_json_tree, format_headers_text, parse_form_fields, parse_headers_text,
-    parse_request_cookies, parse_response_cookies, redact_body, redact_header_value, redact_url,
+    CapturedExchange, ComposeRequest, DiffEntry, DiffKind, JsonValueKind, PendingBreakpoint,
+    RuleHitStage, SimulatorDevice, StreamKind, ThrottleConfig, ThrottlePreset,
+    build_incident_bundle, decode_base64, diff_exchanges, flatten_json_tree, format_headers_text,
+    parse_form_fields, parse_headers_text, parse_request_cookies, parse_response_cookies,
+    redact_body, redact_header_value, redact_url,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -37,18 +35,23 @@ enum CaptureTab {
     Requests,
     Breakpoints,
     MobileCa,
-    RewriteMock,
     Throttle,
 }
 
 impl CaptureTab {
-    const ALL: [(Self, Text); 5] = [
+    const ALL: [(Self, Text); 4] = [
         (Self::Requests, Text::CaptureRequestsTab),
         (Self::Breakpoints, Text::BreakpointsTab),
         (Self::MobileCa, Text::MobileCaTab),
-        (Self::RewriteMock, Text::RewriteMockTab),
         (Self::Throttle, Text::ThrottleTab),
     ];
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SplitLayout {
+    #[default]
+    Bottom,
+    Side,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -67,6 +70,7 @@ enum InspectorTab {
 enum ActionFilter {
     #[default]
     All,
+    Protobuf,
     Stream,
     Mitm,
     Mocked,
@@ -75,8 +79,9 @@ enum ActionFilter {
 }
 
 impl ActionFilter {
-    const ALL: [(Self, &'static str); 6] = [
+    const ALL: [(Self, &'static str); 7] = [
         (Self::All, "All"),
+        (Self::Protobuf, "Proto / RPC"),
         (Self::Stream, "SSE / WS"),
         (Self::Mitm, "MITM"),
         (Self::Mocked, "Mock"),
@@ -87,6 +92,7 @@ impl ActionFilter {
     fn matches(self, ex: &CapturedExchange) -> bool {
         match self {
             Self::All => true,
+            Self::Protobuf => ex.protocol_tag.is_some(),
             Self::Stream => ex.is_stream(),
             Self::Mitm => ex.action == CaptureAction::Mitm,
             Self::Mocked => ex.action == CaptureAction::Mocked,
@@ -97,14 +103,6 @@ impl ActionFilter {
             ),
         }
     }
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum RewriteDraftKind {
-    #[default]
-    SetResponseHeader,
-    SetRequestHeader,
-    Redirect,
 }
 
 struct CaptureInputs {
@@ -120,14 +118,8 @@ struct CaptureInputs {
     bp_edit_url: Entity<InputState>,
     bp_edit_headers: Entity<EditorState>,
     bp_edit_body: Entity<EditorState>,
-    rule_group: Entity<InputState>,
     listen_port: Entity<InputState>,
     mitm_host: Entity<InputState>,
-    mock_pattern: Entity<InputState>,
-    mock_body: Entity<InputState>,
-    rw_pattern: Entity<InputState>,
-    rw_name: Entity<InputState>,
-    rw_value: Entity<InputState>,
     throttle_ip: Entity<InputState>,
     locale: Locale,
 }
@@ -136,8 +128,11 @@ pub(super) struct CaptureView {
     stores: AppStores,
     show_capture_toggle: bool,
     tab: CaptureTab,
+    split_layout: SplitLayout,
     inspector_tab: InspectorTab,
     action_filter: ActionFilter,
+    regex_filter: bool,
+    show_rewrite_diff: bool,
     selected_id: Option<u64>,
     diff_target_id: Option<u64>,
     url_expanded: bool,
@@ -147,7 +142,6 @@ pub(super) struct CaptureView {
     bp_break_request: bool,
     bp_break_response: bool,
     loaded_bp_id: Option<u64>,
-    rw_kind: RewriteDraftKind,
     inputs: Option<CaptureInputs>,
     exporting: bool,
     replaying: bool,
@@ -171,13 +165,49 @@ impl CaptureView {
             cx.observe(&stores.capture, |_, _, cx| cx.notify()),
             cx.observe(&stores.settings, |_, _, cx| cx.notify()),
         ];
+        let is_mock = stores.settings.read(cx).snapshot.mock;
+        let initial_tab = if is_mock {
+            match std::env::var("VELA_MOCK_CAPTURE_TAB").as_deref() {
+                Ok("breakpoints") => CaptureTab::Breakpoints,
+                Ok("mobile") => CaptureTab::MobileCa,
+                Ok("throttle") => CaptureTab::Throttle,
+                _ => CaptureTab::Requests,
+            }
+        } else {
+            CaptureTab::Requests
+        };
+        let initial_layout = if is_mock {
+            match std::env::var("VELA_MOCK_CAPTURE_LAYOUT").as_deref() {
+                Ok("side") => SplitLayout::Side,
+                _ => SplitLayout::Bottom,
+            }
+        } else {
+            SplitLayout::Bottom
+        };
+        let (initial_selected_id, initial_inspector_tab) =
+            if is_mock && std::env::var("VELA_MOCK_CAPTURE_SELECT").as_deref() == Ok("proto") {
+                let proto_id = stores
+                    .capture
+                    .read(cx)
+                    .0
+                    .exchanges
+                    .iter()
+                    .find(|ex| ex.protocol_tag.is_some())
+                    .map(|ex| ex.id);
+                (proto_id, InspectorTab::ResponseBody)
+            } else {
+                (None, InspectorTab::Headers)
+            };
         Self {
             stores,
             show_capture_toggle,
-            tab: CaptureTab::Requests,
-            inspector_tab: InspectorTab::Headers,
+            tab: initial_tab,
+            split_layout: initial_layout,
+            inspector_tab: initial_inspector_tab,
             action_filter: ActionFilter::All,
-            selected_id: None,
+            regex_filter: false,
+            show_rewrite_diff: false,
+            selected_id: initial_selected_id,
             diff_target_id: None,
             url_expanded: false,
             privacy_mode: false,
@@ -186,7 +216,6 @@ impl CaptureView {
             bp_break_request: true,
             bp_break_response: false,
             loaded_bp_id: None,
-            rw_kind: RewriteDraftKind::SetResponseHeader,
             inputs: None,
             exporting: false,
             replaying: false,
@@ -221,14 +250,8 @@ impl CaptureView {
             let bp_method = make(cx);
             let bp_edit_status = make(cx);
             let bp_edit_url = make(cx);
-            let rule_group = make(cx);
             let listen_port = make(cx);
             let mitm_host = make(cx);
-            let mock_pattern = make(cx);
-            let mock_body = make(cx);
-            let rw_pattern = make(cx);
-            let rw_name = make(cx);
-            let rw_value = make(cx);
             let throttle_ip = make(cx);
             let compose_headers = cx.new(|cx| EditorState::new(window, cx));
             self._subscriptions.push(cx.subscribe(
@@ -274,14 +297,8 @@ impl CaptureView {
                 bp_edit_url,
                 bp_edit_headers,
                 bp_edit_body,
-                rule_group,
                 listen_port,
                 mitm_host,
-                mock_pattern,
-                mock_body,
-                rw_pattern,
-                rw_name,
-                rw_value,
                 throttle_ip,
                 locale: Locale::En,
             });
@@ -307,21 +324,6 @@ impl CaptureView {
         inputs.mitm_host.update(cx, |s, cx| {
             s.set_placeholder(t(locale, Text::MitmHostPlaceholder), window, cx)
         });
-        inputs.mock_pattern.update(cx, |s, cx| {
-            s.set_placeholder(t(locale, Text::UrlPatternPlaceholder), window, cx)
-        });
-        inputs.mock_body.update(cx, |s, cx| {
-            s.set_placeholder(t(locale, Text::MockBodyPlaceholder), window, cx)
-        });
-        inputs.rw_pattern.update(cx, |s, cx| {
-            s.set_placeholder(t(locale, Text::UrlPatternPlaceholder), window, cx)
-        });
-        inputs.rw_name.update(cx, |s, cx| {
-            s.set_placeholder(t(locale, Text::HeaderNamePlaceholder), window, cx)
-        });
-        inputs.rw_value.update(cx, |s, cx| {
-            s.set_placeholder(t(locale, Text::HeaderValuePlaceholder), window, cx)
-        });
         inputs.throttle_ip.update(cx, |s, cx| {
             s.set_placeholder(t(locale, Text::TargetDeviceIpPlaceholder), window, cx)
         });
@@ -342,9 +344,6 @@ impl CaptureView {
             .update(cx, |s, cx| s.set_placeholder("*/v1/checkout*", window, cx));
         inputs.bp_method.update(cx, |s, cx| {
             s.set_placeholder("Method (optional)", window, cx)
-        });
-        inputs.rule_group.update(cx, |s, cx| {
-            s.set_placeholder(t(locale, Text::RuleGroupPlaceholder), window, cx)
         });
     }
 
@@ -379,77 +378,6 @@ impl CaptureView {
                     cx.notify();
                 }
             });
-        })
-        .detach();
-    }
-
-    fn export_rules_json(&mut self, cfg: CaptureConfig, cx: &mut Context<Self>) {
-        let target = cx.prompt_for_new_path(std::path::Path::new("."), Some("vela-rules.json"));
-        let runtime = self.stores.runtime.clone();
-        let bundle = CaptureRuleBundle {
-            version: 1,
-            mock_rules: cfg.mock_rules,
-            rewrite_rules: cfg.rewrite_rules,
-            breakpoints: cfg.breakpoints,
-        };
-        cx.spawn(async move |view, cx| {
-            let result = match target.await {
-                Ok(Ok(Some(path))) => Some(
-                    runtime
-                        .export_rule_bundle(path, bundle)
-                        .await
-                        .map(|()| "Capture rules exported as JSON.".to_owned())
-                        .map_err(|e| e.to_string()),
-                ),
-                _ => None,
-            };
-            let _ = view.update(cx, |view, cx| {
-                if result.is_some() {
-                    view.status_note = result;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn import_rules_json(&mut self, mut cfg: CaptureConfig, cx: &mut Context<Self>) {
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Select a Vela rules JSON file".into()),
-        });
-        let runtime = self.stores.runtime.clone();
-        let stores = self.stores.clone();
-        cx.spawn(async move |view, cx| {
-            let result = match prompt.await {
-                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
-                    Some(path) => Some(runtime.import_rule_bundle(path).await),
-                    None => None,
-                },
-                _ => None,
-            };
-            if let Some(res) = result {
-                let _ = view.update(cx, |view, cx| {
-                    match res {
-                        Ok(bundle) => {
-                            let added = bundle.mock_rules.len()
-                                + bundle.rewrite_rules.len()
-                                + bundle.breakpoints.len();
-                            cfg.mock_rules.extend(bundle.mock_rules);
-                            cfg.rewrite_rules.extend(bundle.rewrite_rules);
-                            cfg.breakpoints.extend(bundle.breakpoints);
-                            stores.update_capture_config(cfg, cx);
-                            view.status_note = Some(Ok(format!("Imported {added} capture rules.")));
-                        }
-                        Err(err) => {
-                            view.status_note = Some(Err(err.to_string()));
-                        }
-                    }
-                    cx.notify();
-                });
-            }
         })
         .detach();
     }
@@ -535,29 +463,19 @@ impl CaptureView {
         .detach();
     }
 
-    fn prefill_mock(
+    fn open_yaml_rule_from_exchange(
         &mut self,
         exchange: &CapturedExchange,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let path_only = exchange.path.split('?').next().unwrap_or(&exchange.path);
-        let pattern = format!("*{}{}*", exchange.host, path_only);
-        let body = if exchange.response_body.trim().is_empty() {
-            r#"{"ok":true}"#.to_owned()
-        } else {
-            exchange.response_body.clone()
-        };
-        if let Some(inputs) = &self.inputs {
-            inputs
-                .mock_pattern
-                .update(cx, |s, cx| s.set_value(pattern, window, cx));
-            inputs
-                .mock_body
-                .update(cx, |s, cx| s.set_value(body, window, cx));
-        }
-        self.tab = CaptureTab::RewriteMock;
-        cx.notify();
+        let yaml = vela_runtime::exchange_to_yaml_pack(exchange);
+        self.stores.open_yaml_draft(yaml, cx);
+    }
+
+    fn save_filter_as_yaml_rule(&mut self, query: String, cx: &mut Context<Self>) {
+        let yaml =
+            vela_runtime::filter_bar_to_yaml_pack(&query, self.regex_filter, "capture-filter-pack");
+        self.stores.open_yaml_draft(yaml, cx);
     }
 
     fn install_mac_ca(&mut self, cx: &mut Context<Self>) {
@@ -843,6 +761,43 @@ impl Render for CaptureView {
                                     )
                                 },
                             )
+                            .when(self.tab == CaptureTab::Requests, |r| {
+                                let (bottom_lbl, side_lbl) = match locale {
+                                    Locale::ZhCn => ("上下", "左右"),
+                                    Locale::En => ("Bottom", "Side"),
+                                };
+                                r.child(
+                                    segment_group(cx)
+                                        .child(
+                                            segment_tab(
+                                                "capture-layout-bottom",
+                                                bottom_lbl,
+                                                self.split_layout == SplitLayout::Bottom,
+                                                cx,
+                                            )
+                                            .on_click(
+                                                cx.listener(|view, _, _, cx| {
+                                                    view.split_layout = SplitLayout::Bottom;
+                                                    cx.notify();
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            segment_tab(
+                                                "capture-layout-side",
+                                                side_lbl,
+                                                self.split_layout == SplitLayout::Side,
+                                                cx,
+                                            )
+                                            .on_click(
+                                                cx.listener(|view, _, _, cx| {
+                                                    view.split_layout = SplitLayout::Side;
+                                                    cx.notify();
+                                                }),
+                                            ),
+                                        ),
+                                )
+                            })
                             .child(
                                 row()
                                     .gap_1()
@@ -936,9 +891,6 @@ impl Render for CaptureView {
                 .render_breakpoints(&snap, locale, window, cx)
                 .into_any_element(),
             CaptureTab::MobileCa => self.render_mobile_ca(&snap, locale, cx).into_any_element(),
-            CaptureTab::RewriteMock => self
-                .render_rewrite_mock(&snap, locale, cx)
-                .into_any_element(),
             CaptureTab::Throttle => self.render_throttle(&snap, locale, cx).into_any_element(),
         };
 
@@ -1002,25 +954,29 @@ impl CaptureView {
         }
 
         let search_input = self.inputs.as_ref().map(|i| i.search.clone());
-        let query = search_input
+        let raw_query = search_input
             .as_ref()
-            .map(|input| input.read(cx).value().trim().to_ascii_lowercase())
+            .map(|input| input.read(cx).value().trim().to_owned())
             .unwrap_or_default();
 
+        let mut filter_error: Option<String> = None;
         let filtered: Vec<&CapturedExchange> = snap
             .exchanges
             .iter()
             .filter(|ex| self.action_filter.matches(ex))
             .filter(|ex| {
-                if query.is_empty() {
+                if raw_query.is_empty() {
                     return true;
                 }
-                ex.url.to_ascii_lowercase().contains(&query)
-                    || ex.host.to_ascii_lowercase().contains(&query)
-                    || ex.method.to_ascii_lowercase().contains(&query)
-                    || ex.client_ip.to_ascii_lowercase().contains(&query)
-                    || ex.source_label().to_ascii_lowercase().contains(&query)
-                    || ex.status.is_some_and(|s| s.to_string().contains(&query))
+                match vela_runtime::matches_capture_filter(ex, &raw_query, self.regex_filter) {
+                    Ok(matched) => matched,
+                    Err(err) => {
+                        if filter_error.is_none() {
+                            filter_error = Some(err.to_string());
+                        }
+                        false
+                    }
+                }
             })
             .collect();
 
@@ -1086,63 +1042,162 @@ impl CaptureView {
             );
         }
 
-        let left_toolbar = column()
-            .flex_none()
-            .w_full()
-            .px_3p5()
-            .py_2p5()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .when_some(search_input, |col, input| {
-                col.child(Input::new(&input).small().cleanable(true))
-            })
-            .child(filter_pills);
+        let is_bottom = self.split_layout == SplitLayout::Bottom;
+        let query_for_rule = raw_query.clone();
+        let can_save_as_rule = !raw_query.is_empty() && filter_error.is_none();
+        let save_rule_label = match locale {
+            Locale::ZhCn => "存为规则",
+            Locale::En => "Save as Rule",
+        };
+        let search_row = search_input.map(|input| {
+            row()
+                .when(is_bottom, |r| r.flex_1().min_w(px(260.)))
+                .when(!is_bottom, |r| r.w_full())
+                .gap_1p5()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&input).small().cleanable(true)),
+                )
+                .child(
+                    Button::new("capture-regex-toggle")
+                        .small()
+                        .when(self.regex_filter, |b| b.primary())
+                        .when(!self.regex_filter, |b| b.outline())
+                        .rounded(radius::CONTROL)
+                        .label(".*")
+                        .tooltip(
+                            "Regex & structured filter (e.g. method:POST status:5xx host:api.*)",
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.regex_filter = !view.regex_filter;
+                            cx.notify();
+                        })),
+                )
+                .when(can_save_as_rule, |r| {
+                    r.child(
+                        Button::new("capture-save-as-rule")
+                            .small()
+                            .outline()
+                            .rounded(radius::CONTROL)
+                            .icon(IconName::Plus)
+                            .label(save_rule_label)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.save_filter_as_yaml_rule(query_for_rule.clone(), cx);
+                            })),
+                    )
+                })
+        });
 
-        let table_header = row()
-            .flex_none()
-            .w_full()
-            .h(height::TABLE_HEADER)
-            .pl(px(15.))
-            .pr_3p5()
-            .gap_2p5()
-            .items_center()
-            .bg(theme.muted.opacity(0.45))
-            .border_b_1()
-            .border_color(theme.border)
-            .text_size(text::CAPTION)
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.muted_foreground)
-            .child(
-                div()
-                    .w(px(40.))
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .child(t(locale, Text::StatusLabel)),
-            )
-            .child(
-                div()
-                    .w(px(62.))
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .child(t(locale, Text::MethodColumn)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(t(locale, Text::HostPathColumn)),
-            )
-            .child(
-                div()
-                    .w(px(62.))
-                    .flex_none()
-                    .text_right()
-                    .whitespace_nowrap()
-                    .child(t(locale, Text::TimeColumn)),
-            );
+        let left_toolbar = if is_bottom {
+            column()
+                .flex_none()
+                .w_full()
+                .px_3p5()
+                .py_2()
+                .gap_1p5()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    row()
+                        .w_full()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2p5()
+                        .when_some(search_row, |r, el| r.child(el))
+                        .child(filter_pills),
+                )
+                .when_some(filter_error, |col, err| col.child(error_text(err, cx)))
+        } else {
+            column()
+                .flex_none()
+                .w_full()
+                .px_3p5()
+                .py_2p5()
+                .gap_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .when_some(search_row, |col, el| col.child(el))
+                .when_some(filter_error, |col, err| col.child(error_text(err, cx)))
+                .child(filter_pills)
+        };
+
+        let table_header =
+            if is_bottom {
+                Some(
+                    row()
+                        .flex_none()
+                        .w_full()
+                        .h(height::TABLE_HEADER)
+                        .pl(px(15.))
+                        .pr_3p5()
+                        .gap_2p5()
+                        .items_center()
+                        .bg(theme.muted.opacity(0.45))
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .text_size(text::CAPTION)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            div()
+                                .w(px(46.))
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .child(t(locale, Text::StatusLabel)),
+                        )
+                        .child(
+                            div()
+                                .w(px(62.))
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .child(t(locale, Text::MethodColumn)),
+                        )
+                        .child(div().w(px(76.)).flex_none().whitespace_nowrap().child(
+                            match locale {
+                                Locale::ZhCn => "协议",
+                                Locale::En => "Protocol",
+                            },
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(t(locale, Text::HostPathColumn)),
+                        )
+                        .child(div().w(px(110.)).flex_none().whitespace_nowrap().child(
+                            match locale {
+                                Locale::ZhCn => "进程",
+                                Locale::En => "Process",
+                            },
+                        ))
+                        .child(
+                            div()
+                                .w(px(74.))
+                                .flex_none()
+                                .text_right()
+                                .whitespace_nowrap()
+                                .child(match locale {
+                                    Locale::ZhCn => "大小",
+                                    Locale::En => "Size",
+                                }),
+                        )
+                        .child(
+                            div()
+                                .w(px(66.))
+                                .flex_none()
+                                .text_right()
+                                .whitespace_nowrap()
+                                .child(t(locale, Text::TimeColumn)),
+                        ),
+                )
+            } else {
+                None
+            };
 
         let mut rows_col = column()
             .id("capture-exchange-list")
@@ -1175,8 +1230,31 @@ impl CaptureView {
                 } else {
                     theme.transparent
                 };
+                let url_display = if self.privacy_mode {
+                    redact_url(&format!("{}{}", ex.host, ex.path))
+                } else {
+                    format!("{}{}", ex.host, ex.path)
+                };
+                let size_text = bytes(ex.response_bytes as u64);
+                let gql_op = ex.graphql_operation();
+                let (proto_label, proto_color, proto_tinted): (String, Hsla, bool) =
+                    if let Some(proto) = ex.protocol_tag.as_deref() {
+                        (proto.to_owned(), theme.chart_2, true)
+                    } else if ex.stream_kind != StreamKind::None {
+                        (ex.stream_kind.label().to_owned(), theme.primary, true)
+                    } else if gql_op.is_some() {
+                        ("GraphQL".to_owned(), theme.warning, true)
+                    } else if ex.method.eq_ignore_ascii_case("CONNECT")
+                        || ex.action == CaptureAction::Tunnel
+                    {
+                        ("TLS".to_owned(), theme.muted_foreground, false)
+                    } else if ex.url.starts_with("https://") {
+                        ("HTTPS".to_owned(), theme.muted_foreground, false)
+                    } else {
+                        ("HTTP".to_owned(), theme.muted_foreground, false)
+                    };
 
-                rows_col = rows_col.child(
+                let row_el = if is_bottom {
                     row()
                         .id(("capture-row", ex.id))
                         .w_full()
@@ -1220,7 +1298,7 @@ impl CaptureView {
                                             .unwrap_or_else(|| "—".into()),
                                         cx,
                                     )
-                                    .w(px(40.))
+                                    .w(px(46.))
                                     .flex_none()
                                     .whitespace_nowrap()
                                     .text_size(text::COMPACT)
@@ -1238,6 +1316,33 @@ impl CaptureView {
                                 )
                                 .child(
                                     row()
+                                        .w(px(76.))
+                                        .flex_none()
+                                        .items_center()
+                                        .overflow_hidden()
+                                        .child(if proto_tinted {
+                                            div()
+                                                .flex_none()
+                                                .px_1p5()
+                                                .py(px(1.))
+                                                .rounded(radius::BADGE)
+                                                .bg(proto_color.opacity(0.16))
+                                                .text_size(text::BADGE)
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(proto_color)
+                                                .whitespace_nowrap()
+                                                .child(proto_label.clone())
+                                        } else {
+                                            data_text(proto_label.clone(), cx)
+                                                .flex_none()
+                                                .text_size(text::CAPTION)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(proto_color)
+                                                .whitespace_nowrap()
+                                        }),
+                                )
+                                .child(
+                                    row()
                                         .flex_1()
                                         .min_w_0()
                                         .gap_1p5()
@@ -1250,94 +1355,266 @@ impl CaptureView {
                                                 .rounded_full()
                                                 .bg(action_dot_color),
                                         )
-                                        .when(ex.stream_kind != StreamKind::None, |r| {
-                                            r.child(
-                                                div()
-                                                    .flex_none()
-                                                    .px_1()
-                                                    .py(px(1.))
-                                                    .rounded(radius::BADGE)
-                                                    .bg(theme.primary.opacity(0.16))
-                                                    .text_size(text::BADGE)
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(theme.primary)
-                                                    .child(ex.stream_kind.label()),
-                                            )
-                                        })
-                                        .when_some(ex.graphql_operation(), |r, op| {
-                                            r.child(
-                                                div()
-                                                    .flex_none()
-                                                    .px_1()
-                                                    .py(px(1.))
-                                                    .rounded(radius::BADGE)
-                                                    .bg(theme.warning.opacity(0.16))
-                                                    .text_size(text::BADGE)
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(theme.warning)
-                                                    .child(format!("GQL {op}")),
-                                            )
-                                        })
                                         .child(
-                                            data_text(
-                                                if self.privacy_mode {
-                                                    redact_url(&format!("{}{}", ex.host, ex.path))
-                                                } else {
-                                                    format!("{}{}", ex.host, ex.path)
-                                                },
-                                                cx,
-                                            )
-                                            .flex_1()
-                                            .min_w_0()
-                                            .whitespace_nowrap()
-                                            .truncate()
-                                            .text_size(text::COMPACT)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.foreground),
+                                            data_text(url_display, cx)
+                                                .flex_1()
+                                                .min_w_0()
+                                                .whitespace_nowrap()
+                                                .truncate()
+                                                .text_size(text::COMPACT)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.foreground),
                                         )
-                                        .when_some(ex.client_process.clone(), |r, proc_name| {
+                                        .when_some(gql_op.clone(), |r, op| {
                                             r.child(
                                                 div()
                                                     .flex_none()
-                                                    .max_w(px(96.))
                                                     .px_1p5()
                                                     .py(px(1.))
                                                     .rounded(radius::BADGE)
-                                                    .bg(theme.muted)
+                                                    .bg(theme.warning.opacity(0.14))
                                                     .text_size(text::BADGE)
-                                                    .text_color(theme.muted_foreground)
-                                                    .whitespace_nowrap()
-                                                    .truncate()
-                                                    .child(proc_name),
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(theme.warning)
+                                                    .child(op),
+                                            )
+                                        })
+                                        .when(!ex.matched_rules.is_empty(), |r| {
+                                            r.child(
+                                                div()
+                                                    .flex_none()
+                                                    .px_1()
+                                                    .py(px(1.))
+                                                    .rounded(radius::BADGE)
+                                                    .bg(theme.chart_4.opacity(0.16))
+                                                    .text_size(text::BADGE)
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(theme.chart_4)
+                                                    .child(format!("⚡{}", ex.matched_rules.len())),
                                             )
                                         }),
                                 )
+                                .child(div().w(px(110.)).flex_none().overflow_hidden().child(
+                                    if let Some(proc_name) = ex.client_process.clone() {
+                                        div()
+                                            .max_w_full()
+                                            .px_1p5()
+                                            .py(px(1.))
+                                            .rounded(radius::BADGE)
+                                            .bg(theme.muted)
+                                            .text_size(text::BADGE)
+                                            .text_color(theme.muted_foreground)
+                                            .whitespace_nowrap()
+                                            .truncate()
+                                            .child(proc_name)
+                                    } else {
+                                        div()
+                                            .text_size(text::CAPTION)
+                                            .text_color(theme.muted_foreground.opacity(0.55))
+                                            .child("—")
+                                    },
+                                ))
+                                .child(
+                                    data_text(size_text, cx)
+                                        .w(px(74.))
+                                        .flex_none()
+                                        .whitespace_nowrap()
+                                        .text_right()
+                                        .text_size(text::CAPTION)
+                                        .text_color(theme.muted_foreground),
+                                )
                                 .child(
                                     data_text(format!("{} ms", ex.elapsed_ms), cx)
-                                        .w(px(62.))
+                                        .w(px(66.))
                                         .flex_none()
                                         .whitespace_nowrap()
                                         .text_right()
                                         .text_size(text::COMPACT)
                                         .text_color(theme.muted_foreground),
                                 ),
-                        ),
-                );
+                        )
+                } else {
+                    // Spacious 2-line request card for Side-by-Side mode so URLs never get crushed by pills
+                    row()
+                        .id(("capture-row", ex.id))
+                        .w_full()
+                        .h(px(54.))
+                        .min_w_0()
+                        .items_stretch()
+                        .overflow_hidden()
+                        .border_b_1()
+                        .border_color(theme.border.opacity(0.45))
+                        .bg(row_bg)
+                        .cursor_pointer()
+                        .hover(|s| {
+                            s.bg(if is_selected {
+                                theme.accent
+                            } else {
+                                theme.list_hover
+                            })
+                        })
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.selected_id = Some(ex_id);
+                            cx.notify();
+                        }))
+                        .child(div().w(px(3.)).flex_none().bg(if is_selected {
+                            theme.primary
+                        } else {
+                            theme.transparent
+                        }))
+                        .child(
+                            column()
+                                .flex_1()
+                                .min_w_0()
+                                .justify_center()
+                                .pl_3()
+                                .pr_3()
+                                .gap_1()
+                                .overflow_hidden()
+                                .child(
+                                    row()
+                                        .w_full()
+                                        .min_w_0()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .size(px(6.))
+                                                .flex_none()
+                                                .rounded_full()
+                                                .bg(action_dot_color),
+                                        )
+                                        .child(
+                                            data_text(ex.method.clone(), cx)
+                                                .flex_none()
+                                                .text_size(text::CAPTION)
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(method_color),
+                                        )
+                                        .child(
+                                            data_text(url_display, cx)
+                                                .flex_1()
+                                                .min_w_0()
+                                                .whitespace_nowrap()
+                                                .truncate()
+                                                .text_size(text::COMPACT)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.foreground),
+                                        )
+                                        .child(
+                                            data_text(
+                                                ex.status
+                                                    .map(|c| c.to_string())
+                                                    .unwrap_or_else(|| "—".into()),
+                                                cx,
+                                            )
+                                            .flex_none()
+                                            .text_size(text::CAPTION)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(status_color),
+                                        ),
+                                )
+                                .child(
+                                    row()
+                                        .w_full()
+                                        .min_w_0()
+                                        .justify_between()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            row()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap_1()
+                                                .items_center()
+                                                .overflow_hidden()
+                                                .when(ex.stream_kind != StreamKind::None, |r| {
+                                                    r.child(
+                                                        div()
+                                                            .flex_none()
+                                                            .px_1()
+                                                            .py(px(1.))
+                                                            .rounded(radius::BADGE)
+                                                            .bg(theme.primary.opacity(0.16))
+                                                            .text_size(text::BADGE)
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(theme.primary)
+                                                            .child(ex.stream_kind.label()),
+                                                    )
+                                                })
+                                                .when_some(ex.protocol_tag.clone(), |r, proto| {
+                                                    r.child(
+                                                        div()
+                                                            .flex_none()
+                                                            .px_1()
+                                                            .py(px(1.))
+                                                            .rounded(radius::BADGE)
+                                                            .bg(theme.chart_2.opacity(0.18))
+                                                            .text_size(text::BADGE)
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(theme.chart_2)
+                                                            .child(proto),
+                                                    )
+                                                })
+                                                .when(!ex.matched_rules.is_empty(), |r| {
+                                                    r.child(
+                                                        div()
+                                                            .flex_none()
+                                                            .px_1()
+                                                            .py(px(1.))
+                                                            .rounded(radius::BADGE)
+                                                            .bg(theme.chart_4.opacity(0.18))
+                                                            .text_size(text::BADGE)
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(theme.chart_4)
+                                                            .child(format!(
+                                                                "⚡{}",
+                                                                ex.matched_rules.len()
+                                                            )),
+                                                    )
+                                                })
+                                                .when_some(
+                                                    ex.client_process.clone(),
+                                                    |r, proc_name| {
+                                                        r.child(
+                                                            div()
+                                                                .text_size(text::BADGE)
+                                                                .text_color(theme.muted_foreground)
+                                                                .truncate()
+                                                                .child(proc_name),
+                                                        )
+                                                    },
+                                                ),
+                                        )
+                                        .child(
+                                            data_text(
+                                                format!("{size_text} · {} ms", ex.elapsed_ms),
+                                                cx,
+                                            )
+                                            .flex_none()
+                                            .text_size(text::BADGE)
+                                            .text_color(theme.muted_foreground),
+                                        ),
+                                ),
+                        )
+                };
+
+                rows_col = rows_col.child(row_el);
             }
         }
 
-        let left_pane = column()
+        let list_pane = column()
             .gap_0()
             .size_full()
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
             .child(left_toolbar)
-            .child(table_header)
+            .when_some(table_header, |col, hdr| col.child(hdr))
             .child(rows_col);
 
-        // Right pane: Pinned Inspector Header + Subtabs + Scrollable Tabular Body
-        let right_pane = if let Some(ex) = selected {
+        // Inspector pane: Pinned Header + Subtabs + Scrollable Body
+        let inspector_pane = if let Some(ex) = selected {
             self.render_inspector(ex, snap, locale, cx)
         } else {
             column()
@@ -1349,27 +1626,45 @@ impl CaptureView {
                 .child(muted(t(locale, Text::Empty), cx))
         };
 
-        let max_left = (window.viewport_size().width * 0.58).clamp(px(400.), px(640.));
+        let split: AnyElement = if is_bottom {
+            let max_top = (window.viewport_size().height * 0.56).clamp(px(260.), px(480.));
+            v_resizable("capture-requests-vsplit")
+                .child(
+                    resizable_panel()
+                        .size(px(250.))
+                        .size_range(px(150.)..max_top)
+                        .child(list_pane),
+                )
+                .child(
+                    resizable_panel()
+                        .size_range(px(220.)..Pixels::MAX)
+                        .child(inspector_pane),
+                )
+                .into_any_element()
+        } else {
+            let max_left = (window.viewport_size().width * 0.52).clamp(px(360.), px(580.));
+            h_resizable("capture-requests-hsplit")
+                .child(
+                    resizable_panel()
+                        .size(px(420.))
+                        .size_range(px(300.)..max_left)
+                        .child(list_pane),
+                )
+                .child(
+                    resizable_panel()
+                        .size_range(px(420.)..Pixels::MAX)
+                        .child(inspector_pane),
+                )
+                .into_any_element()
+        };
+
         card(cx)
             .p_0()
             .gap_0()
             .size_full()
             .min_h_0()
             .overflow_hidden()
-            .child(
-                h_resizable("capture-requests-split")
-                    .child(
-                        resizable_panel()
-                            .size(px(460.))
-                            .size_range(px(340.)..max_left)
-                            .child(left_pane),
-                    )
-                    .child(
-                        resizable_panel()
-                            .size_range(px(360.)..Pixels::MAX)
-                            .child(right_pane),
-                    ),
-            )
+            .child(split)
     }
 
     fn render_inspector(
@@ -1381,6 +1676,8 @@ impl CaptureView {
     ) -> Div {
         let theme = cx.theme().clone();
         let curl_cmd = ex.to_curl();
+        let fetch_cmd = ex.to_fetch();
+        let python_cmd = ex.to_python_requests();
         let url_copy = ex.url.clone();
         let host_to_mitm = ex.host.clone();
         let show_add_mitm = ex.action == CaptureAction::Tunnel && !ex.host.is_empty();
@@ -1397,7 +1694,7 @@ impl CaptureView {
         let can_replay = !ex.method.eq_ignore_ascii_case("CONNECT");
         let ex_for_replay = ex.clone();
         let ex_for_compose = ex.clone();
-        let ex_for_mock = ex.clone();
+        let ex_for_yaml = ex.clone();
         let ex_for_bundle = ex.clone();
         let display_url = if self.privacy_mode {
             redact_url(&ex.url)
@@ -1412,16 +1709,26 @@ impl CaptureView {
             .iter()
             .find(|other| other.id != ex.id)
             .map(|other| other.id);
+        let has_rewrite_diff =
+            ex.original_request_body.is_some() || ex.original_response_body.is_some();
+        let has_resp_diff = ex.original_response_body.is_some();
+        let show_strip =
+            ex.protocol_tag.is_some() || !ex.matched_rules.is_empty() || has_rewrite_diff;
+        let weak_for_copy = cx.weak_entity();
+        let weak_for_more = cx.weak_entity();
 
-        // Airy pinned inspector header (2 calm lines, clickable URL to expand full text)
+        // Decluttered pinned inspector header:
+        // Line 1: Method + Status + Action + Full URL
+        // Line 2: Metadata + 4 crisp actions (Replay, YAML Rule, Copy ▾, More ▾)
+        // Line 3 (conditional): Single compact strip (Proto schema + Pipeline Trace + Before/After toggle)
         let inspector_header = column()
             .flex_none()
             .w_full()
             .min_w_0()
             .px_5()
-            .pt_3p5()
-            .pb_2p5()
-            .gap_2()
+            .pt_3()
+            .pb_2()
+            .gap_1p5()
             .child(
                 row()
                     .w_full()
@@ -1518,6 +1825,7 @@ impl CaptureView {
                     .min_w_0()
                     .flex_wrap()
                     .justify_between()
+                    .items_center()
                     .gap_2()
                     .child(
                         row()
@@ -1561,31 +1869,8 @@ impl CaptureView {
                     .child(
                         row()
                             .flex_none()
-                            .flex_wrap()
-                            .gap_1()
-                            .when(show_add_mitm, |r| {
-                                r.child(
-                                    Button::new("capture-add-mitm")
-                                        .small()
-                                        .primary()
-                                        .h(height::CONTROL_SM)
-                                        .rounded(radius::CONTROL)
-                                        .icon(IconName::Shield)
-                                        .label(t(locale, Text::AddToMitm))
-                                        .on_click(move |_, _, cx| {
-                                            let mut next_cfg = cfg_for_mitm.clone();
-                                            if !next_cfg
-                                                .mitm_hosts
-                                                .iter()
-                                                .any(|h| h.eq_ignore_ascii_case(&host_to_mitm))
-                                            {
-                                                next_cfg.mitm_hosts.push(host_to_mitm.clone());
-                                                next_cfg.mitm_enabled = true;
-                                                stores_mitm.update_capture_config(next_cfg, cx);
-                                            }
-                                        }),
-                                )
-                            })
+                            .gap_1p5()
+                            .items_center()
                             .when(can_replay, |r| {
                                 r.child(
                                     Button::new("capture-replay-btn")
@@ -1601,103 +1886,297 @@ impl CaptureView {
                                         })),
                                 )
                                 .child(
-                                    Button::new("capture-compose-btn")
+                                    Button::new("capture-to-yaml-rule-btn")
                                         .small()
-                                        .ghost()
+                                        .outline()
                                         .h(height::CONTROL_SM)
                                         .rounded(radius::CONTROL)
-                                        .icon(IconName::Pencil)
-                                        .label(t(locale, Text::ComposeAction))
-                                        .on_click(cx.listener(move |view, _, window, cx| {
-                                            view.open_compose(&ex_for_compose, window, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("capture-create-mock-btn")
-                                        .small()
-                                        .ghost()
-                                        .h(height::CONTROL_SM)
-                                        .rounded(radius::CONTROL)
-                                        .icon(IconName::Plus)
-                                        .label(t(locale, Text::CreateMockAction))
-                                        .on_click(cx.listener(move |view, _, window, cx| {
-                                            view.prefill_mock(&ex_for_mock, window, cx);
-                                        })),
-                                )
-                            })
-                            .when(has_diff_peer, |r| {
-                                r.child(
-                                    Button::new("capture-diff-btn")
-                                        .small()
-                                        .ghost()
-                                        .h(height::CONTROL_SM)
-                                        .rounded(radius::CONTROL)
-                                        .icon(IconName::ArrowLeftRight)
-                                        .label(t(locale, Text::CompareAction))
+                                        .icon(IconName::FileCode)
+                                        .label(match locale {
+                                            Locale::ZhCn => "YAML 规则",
+                                            Locale::En => "YAML Rule",
+                                        })
                                         .on_click(cx.listener(move |view, _, _, cx| {
-                                            if view.diff_target_id.is_none()
-                                                || view.diff_target_id == view.selected_id
-                                            {
-                                                view.diff_target_id = default_diff_peer;
-                                            }
-                                            view.inspector_tab = InspectorTab::Diff;
-                                            cx.notify();
+                                            view.open_yaml_rule_from_exchange(&ex_for_yaml, cx);
                                         })),
                                 )
                             })
                             .child(
-                                Button::new("capture-copy-bundle")
+                                Button::new("capture-copy-menu")
                                     .small()
                                     .ghost()
                                     .h(height::CONTROL_SM)
                                     .rounded(radius::CONTROL)
-                                    .icon(IconName::Shield)
-                                    .label(t(locale, Text::CopyBundleAction))
+                                    .icon(IconName::Copy)
+                                    .label(match locale {
+                                        Locale::ZhCn => "复制",
+                                        Locale::En => "Copy",
+                                    })
+                                    .dropdown_menu(move |menu, _, _| {
+                                        let curl_c = curl_cmd.clone();
+                                        let fetch_c = fetch_cmd.clone();
+                                        let py_c = python_cmd.clone();
+                                        let url_c = url_copy.clone();
+                                        let ex_b = ex_for_bundle.clone();
+                                        let mode_b = proxy_mode_label.clone();
+                                        let w_fetch = weak_for_copy.clone();
+                                        let w_py = weak_for_copy.clone();
+                                        let w_bundle = weak_for_copy.clone();
+                                        menu.item(
+                                            PopupMenuItem::new(t(locale, Text::CopyAsCurl))
+                                                .on_click(move |_, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(curl_c.clone()),
+                                                    );
+                                                }),
+                                        )
+                                        .item(PopupMenuItem::new("Copy as Fetch").on_click(
+                                            move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    fetch_c.clone(),
+                                                ));
+                                                let _ = w_fetch.update(cx, |v, cx| {
+                                                    v.status_note = Some(Ok(
+                                                        "Copied JavaScript fetch() snippet.".into(),
+                                                    ));
+                                                    cx.notify();
+                                                });
+                                            },
+                                        ))
+                                        .item(PopupMenuItem::new("Copy as Python").on_click(
+                                            move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    py_c.clone(),
+                                                ));
+                                                let _ = w_py.update(cx, |v, cx| {
+                                                    v.status_note =
+                                                        Some(Ok("Copied Python requests snippet."
+                                                            .into()));
+                                                    cx.notify();
+                                                });
+                                            },
+                                        ))
+                                        .item(
+                                            PopupMenuItem::new(t(locale, Text::CopyUrl)).on_click(
+                                                move |_, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(url_c.clone()),
+                                                    );
+                                                },
+                                            ),
+                                        )
+                                        .separator()
+                                        .item(
+                                            PopupMenuItem::new(t(locale, Text::CopyBundleAction))
+                                                .on_click(move |_, _, cx| {
+                                                    let (md, _) = build_incident_bundle(
+                                                        &ex_b,
+                                                        None,
+                                                        &[],
+                                                        &mode_b,
+                                                    );
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(md),
+                                                    );
+                                                    let _ = w_bundle.update(cx, |v, cx| {
+                                                        v.status_note = Some(Ok(
+                                                            "Copied redacted diagnostic bundle."
+                                                                .into(),
+                                                        ));
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        )
+                                    }),
+                            )
+                            .when(can_replay || has_diff_peer || show_add_mitm, |r| {
+                                r.child(
+                                    Button::new("capture-more-menu")
+                                        .small()
+                                        .ghost()
+                                        .h(height::CONTROL_SM)
+                                        .rounded(radius::CONTROL)
+                                        .icon(IconName::Ellipsis)
+                                        .dropdown_menu(move |mut menu, _, _| {
+                                            if can_replay {
+                                                let ex_c = ex_for_compose.clone();
+                                                let w_c = weak_for_more.clone();
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(t(
+                                                        locale,
+                                                        Text::ComposeAction,
+                                                    ))
+                                                    .on_click(move |_, window, cx| {
+                                                        let _ = w_c.update(cx, |v, cx| {
+                                                            v.open_compose(&ex_c, window, cx);
+                                                        });
+                                                    }),
+                                                );
+                                            }
+                                            if has_diff_peer {
+                                                let w_d = weak_for_more.clone();
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(t(
+                                                        locale,
+                                                        Text::CompareAction,
+                                                    ))
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = w_d.update(cx, |v, cx| {
+                                                            if v.diff_target_id.is_none()
+                                                                || v.diff_target_id == v.selected_id
+                                                            {
+                                                                v.diff_target_id =
+                                                                    default_diff_peer;
+                                                            }
+                                                            v.inspector_tab = InspectorTab::Diff;
+                                                            cx.notify();
+                                                        });
+                                                    }),
+                                                );
+                                            }
+                                            if show_add_mitm {
+                                                let cfg_m = cfg_for_mitm.clone();
+                                                let host_m = host_to_mitm.clone();
+                                                let stores_m = stores_mitm.clone();
+                                                menu = menu.separator().item(
+                                                    PopupMenuItem::new(t(locale, Text::AddToMitm))
+                                                        .on_click(move |_, _, cx| {
+                                                            let mut next_cfg = cfg_m.clone();
+                                                            if !next_cfg.mitm_hosts.iter().any(
+                                                                |h| h.eq_ignore_ascii_case(&host_m),
+                                                            ) {
+                                                                next_cfg
+                                                                    .mitm_hosts
+                                                                    .push(host_m.clone());
+                                                                next_cfg.mitm_enabled = true;
+                                                                stores_m.update_capture_config(
+                                                                    next_cfg, cx,
+                                                                );
+                                                            }
+                                                        }),
+                                                );
+                                            }
+                                            menu
+                                        }),
+                                )
+                            }),
+                    ),
+            )
+            .when(show_strip, |col| {
+                let mut left_items = row()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5();
+                if let Some(proto) = ex.protocol_tag.as_deref() {
+                    let proto_text = match ex
+                        .decoded_response_type
+                        .as_deref()
+                        .or(ex.decoded_request_type.as_deref())
+                    {
+                        Some(ty) => format!("{proto} · {ty}"),
+                        None => format!("{proto} · wire format"),
+                    };
+                    left_items = left_items.child(
+                        div()
+                            .flex_none()
+                            .px_1p5()
+                            .py(px(1.))
+                            .rounded(radius::BADGE)
+                            .bg(theme.chart_2.opacity(badge_alpha))
+                            .text_size(text::BADGE)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.chart_2)
+                            .child(proto_text),
+                    );
+                }
+                for hit in &ex.matched_rules {
+                    let (stage_label, stage_color) = match hit.stage {
+                        RuleHitStage::Request => ("REQ", theme.chart_1),
+                        RuleHitStage::Mock => ("MOCK", theme.chart_3),
+                        RuleHitStage::Response => ("RES", theme.chart_4),
+                    };
+                    let label = if hit.summary.is_empty() {
+                        format!("{stage_label} {}/{}", hit.pack, hit.rule_id)
+                    } else {
+                        format!(
+                            "{stage_label} {}/{} ({})",
+                            hit.pack, hit.rule_id, hit.summary
+                        )
+                    };
+                    left_items = left_items.child(
+                        div()
+                            .px_1p5()
+                            .py(px(1.))
+                            .rounded(radius::BADGE)
+                            .bg(stage_color.opacity(badge_alpha))
+                            .text_size(text::BADGE)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(stage_color)
+                            .child(label),
+                    );
+                }
+                let diff_active = self.show_rewrite_diff;
+                col.child(
+                    row()
+                        .w_full()
+                        .min_w_0()
+                        .justify_between()
+                        .items_center()
+                        .gap_2()
+                        .px_2p5()
+                        .py_1()
+                        .rounded(radius::CONTROL)
+                        .bg(theme.muted.opacity(0.42))
+                        .border_1()
+                        .border_color(theme.border.opacity(0.75))
+                        .child(left_items)
+                        .when(has_rewrite_diff, |r| {
+                            r.child(
+                                Button::new("inspector-rewrite-diff-toggle")
+                                    .xsmall()
+                                    .when(diff_active, |b| b.primary())
+                                    .when(!diff_active, |b| b.outline())
+                                    .rounded(radius::CONTROL)
+                                    .icon(IconName::ArrowLeftRight)
+                                    .label(match locale {
+                                        Locale::ZhCn => {
+                                            if diff_active {
+                                                "查看改写后"
+                                            } else {
+                                                "前后对比"
+                                            }
+                                        }
+                                        Locale::En => {
+                                            if diff_active {
+                                                "Rewritten"
+                                            } else {
+                                                "Before / After"
+                                            }
+                                        }
+                                    })
                                     .on_click(cx.listener(move |view, _, _, cx| {
-                                        let (md, _) = build_incident_bundle(
-                                            &ex_for_bundle,
-                                            None,
-                                            &[],
-                                            &proxy_mode_label,
-                                        );
-                                        cx.write_to_clipboard(ClipboardItem::new_string(md));
-                                        view.status_note = Some(Ok(
-                                            "Copied redacted diagnostic bundle to clipboard."
-                                                .into(),
-                                        ));
+                                        view.show_rewrite_diff = !view.show_rewrite_diff;
+                                        if view.show_rewrite_diff
+                                            && !matches!(
+                                                view.inspector_tab,
+                                                InspectorTab::ResponseBody
+                                                    | InspectorTab::RequestBody
+                                            )
+                                        {
+                                            view.inspector_tab = if has_resp_diff {
+                                                InspectorTab::ResponseBody
+                                            } else {
+                                                InspectorTab::RequestBody
+                                            };
+                                        }
                                         cx.notify();
                                     })),
                             )
-                            .child(
-                                Button::new("capture-copy-url")
-                                    .small()
-                                    .ghost()
-                                    .h(height::CONTROL_SM)
-                                    .rounded(radius::CONTROL)
-                                    .icon(IconName::Copy)
-                                    .label(t(locale, Text::CopyUrl))
-                                    .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            url_copy.clone(),
-                                        ))
-                                    }),
-                            )
-                            .child(
-                                Button::new("capture-copy-curl")
-                                    .small()
-                                    .outline()
-                                    .h(height::CONTROL_SM)
-                                    .rounded(radius::CONTROL)
-                                    .icon(IconName::Copy)
-                                    .label(t(locale, Text::CopyAsCurl))
-                                    .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            curl_cmd.clone(),
-                                        ))
-                                    }),
-                            ),
-                    ),
-            );
+                        }),
+                )
+            });
 
         // Clean Apple underline inspector tabs
         let headers_count = ex.request_headers.len() + ex.response_headers.len();
@@ -1887,6 +2366,13 @@ impl CaptureView {
                 } else {
                     raw_body
                 };
+                let orig_resp = ex.original_response_body.as_deref().map(|s| {
+                    if self.privacy_mode {
+                        redact_body(s)
+                    } else {
+                        s.to_owned()
+                    }
+                });
                 let content_type = header_value(&ex.response_headers, "content-type")
                     .unwrap_or("text/plain")
                     .to_owned();
@@ -1901,6 +2387,7 @@ impl CaptureView {
                     };
                     Some(Arc::new(Image::from_bytes(fmt, bytes_vec)))
                 });
+                let show_diff = self.show_rewrite_diff && orig_resp.is_some();
                 column()
                     .w_full()
                     .min_w_0()
@@ -1923,14 +2410,20 @@ impl CaptureView {
                                 ),
                         )
                     })
-                    .child(self.render_body_viewer(
-                        "resp-body",
-                        &content_type,
-                        ex.response_bytes,
-                        &body,
-                        locale,
-                        cx,
-                    ))
+                    .child(
+                        if let (true, Some(before)) = (show_diff, orig_resp.as_deref()) {
+                            render_before_after_diff(before, &body, locale, cx)
+                        } else {
+                            self.render_body_viewer(
+                                "resp-body",
+                                &content_type,
+                                ex.response_bytes,
+                                &body,
+                                locale,
+                                cx,
+                            )
+                        },
+                    )
                     .into_any_element()
             }
             InspectorTab::RequestBody => {
@@ -1940,14 +2433,22 @@ impl CaptureView {
                 } else {
                     raw_body
                 };
+                let orig_req = ex.original_request_body.as_deref().map(|s| {
+                    if self.privacy_mode {
+                        redact_body(s)
+                    } else {
+                        s.to_owned()
+                    }
+                });
                 let content_type = header_value(&ex.request_headers, "content-type")
                     .unwrap_or("text/plain")
                     .to_owned();
                 let form_fields = parse_form_fields(&content_type, &ex.request_body);
+                let show_diff = self.show_rewrite_diff && orig_req.is_some();
                 column()
                     .w_full()
                     .min_w_0()
-                    .gap_4()
+                    .gap_3()
                     .when_some(form_fields, |col, pairs| {
                         col.child(render_kv_table(
                             "kv-form-fields",
@@ -1957,14 +2458,20 @@ impl CaptureView {
                             cx,
                         ))
                     })
-                    .child(self.render_body_viewer(
-                        "req-body",
-                        &content_type,
-                        ex.request_bytes,
-                        &body,
-                        locale,
-                        cx,
-                    ))
+                    .child(
+                        if let (true, Some(before)) = (show_diff, orig_req.as_deref()) {
+                            render_before_after_diff(before, &body, locale, cx)
+                        } else {
+                            self.render_body_viewer(
+                                "req-body",
+                                &content_type,
+                                ex.request_bytes,
+                                &body,
+                                locale,
+                                cx,
+                            )
+                        },
+                    )
                     .into_any_element()
             }
             InspectorTab::Raw => {
@@ -2632,463 +3139,6 @@ impl CaptureView {
             .child(mobile_card)
             .when_some(simulator_card, |c, card_el| c.child(card_el))
             .child(allowlist_card)
-    }
-
-    fn render_rewrite_mock(
-        &mut self,
-        snap: &vela_domain::CaptureSnapshot,
-        locale: Locale,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let theme = cx.theme().clone();
-        let Some(inputs) = &self.inputs else {
-            return column().id("capture-rw-empty");
-        };
-        let mock_pattern = inputs.mock_pattern.clone();
-        let mock_body = inputs.mock_body.clone();
-        let rw_pattern = inputs.rw_pattern.clone();
-        let rw_name = inputs.rw_name.clone();
-        let rw_value = inputs.rw_value.clone();
-        let rule_group_input = inputs.rule_group.clone();
-
-        let mp_val = mock_pattern.read(cx).value().trim().to_owned();
-        let mb_val = mock_body.read(cx).value().to_owned();
-        let rp_val = rw_pattern.read(cx).value().trim().to_owned();
-        let rn_val = rw_name.read(cx).value().trim().to_owned();
-        let rv_val = rw_value.read(cx).value().to_owned();
-        let group_val = {
-            let raw = rule_group_input.read(cx).value().trim().to_owned();
-            if raw.is_empty() {
-                "Default".into()
-            } else {
-                raw
-            }
-        };
-        let group_val_mock = group_val.clone();
-        let group_val_rw = group_val;
-
-        let groups: BTreeSet<String> = snap
-            .config
-            .mock_rules
-            .iter()
-            .map(|r| r.group_label().to_owned())
-            .chain(
-                snap.config
-                    .rewrite_rules
-                    .iter()
-                    .map(|r| r.group_label().to_owned()),
-            )
-            .collect();
-        let mut group_chips = row().flex_wrap().gap_1p5();
-        for (idx, group_name) in groups.iter().enumerate() {
-            let any_enabled = snap
-                .config
-                .mock_rules
-                .iter()
-                .any(|r| r.group_label() == group_name && r.enabled)
-                || snap
-                    .config
-                    .rewrite_rules
-                    .iter()
-                    .any(|r| r.group_label() == group_name && r.enabled);
-            let cfg_grp = snap.config.clone();
-            let stores_grp = self.stores.clone();
-            let gname = group_name.clone();
-            group_chips = group_chips.child(
-                Button::new(("rule-group-chip", idx))
-                    .small()
-                    .when(any_enabled, |b| b.primary())
-                    .when(!any_enabled, |b| b.outline())
-                    .rounded(radius::CONTROL)
-                    .label(format!(
-                        "{} {}",
-                        if any_enabled { "●" } else { "○" },
-                        group_name
-                    ))
-                    .on_click(move |_, _, cx| {
-                        let mut next = cfg_grp.clone();
-                        let target_state = !any_enabled;
-                        for r in &mut next.mock_rules {
-                            if r.group_label() == gname {
-                                r.enabled = target_state;
-                            }
-                        }
-                        for r in &mut next.rewrite_rules {
-                            if r.group_label() == gname {
-                                r.enabled = target_state;
-                            }
-                        }
-                        stores_grp.update_capture_config(next, cx);
-                    }),
-            );
-        }
-        let cfg_exp = snap.config.clone();
-        let cfg_imp = snap.config.clone();
-        let groups_bar = card(cx).p_3p5().gap_2().child(
-            row()
-                .w_full()
-                .flex_wrap()
-                .justify_between()
-                .gap_2()
-                .child(
-                    row()
-                        .flex_wrap()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            div()
-                                .w(px(170.))
-                                .child(Input::new(&rule_group_input).small()),
-                        )
-                        .child(group_chips),
-                )
-                .child(
-                    row()
-                        .gap_1p5()
-                        .child(
-                            Button::new("export-rules-json")
-                                .small()
-                                .ghost()
-                                .rounded(radius::CONTROL)
-                                .icon(IconName::Upload)
-                                .label(t(locale, Text::ExportRulesJson))
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.export_rules_json(cfg_exp.clone(), cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("import-rules-json")
-                                .small()
-                                .outline()
-                                .rounded(radius::CONTROL)
-                                .icon(IconName::Download)
-                                .label(t(locale, Text::ImportRulesJson))
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.import_rules_json(cfg_imp.clone(), cx);
-                                })),
-                        ),
-                ),
-        );
-
-        let cfg_add_mock = snap.config.clone();
-        let mut mock_list = column().gap_2();
-        for (idx, rule) in snap.config.mock_rules.iter().enumerate() {
-            let cfg_toggle = snap.config.clone();
-            let cfg_del = snap.config.clone();
-            let stores_t = self.stores.clone();
-            let stores_d = self.stores.clone();
-            mock_list = mock_list.child(
-                row()
-                    .w_full()
-                    .p_2p5()
-                    .gap_2()
-                    .rounded(px(8.))
-                    .bg(theme.muted)
-                    .child(
-                        Switch::new(("mock-toggle", idx))
-                            .checked(rule.enabled)
-                            .on_click(move |next, _, cx| {
-                                let mut next_cfg = cfg_toggle.clone();
-                                if let Some(r) = next_cfg.mock_rules.get_mut(idx) {
-                                    r.enabled = *next;
-                                    stores_t.update_capture_config(next_cfg, cx);
-                                }
-                            }),
-                    )
-                    .child(
-                        column()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(
-                                data_text(
-                                    format!(
-                                        "[{}] {} · HTTP {}",
-                                        rule.group_label(),
-                                        rule.url_pattern,
-                                        rule.status_code
-                                    ),
-                                    cx,
-                                )
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .truncate(),
-                            )
-                            .child(
-                                data_text(rule.body.clone(), cx)
-                                    .text_size(px(12.))
-                                    .text_color(theme.muted_foreground)
-                                    .truncate(),
-                            ),
-                    )
-                    .child(
-                        Button::new(("mock-del", idx))
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::Trash)
-                            .on_click(move |_, _, cx| {
-                                let mut next_cfg = cfg_del.clone();
-                                if idx < next_cfg.mock_rules.len() {
-                                    next_cfg.mock_rules.remove(idx);
-                                    stores_d.update_capture_config(next_cfg, cx);
-                                }
-                            }),
-                    ),
-            );
-        }
-
-        let mock_card = card(cx)
-            .p_4()
-            .gap_3()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(15.))
-                    .child(t(locale, Text::MapLocalRules)),
-            )
-            .child(
-                row()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&mock_pattern).small()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&mock_body).small()),
-                    )
-                    .child(
-                        Button::new("add-mock-rule")
-                            .small()
-                            .primary()
-                            .icon(IconName::Plus)
-                            .label(t(locale, Text::AddMockRule))
-                            .disabled(mp_val.is_empty())
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                let mut next = cfg_add_mock.clone();
-                                next.mock_rules.push(MockRule {
-                                    id: format!("mock-{}", next.mock_rules.len() + 1),
-                                    enabled: true,
-                                    group: group_val_mock.clone(),
-                                    url_pattern: mp_val.clone(),
-                                    status_code: 200,
-                                    content_type: "application/json".into(),
-                                    body: if mb_val.trim().is_empty() {
-                                        r#"{"ok":true}"#.into()
-                                    } else {
-                                        mb_val.to_string()
-                                    },
-                                });
-                                view.apply_config(next, cx);
-                                if let Some(inputs) = &view.inputs {
-                                    inputs
-                                        .mock_pattern
-                                        .update(cx, |s, cx| s.set_value("", window, cx));
-                                    inputs
-                                        .mock_body
-                                        .update(cx, |s, cx| s.set_value("", window, cx));
-                                }
-                            })),
-                    ),
-            )
-            .child(mock_list);
-
-        // Rewrite rules
-        let mut kind_tabs = segment_group(cx);
-        for (idx, (kind, label)) in [
-            (RewriteDraftKind::SetResponseHeader, Text::SetRespHeader),
-            (RewriteDraftKind::SetRequestHeader, Text::SetReqHeader),
-            (RewriteDraftKind::Redirect, Text::RedirectAction),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let sel = self.rw_kind == kind;
-            kind_tabs = kind_tabs.child(
-                segment_tab(("rw-kind", idx), t(locale, label), sel, cx).on_click(cx.listener(
-                    move |view, _, _, cx| {
-                        view.rw_kind = kind;
-                        cx.notify();
-                    },
-                )),
-            );
-        }
-
-        let cfg_add_rw = snap.config.clone();
-        let rw_kind = self.rw_kind;
-        let can_add_rw = !rp_val.is_empty()
-            && match rw_kind {
-                RewriteDraftKind::Redirect => !rv_val.trim().is_empty(),
-                _ => !rn_val.is_empty(),
-            };
-
-        let mut rw_list = column().gap_2();
-        for (idx, rule) in snap.config.rewrite_rules.iter().enumerate() {
-            let cfg_toggle = snap.config.clone();
-            let cfg_del = snap.config.clone();
-            let stores_t = self.stores.clone();
-            let stores_d = self.stores.clone();
-            let desc = match &rule.kind {
-                RewriteKind::Redirect { target } => format!("Redirect → {target}"),
-                RewriteKind::SetRequestHeader { name, value } => {
-                    format!("Req Header {name}: {value}")
-                }
-                RewriteKind::SetResponseHeader { name, value } => {
-                    format!("Resp Header {name}: {value}")
-                }
-            };
-            rw_list = rw_list.child(
-                row()
-                    .w_full()
-                    .p_2p5()
-                    .gap_2()
-                    .rounded(px(8.))
-                    .bg(theme.muted)
-                    .child(
-                        Switch::new(("rw-toggle", idx))
-                            .checked(rule.enabled)
-                            .on_click(move |next, _, cx| {
-                                let mut next_cfg = cfg_toggle.clone();
-                                if let Some(r) = next_cfg.rewrite_rules.get_mut(idx) {
-                                    r.enabled = *next;
-                                    stores_t.update_capture_config(next_cfg, cx);
-                                }
-                            }),
-                    )
-                    .child(
-                        column()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(
-                                data_text(
-                                    format!("[{}] {}", rule.group_label(), rule.url_pattern),
-                                    cx,
-                                )
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .truncate(),
-                            )
-                            .child(
-                                data_text(desc, cx)
-                                    .text_size(px(12.))
-                                    .text_color(theme.muted_foreground)
-                                    .truncate(),
-                            ),
-                    )
-                    .child(
-                        Button::new(("rw-del", idx))
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::Trash)
-                            .on_click(move |_, _, cx| {
-                                let mut next_cfg = cfg_del.clone();
-                                if idx < next_cfg.rewrite_rules.len() {
-                                    next_cfg.rewrite_rules.remove(idx);
-                                    stores_d.update_capture_config(next_cfg, cx);
-                                }
-                            }),
-                    ),
-            );
-        }
-
-        let rw_card = card(cx)
-            .p_4()
-            .gap_3()
-            .child(
-                row()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(15.))
-                            .child(t(locale, Text::RewriteRules)),
-                    )
-                    .child(kind_tabs),
-            )
-            .child(
-                row()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&rw_pattern).small()),
-                    )
-                    .when(rw_kind != RewriteDraftKind::Redirect, |r| {
-                        r.child(div().w(px(160.)).child(Input::new(&rw_name).small()))
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&rw_value).small()),
-                    )
-                    .child(
-                        Button::new("add-rw-rule")
-                            .small()
-                            .primary()
-                            .icon(IconName::Plus)
-                            .label(t(locale, Text::AddRewriteRule))
-                            .disabled(!can_add_rw)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                let mut next = cfg_add_rw.clone();
-                                let kind = match rw_kind {
-                                    RewriteDraftKind::Redirect => RewriteKind::Redirect {
-                                        target: rv_val.trim().to_owned(),
-                                    },
-                                    RewriteDraftKind::SetRequestHeader => {
-                                        RewriteKind::SetRequestHeader {
-                                            name: rn_val.clone(),
-                                            value: rv_val.to_string(),
-                                        }
-                                    }
-                                    RewriteDraftKind::SetResponseHeader => {
-                                        RewriteKind::SetResponseHeader {
-                                            name: rn_val.clone(),
-                                            value: rv_val.to_string(),
-                                        }
-                                    }
-                                };
-                                next.rewrite_rules.push(RewriteRule {
-                                    id: format!("rw-{}", next.rewrite_rules.len() + 1),
-                                    enabled: true,
-                                    group: group_val_rw.clone(),
-                                    url_pattern: rp_val.clone(),
-                                    kind,
-                                });
-                                view.apply_config(next, cx);
-                                if let Some(inputs) = &view.inputs {
-                                    inputs
-                                        .rw_pattern
-                                        .update(cx, |s, cx| s.set_value("", window, cx));
-                                    inputs
-                                        .rw_name
-                                        .update(cx, |s, cx| s.set_value("", window, cx));
-                                    inputs
-                                        .rw_value
-                                        .update(cx, |s, cx| s.set_value("", window, cx));
-                                }
-                            })),
-                    ),
-            )
-            .child(rw_list);
-
-        column()
-            .id("capture-rw-scroll")
-            .size_full()
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap_3()
-            .pr_1()
-            .child(groups_bar)
-            .child(mock_card)
-            .child(rw_card)
     }
 
     fn render_breakpoints(
@@ -4334,6 +4384,85 @@ fn render_kv_table(
                 }),
         )
         .child(table)
+}
+
+fn render_before_after_diff(before: &str, after: &str, locale: Locale, cx: &App) -> Div {
+    let theme = cx.theme();
+    let before_title = match locale {
+        Locale::ZhCn => "改写前 (Original)",
+        Locale::En => "Before (Original)",
+    };
+    let after_title = match locale {
+        Locale::ZhCn => "改写后 (Rewritten)",
+        Locale::En => "After (Rewritten)",
+    };
+    let panel = |title: &str, accent: Hsla, text: &str| {
+        let mut lines_box = column()
+            .gap_0()
+            .w_full()
+            .min_w_0()
+            .rounded(radius::PANEL)
+            .border_1()
+            .border_color(accent.opacity(0.35))
+            .bg(theme.muted.opacity(0.3))
+            .overflow_hidden();
+        for (idx, line) in text.lines().take(200).enumerate() {
+            lines_box = lines_box.child(
+                row()
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .w(px(34.))
+                            .flex_none()
+                            .px_1p5()
+                            .py(px(2.))
+                            .border_r_1()
+                            .border_color(theme.border.opacity(0.45))
+                            .text_right()
+                            .text_size(text::CAPTION)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground.opacity(0.7))
+                            .child((idx + 1).to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_2p5()
+                            .py(px(2.))
+                            .text_size(text::COMPACT)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.foreground)
+                            .child(if line.is_empty() {
+                                " ".to_owned()
+                            } else {
+                                line.to_owned()
+                            }),
+                    ),
+            );
+        }
+        column()
+            .flex_1()
+            .min_w_0()
+            .gap_1p5()
+            .child(
+                div()
+                    .text_size(text::CAPTION)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(accent)
+                    .child(title.to_owned()),
+            )
+            .child(lines_box)
+    };
+
+    row()
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .gap_3()
+        .child(panel(before_title, theme.warning, before))
+        .child(panel(after_title, theme.success, after))
 }
 
 fn render_code_viewer(

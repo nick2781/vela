@@ -1,6 +1,6 @@
-# Vela — 基于 GPUI + `gpui-kit` 的 Surge 风格 Mihomo / Clash Verge Rev 客户端完整架构与实施蓝图
+# Vela — 原生网络流量分析、HTTPS/RPC 调试与可编程网络工作台架构蓝图
 
-> **定位**：面向 **macOS + Windows** 的原生高性能代理与网络观测客户端。底层兼容 **Mihomo (Clash.Meta)**、`clash-verge-service` 特权服务及 **Clash Verge Rev** 配置/覆写生态（含 YAML Merge 与 `boa_engine` JS 覆写）；前端基于 `gpui-kit` 打造对标 **Surge for Mac (5/6)** 的高密度视觉与实时观测体验。
+> **定位**：面向 **macOS + Windows** 的原生高性能网络流量分析与调试工作台（参考 Surge 产品定位）。采用分层插件化架构（`vela-plugin`），将实时流量分析、桌面/手机 HTTPS & RPC (Protobuf/gRPC) 抓包、声明式 YAML Mock/Rewrite 引擎与策略路由内核统一在同一套纯 Rust + GPUI 原生工作台中，同时完整兼容主流 YAML 路由配置、覆写脚本与特权 TUN 服务。
 
 ---
 

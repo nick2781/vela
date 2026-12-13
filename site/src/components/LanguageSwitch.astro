@@ -1,0 +1,75 @@
+---
+/**
+ * LanguageSwitch — select the language of the current documentation page.
+ *
+ * The two languages are two Nimbus collections mounted at different prefixes:
+ * `docs` at the site root and `zh-CN` at `/zh-CN` (the table in
+ * `@/lib/languages`). A page has one name in both trees — the twin is a file of
+ * the same name in the other content tree, which
+ * `scripts/audit_docs_languages.ps1` refuses to let go missing — so the
+ * counterpart's route is this page's route under the other tree's prefix.
+ *
+ * `entryId` is that name. Nimbus routes on `entryRouteKey(entry.id)`
+ * (`_internal/astro-slug.ts`), so the id, not the served path, is the exact
+ * name to carry across; the served path is only the fallback for a caller that
+ * renders the header without one. `withBase()` is what adds `/vela`.
+ *
+ * Renders nothing when there is no language to switch from — the site root and
+ * the 404 page render `Header` bare — or when the collection is not one of the
+ * two trees, so it can never emit a link to a page that isn't served.
+ */
+import { languageAlternates } from "@/lib/languages";
+import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
+
+interface Props {
+  /** Astro collection id of the page being read (`docs` or `zh-CN`). */
+  collection?: string;
+  /** Astro entry id of the page being read: its name in the other tree too. */
+  entryId?: string;
+}
+
+const { collection, entryId } = Astro.props;
+
+const languages = languageAlternates(
+  collection,
+  entryId,
+  Astro.url.pathname,
+  import.meta.env.BASE_URL,
+);
+const current = languages.length > 0 ? collection : undefined;
+const ariaLabel = current === "zh-CN" ? "选择语言" : "Select language";
+---
+
+{
+  current && (
+    <div class="relative shrink-0">
+      <select
+        data-language-select
+        aria-label={ariaLabel}
+        title={ariaLabel}
+        class="h-8 w-20 sm:w-24 appearance-none rounded-md border border-border bg-card pl-2 pr-6 text-[0.8125rem] font-medium text-foreground transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+      >
+        {languages.map((language) => (
+          <option value={language.href} lang={language.lang} selected={language.collection === current}>
+            {language.label}
+          </option>
+        ))}
+      </select>
+      <Icon name="ph:caret-down" aria-hidden="true" class="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+    </div>
+  )
+}
+
+<script>
+  import { mount } from "@cloudflare/nimbus-docs/client";
+  import { navigate } from "astro:transitions/client";
+
+  mount("[data-language-select]", (element) => {
+    if (!(element instanceof HTMLSelectElement)) return () => {};
+    const controller = new AbortController();
+    element.addEventListener("change", () => {
+      if (element.value !== window.location.pathname) void navigate(element.value);
+    }, { signal: controller.signal });
+    return () => controller.abort();
+  });
+</script>

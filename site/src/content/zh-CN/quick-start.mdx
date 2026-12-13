@@ -1,0 +1,77 @@
+---
+title: 快速开始
+description: 在 macOS 上安装 Vela、启用 HTTPS MITM 抓包、应用首个声明式 YAML 改写规则包并接入 vela CLI。
+---
+
+本指南带你快速安装 Vela、捕获实时 HTTPS 或 gRPC 流量，并通过界面或命令行执行首个自动化改写规则。
+
+## 安装 Vela
+
+从 [GitHub Releases](https://github.com/nick2781/vela/releases) 下载最新 macOS 版本并将 `Vela.app` 拖入 `/Applications`。
+
+安装 `vela` CLI 软链（`/usr/local/bin/vela` 或 `~/.local/bin/vela`）：
+
+1. 打开 Vela **设置** 页面，点击安装 CLI。
+2. 在终端验证与桌面端运行时连通：
+
+```bash
+vela doctor --json
+vela status --json
+```
+
+## 开始抓包
+
+1. 点击顶部状态栏的 **抓包** 按钮（或进入 **抓包** 页面开启抓包代理）。
+2. 如需解密 HTTPS，在 **抓包 → Mobile CA** 中将本地根证书安装并信任到 macOS 钥匙串或 iOS 模拟器。
+3. 将目标域名加入 MITM 列表，或直接通过 CLI 开启：
+
+```bash
+vela capture on --takeover --json
+vela capture mitm add api.example.com --json
+vela capture list --limit 20 --json
+```
+
+## 应用首个 YAML 改写规则
+
+通过管道下发一个有效期 15 分钟的临时规则包，自动注入灰度请求头并修改响应字段（JSON 或已解码的 Protobuf 均生效）：
+
+```bash
+cat <<'YAML' | vela rules apply - --ephemeral --ttl 15m --json
+version: 1
+name: quickstart-demo
+enabled: true
+priority: 10
+rules:
+  - id: inject-canary
+    enabled: true
+    match:
+      url: "*api.example.com/v1/*"
+    request:
+      set_headers:
+        X-Canary: "true"
+    response:
+      json_patch:
+        featureEnabled: true
+YAML
+```
+
+查看命中规则的请求及改写前后对比：
+
+```bash
+vela capture list --rule quickstart-demo --json
+vela capture show 1 --diff
+```
+
+## 安装 AI Agent Skill
+
+Vela 内置 Skill 描述文件，安装后 AI 编程助手即可自动利用 `vela` CLI 排查线上请求、临时 Mock 和管理插件：
+
+```bash
+vela skill install
+```
+
+## 下一步
+
+- 查阅完整的 [声明式 YAML 改写与 Mock](/zh-CN/guides/rewrite/) 规范。
+- 配置 `.proto` 源文件实现 [Protobuf 与 gRPC 解码](/zh-CN/guides/protobuf/)。
+- 按照 [插件体系与外部插件规范](/zh-CN/guides/plugins/) 编写自定义插件。

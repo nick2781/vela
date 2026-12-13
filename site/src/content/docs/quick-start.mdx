@@ -1,0 +1,77 @@
+---
+title: Quick Start
+description: Install Vela on macOS, enable HTTPS MITM capture, apply a declarative YAML rule pack, and connect the vela CLI.
+---
+
+This guide walks through installing Vela, inspecting live HTTPS or gRPC traffic, and running your first automated rewrite rule from both the GUI and CLI.
+
+## Install Vela
+
+Download the latest macOS release from [GitHub Releases](https://github.com/nick2781/vela/releases) and drag `Vela.app` into `/Applications`.
+
+To install the `vela` CLI symlink into `/usr/local/bin/vela` or `~/.local/bin/vela`:
+
+1. Open **Settings** in Vela and click **Install CLI**.
+2. Verify the connection from your terminal:
+
+```bash
+vela doctor --json
+vela status --json
+```
+
+## Start Capturing Traffic
+
+1. Click **Capture** in the top status bar (or open the **Capture** page and enable the capture proxy).
+2. To decrypt HTTPS traffic, open **Capture → Mobile CA** and install/trust the generated root CA in the macOS Keychain or an iOS Simulator.
+3. Add target hostnames to the MITM host list, or use the CLI:
+
+```bash
+vela capture on --takeover --json
+vela capture mitm add api.example.com --json
+vela capture list --limit 20 --json
+```
+
+## Apply Your First YAML Rewrite Rule
+
+Create a temporary rule pack that injects a canary header and patches a JSON (or decoded Protobuf) response field for 15 minutes:
+
+```bash
+cat <<'YAML' | vela rules apply - --ephemeral --ttl 15m --json
+version: 1
+name: quickstart-demo
+enabled: true
+priority: 10
+rules:
+  - id: inject-canary
+    enabled: true
+    match:
+      url: "*api.example.com/v1/*"
+    request:
+      set_headers:
+        X-Canary: "true"
+    response:
+      json_patch:
+        featureEnabled: true
+YAML
+```
+
+Inspect the rewritten exchange and its before/after diff:
+
+```bash
+vela capture list --rule quickstart-demo --json
+vela capture show 1 --diff
+```
+
+## Install the AI Agent Skill
+
+Vela ships with a built-in skill definition so coding agents know how to inspect live traffic, apply ephemeral YAML mocks, and manage plugins safely:
+
+```bash
+vela skill install
+```
+
+## Next Steps
+
+- Learn the full [YAML Rule Pack specification](/guides/rewrite/).
+- Load `.proto` schemas with [Protobuf & gRPC Decoding](/guides/protobuf/).
+- Build your own decoder or rewriter with the [External Plugin Specification](/guides/plugins/).

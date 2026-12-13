@@ -1,0 +1,100 @@
+---
+title: CLI and AI Agent Reference
+description: Complete reference for the vela CLI over local IPC (vela-ctl.sock), including traffic capture, YAML rule packs, plugins, Protobuf schemas, and AI Agent skills.
+---
+
+The `vela` CLI (`vela-cli`) is a zero-UI native binary that communicates with the running Vela runtime over a private Unix domain socket (`vela-ctl.sock`, overridable via `VELA_SOCKET`). Every command supports `--json` for structured output.
+
+## Health and Status
+
+```bash
+vela doctor --json
+vela status --json
+vela skill install
+```
+
+## Capture and Inspection
+
+```bash
+# Start or stop capture proxy
+vela capture on --port 9098 --takeover --json
+vela capture off --json
+
+# Unified query, regex, protocol, rule, and body filtering
+vela capture list --query "host:rpc.example.test proto:grpc status:200" --limit 20 --json
+vela capture watch --protocol grpc --body-regex "vip|quota" --json
+vela capture wait --query "method:POST path:/v1/checkout" --timeout 30 --json
+
+# Inspect details, decoded Protobuf JSON, code snippets, or Before/After diff
+vela capture show 1 --json
+vela capture show 1 --format decoded
+vela capture show 1 --format curl
+vela capture show 1 --diff
+vela capture diff 1 2 --json
+
+# Replay, compose, export redacted bundle, or import HAR
+vela capture replay 1 --json
+vela capture compose --method POST --url https://api.example.com/v1/test \
+  -H "Content-Type: application/json" --body '{"ok":true}' --json
+vela capture bundle 1 --json
+vela capture import ./trace.har --json
+
+# MITM hosts, breakpoints, and iOS Simulator CA
+vela capture mitm add api.example.com --json
+vela capture breakpoint list --json
+vela capture simulator list --json
+vela capture simulator install-ca --json
+```
+
+## Declarative YAML Rule Packs
+
+```bash
+vela rules list --json
+vela rules show checkout-debug --json
+vela rules from-capture 1
+vela rules validate ./mock.yaml --json
+vela rules test ./mock.yaml --method POST --url https://api.example.com/v1/orders \
+  --response-body '{"ok":true}' --json
+
+# Apply from file or stdin (`-`) with optional ephemeral TTL (`15m`, `1h`, `300s`)
+cat ./mock.yaml | vela rules apply - --ephemeral --ttl 15m --json
+vela rules enable checkout-debug --json
+vela rules disable checkout-debug --json
+vela rules remove checkout-debug --json
+vela rules clear-ephemeral --json
+```
+
+## Plugins and Protobuf Schemas
+
+```bash
+# Plugin lifecycle
+vela plugin list --json
+vela plugin inspect vela.decoder.protobuf --json
+vela plugin enable vela.routing --json
+vela plugin disable vela.routing --json
+vela plugin reload --json
+
+# External JSON-RPC plugins
+vela plugin new my-decoder --lang python --install --link --json
+vela plugin install ./examples/plugins/custom-header-decoder --link --json
+vela plugin test ext.custom-header-decoder --method decode_payload \
+  --input '{"content_type":"application/x-vela-custom","payload_base64":"YT0xO2I9Mg=="}' --json
+vela plugin remove ext.custom-header-decoder --json
+
+# Protobuf schema registry
+vela plugin protobuf status --json
+vela plugin protobuf add-dir /path/to/proto --json
+vela plugin protobuf add-mapping --url "*/v1/profile*" \
+  --req user.v1.GetProfileRequest --res user.v1.GetProfileResponse --json
+vela plugin protobuf decode --type user.v1.GetProfileResponse --base64 "..." --json
+```
+
+## Routing, Proxy, TUN, and DNS
+
+```bash
+vela mode rule --json
+vela proxy on --json
+vela tun on --json
+vela dns query example.com --type A --json
+vela dns flush --json
+```

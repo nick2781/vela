@@ -27,6 +27,150 @@ use tokio::sync::{mpsc, oneshot, watch};
 use vela_domain::*;
 use vela_mihomo::MockSource;
 pub use vela_platform::process_icon_png;
+use vela_plugin::PluginRegistry;
+
+/// Unified regex/structured capture filter helper exposed to UI without leaking `vela-plugin`.
+pub fn matches_capture_filter(
+    exchange: &CapturedExchange,
+    query: &str,
+    regex_mode: bool,
+) -> Result<bool, VelaError> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(true);
+    }
+    let compiled = vela_plugin::CompiledMatcher::parse_filter_bar(trimmed, regex_mode)?;
+    Ok(compiled.matches_exchange(exchange))
+}
+
+/// Converts the active Capture Filter Bar query into a ready-to-edit YAML Rule Pack template.
+pub fn filter_bar_to_yaml_pack(query: &str, regex_mode: bool, pack_name: &str) -> String {
+    let matcher = vela_plugin::CompiledMatcher::filter_bar_to_matcher(query, regex_mode);
+    let pack = RulePack {
+        version: 1,
+        name: if pack_name.trim().is_empty() {
+            "custom-rule-pack".into()
+        } else {
+            pack_name.trim().to_owned()
+        },
+        description: Some("Created from Capture Filter".into()),
+        enabled: true,
+        priority: 100,
+        rules: vec![TrafficRule {
+            id: "rule-1".into(),
+            enabled: true,
+            description: Some("Edit request/mock/response mutations below".into()),
+            matcher,
+            request: None,
+            mock: None,
+            response: Some(ResponseMutation {
+                set_status: None,
+                set_headers: [("X-Vela-Rewritten".into(), "true".into())]
+                    .into_iter()
+                    .collect(),
+                del_headers: Vec::new(),
+                body_replace: None,
+                json_patch: None,
+                set_body: None,
+            }),
+        }],
+    };
+    serde_saphyr::to_string(&pack).unwrap_or_default()
+}
+
+pub fn validate_rule_pack_yaml(raw_yaml: &str) -> Result<RulePack, VelaError> {
+    vela_plugin::YamlRulePackEngine::validate_yaml(raw_yaml)
+}
+
+pub fn serialize_protobuf_config_yaml(config: &ProtobufConfig) -> String {
+    serde_saphyr::to_string(config).unwrap_or_default()
+}
+
+/// Scaffolds a new runnable external JSON-RPC plugin (`python`, `node`, or `sh`).
+pub fn scaffold_external_plugin(
+    parent_dir: &std::path::Path,
+    name: &str,
+    lang: &str,
+) -> Result<PathBuf, VelaError> {
+    vela_plugin::scaffold_plugin(parent_dir, name, lang)
+}
+
+/// Generates a starter declarative YAML Rule Pack directly from a captured exchange.
+pub fn exchange_to_yaml_pack(exchange: &CapturedExchange) -> String {
+    let safe_slug: String = exchange
+        .host
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let pack_name = format!(
+        "capture-{}-{}",
+        exchange.id,
+        safe_slug
+            .trim_matches('-')
+            .chars()
+            .take(24)
+            .collect::<String>()
+    );
+    let url_pattern = if exchange.path.is_empty() || exchange.path == "/" {
+        format!("*{}*", exchange.host)
+    } else {
+        let base_path = exchange.path.split('?').next().unwrap_or(&exchange.path);
+        format!("*{}{}*", exchange.host, base_path)
+    };
+    let (json_patch, set_body) = if let Some(decoded) = exchange
+        .decoded_response_body
+        .as_deref()
+        .or((!exchange.response_body.is_empty()).then_some(exchange.response_body.as_str()))
+    {
+        if serde_json::from_str::<serde_json::Value>(decoded).is_ok() {
+            (Some(serde_json::json!({ "vela_patched": true })), None)
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+    let pack = RulePack {
+        version: 1,
+        name: pack_name,
+        description: Some(format!(
+            "Generated from capture #{} ({} {})",
+            exchange.id, exchange.method, exchange.url
+        )),
+        enabled: true,
+        priority: 50,
+        rules: vec![TrafficRule {
+            id: format!("rule-{}", exchange.id),
+            enabled: true,
+            description: Some("Edit request headers, mock response, or response patch".into()),
+            matcher: TrafficMatcher {
+                method: MethodFilter::Single(exchange.method.clone()),
+                url: Some(url_pattern),
+                host: Some(exchange.host.clone()),
+                ..Default::default()
+            },
+            request: None,
+            mock: None,
+            response: Some(ResponseMutation {
+                set_status: None,
+                set_headers: [("X-Vela-Rewritten".into(), "true".into())]
+                    .into_iter()
+                    .collect(),
+                del_headers: Vec::new(),
+                body_replace: None,
+                json_patch,
+                set_body,
+            }),
+        }],
+    };
+    serde_saphyr::to_string(&pack).unwrap_or_default()
+}
 
 enum RuntimeCommand {
     Action(AppCommand),
@@ -161,6 +305,84 @@ enum RuntimeCommand {
     ResetProfileOverrides {
         id: String,
         reply: oneshot::Sender<Result<(), VelaError>>,
+    },
+    SetPluginEnabled {
+        id: String,
+        enabled: bool,
+        reply: oneshot::Sender<Result<PluginRegistrySnapshot, VelaError>>,
+    },
+    ReloadPlugins {
+        reply: oneshot::Sender<PluginRegistrySnapshot>,
+    },
+    SaveProtobufYaml {
+        raw_yaml: String,
+        reply: oneshot::Sender<Result<PluginRegistrySnapshot, VelaError>>,
+    },
+    SaveProtobufConfig {
+        config: ProtobufConfig,
+        reply: oneshot::Sender<Result<PluginRegistrySnapshot, VelaError>>,
+    },
+    ApplyRulePackYaml {
+        raw_yaml: String,
+        ephemeral: bool,
+        ttl_secs: Option<u64>,
+        reply: oneshot::Sender<Result<RulePackSummary, VelaError>>,
+    },
+    SetRulePackEnabled {
+        name: String,
+        enabled: bool,
+        reply: oneshot::Sender<Result<RulePackSummary, VelaError>>,
+    },
+    RemoveRulePack {
+        name: String,
+        reply: oneshot::Sender<Result<bool, VelaError>>,
+    },
+    ClearEphemeralRulePacks {
+        reply: oneshot::Sender<usize>,
+    },
+    TestRulePackYaml {
+        raw_yaml: String,
+        input: RuleTestInput,
+        reply: oneshot::Sender<RuleTestResult>,
+    },
+    ReloadRulePacks {
+        reply: oneshot::Sender<Result<usize, VelaError>>,
+    },
+    InstallExternalPlugin {
+        path: PathBuf,
+        symlink: bool,
+        reply: oneshot::Sender<Result<(PluginInfo, PluginRegistrySnapshot), VelaError>>,
+    },
+    RemoveExternalPlugin {
+        id: String,
+        reply: oneshot::Sender<Result<(bool, PluginRegistrySnapshot), VelaError>>,
+    },
+    TestExternalPlugin {
+        id: String,
+        method: String,
+        params: serde_json::Value,
+        reply: oneshot::Sender<Result<serde_json::Value, VelaError>>,
+    },
+    ProtobufAddDir {
+        dir: String,
+        reply: oneshot::Sender<Result<PluginRegistrySnapshot, VelaError>>,
+    },
+    ProtobufRemoveDir {
+        dir: String,
+        reply: oneshot::Sender<Result<PluginRegistrySnapshot, VelaError>>,
+    },
+    ProtobufAddMapping {
+        mapping: ProtobufEndpointMapping,
+        reply: oneshot::Sender<Result<PluginRegistrySnapshot, VelaError>>,
+    },
+    ProtobufRemoveMapping {
+        id: String,
+        reply: oneshot::Sender<Result<PluginRegistrySnapshot, VelaError>>,
+    },
+    ProtobufDecodeSample {
+        message_type: Option<String>,
+        raw: Vec<u8>,
+        reply: oneshot::Sender<Result<serde_json::Value, VelaError>>,
     },
 }
 
@@ -506,6 +728,221 @@ impl RuntimeHandle {
             .map_err(|_| VelaError::CommandUnavailable)?;
         result.await.map_err(|_| VelaError::CommandUnavailable)?
     }
+    pub async fn set_plugin_enabled(
+        &self,
+        id: String,
+        enabled: bool,
+    ) -> Result<PluginRegistrySnapshot, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::SetPluginEnabled { id, enabled, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn reload_plugins(&self) -> Result<PluginRegistrySnapshot, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ReloadPlugins { reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)
+    }
+    pub async fn save_protobuf_yaml(
+        &self,
+        raw_yaml: String,
+    ) -> Result<PluginRegistrySnapshot, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::SaveProtobufYaml { raw_yaml, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn save_protobuf_config(
+        &self,
+        config: ProtobufConfig,
+    ) -> Result<PluginRegistrySnapshot, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::SaveProtobufConfig { config, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn apply_rule_pack_yaml(
+        &self,
+        raw_yaml: String,
+        ephemeral: bool,
+        ttl_secs: Option<u64>,
+    ) -> Result<RulePackSummary, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ApplyRulePackYaml {
+                raw_yaml,
+                ephemeral,
+                ttl_secs,
+                reply,
+            })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn set_rule_pack_enabled(
+        &self,
+        name: String,
+        enabled: bool,
+    ) -> Result<RulePackSummary, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::SetRulePackEnabled {
+                name,
+                enabled,
+                reply,
+            })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn remove_rule_pack(&self, name: String) -> Result<bool, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::RemoveRulePack { name, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn clear_ephemeral_rule_packs(&self) -> Result<usize, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ClearEphemeralRulePacks { reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)
+    }
+    pub async fn test_rule_pack_yaml(
+        &self,
+        raw_yaml: String,
+        input: RuleTestInput,
+    ) -> Result<RuleTestResult, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::TestRulePackYaml {
+                raw_yaml,
+                input,
+                reply,
+            })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)
+    }
+    pub async fn reload_rule_packs(&self) -> Result<usize, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ReloadRulePacks { reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn install_external_plugin(
+        &self,
+        path: PathBuf,
+        symlink: bool,
+    ) -> Result<(PluginInfo, PluginRegistrySnapshot), VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::InstallExternalPlugin {
+                path,
+                symlink,
+                reply,
+            })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn remove_external_plugin(
+        &self,
+        id: String,
+    ) -> Result<(bool, PluginRegistrySnapshot), VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::RemoveExternalPlugin { id, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn test_external_plugin(
+        &self,
+        id: String,
+        method: String,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::TestExternalPlugin {
+                id,
+                method,
+                params,
+                reply,
+            })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    /// Convenience UI smoke-test helper that avoids exposing `serde_json` to `vela-ui`.
+    pub async fn test_external_plugin_sample(&self, id: String) -> Result<u64, VelaError> {
+        let params = serde_json::json!({
+            "url": "https://api.example.test/v1/demo",
+            "method": "POST",
+            "direction": "response",
+            "content_type": "application/octet-stream",
+            "headers": [],
+            "payload_base64": "SGVsbG8gVmVsYQ=="
+        });
+        let val = self
+            .test_external_plugin(id, "decode_payload".into(), params)
+            .await?;
+        Ok(val["elapsed_ms"].as_u64().unwrap_or(0))
+    }
+    pub async fn protobuf_add_dir(&self, dir: String) -> Result<PluginRegistrySnapshot, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ProtobufAddDir { dir, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn protobuf_remove_dir(
+        &self,
+        dir: String,
+    ) -> Result<PluginRegistrySnapshot, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ProtobufRemoveDir { dir, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn protobuf_add_mapping(
+        &self,
+        mapping: ProtobufEndpointMapping,
+    ) -> Result<PluginRegistrySnapshot, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ProtobufAddMapping { mapping, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn protobuf_remove_mapping(
+        &self,
+        id: String,
+    ) -> Result<PluginRegistrySnapshot, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ProtobufRemoveMapping { id, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn protobuf_decode_sample(
+        &self,
+        message_type: Option<String>,
+        raw: Vec<u8>,
+    ) -> Result<serde_json::Value, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ProtobufDecodeSample {
+                message_type,
+                raw,
+                reply,
+            })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
     pub async fn shutdown(&self) {
         let _ = self.stop.send(true);
         let mut stopped = self.stopped.clone();
@@ -540,8 +977,12 @@ impl RuntimeEngine {
         let ipc_stop = stop.requested.clone();
         if !options.dashboard_client {
             let ipc_handle = handle.clone();
+            let socket_override = options
+                .data_home
+                .as_ref()
+                .map(|dir| dir.join("vela-ctl.sock"));
             runtime.spawn(async move {
-                ipc::spawn_server(ipc_handle, ipc_stop);
+                ipc::spawn_server(ipc_handle, socket_override, ipc_stop);
             });
         }
         if options.mock {
@@ -877,12 +1318,85 @@ async fn run_mock(
             ssid_redacted: false,
         },
         core_version: if stress {
-            "Mihomo · Mock stress".into()
+            "Vela Core · Mock stress".into()
         } else {
-            "Mihomo · Mock".into()
+            "Vela Core · Mock".into()
         },
         ..Default::default()
     };
+    let mock_plugin_dir = std::env::temp_dir().join("vela-mock-plugins");
+    let demo_proto_dir = mock_plugin_dir.join("demo_protos");
+    let _ = std::fs::create_dir_all(&demo_proto_dir);
+    let _ = std::fs::write(
+        demo_proto_dir.join("user.proto"),
+        r#"syntax = "proto3";
+package user.v1;
+
+service UserService {
+  rpc GetProfile (GetProfileRequest) returns (GetProfileResponse);
+  rpc UpdateQuota (UpdateQuotaRequest) returns (GetProfileResponse);
+}
+
+message GetProfileRequest {
+  string uid = 1;
+  bool include_entitlements = 2;
+}
+
+message UpdateQuotaRequest {
+  string uid = 1;
+  int64 quota = 2;
+}
+
+message GetProfileResponse {
+  string uid = 1;
+  string tier = 2;
+  bool is_vip = 3;
+  int64 quota = 4;
+}
+"#,
+    );
+    let demo_plugins = Arc::new(PluginRegistry::new(mock_plugin_dir));
+    let _ = demo_plugins.save_protobuf_config(ProtobufConfig {
+        include_dirs: vec![demo_proto_dir.to_string_lossy().into_owned()],
+        files: Vec::new(),
+        mappings: vec![ProtobufEndpointMapping {
+            id: "user-profile-rpc".into(),
+            matcher: TrafficMatcher {
+                url: Some("*/user.v1.UserService/GetProfile*".into()),
+                method: MethodFilter::Single("POST".into()),
+                ..Default::default()
+            },
+            request_type: Some("user.v1.GetProfileRequest".into()),
+            response_type: Some("user.v1.GetProfileResponse".into()),
+        }],
+    });
+    let _ = demo_plugins.rules.apply_yaml(
+        r#"version: 1
+name: checkout-debug
+description: Canary header injection + Protobuf VIP patch
+enabled: true
+priority: 10
+rules:
+  - id: canary-header
+    match:
+      method: POST
+      url: "/^https://rpc\\.example\\.test/user\\.v1\\.UserService/"
+    request:
+      set_headers:
+        X-Canary: "1"
+  - id: patch-vip-proto
+    match:
+      url: "*/user.v1.UserService/GetProfile"
+      status: "200"
+    response:
+      json_patch:
+        isVip: true
+        quota: 9999
+"#,
+        true,
+        Some(1800),
+    );
+    settings.plugins = demo_plugins.snapshot();
     tx.settings.send_replace(Arc::new(settings.clone()));
     let mut proxies = MockSource::proxies();
     let mut source = MockSource::default();
@@ -921,7 +1435,7 @@ async fn run_mock(
         rules: demo_rules.clone(),
         imported_count: 0,
     }));
-    let mut demo_capture = capture::demo_snapshot(None);
+    let mut demo_capture = capture::demo_snapshot(None, demo_plugins.rule_pack_summaries());
     tx.capture.send_replace(Arc::new(demo_capture.clone()));
     let mut demo_dns = observability::demo_dns_stream();
     tx.dns_stream.send_replace(Arc::new(demo_dns.clone()));
@@ -1050,7 +1564,8 @@ async fn run_mock(
                         continue;
                     }
                     RuntimeCommand::UpdateCaptureConfig { config, reply } => {
-                        demo_capture = capture::demo_snapshot(Some(config));
+                        demo_capture =
+                            capture::demo_snapshot(Some(config), demo_plugins.rule_pack_summaries());
                         tx.capture.send_replace(Arc::new(demo_capture.clone()));
                         let _ = reply.send(Ok(()));
                         continue;
@@ -1112,6 +1627,7 @@ async fn run_mock(
                             frames: Vec::new(),
                             response_image_base64: None,
                             note: Some("Composed (offline demo)".into()),
+                            ..CapturedExchange::default()
                         };
                         demo_capture.exchanges.insert(0, composed.clone());
                         tx.capture.send_replace(Arc::new(demo_capture.clone()));
@@ -1302,6 +1818,185 @@ async fn run_mock(
                             imported_count: 0,
                         }));
                         let _ = reply.send(Ok(()));
+                        continue;
+                    }
+                    RuntimeCommand::SetPluginEnabled { id, enabled, reply } => {
+                        let res = demo_plugins.set_enabled(&id, enabled);
+                        if let Ok(snap) = &res {
+                            settings.plugins = snap.clone();
+                            tx.settings.send_replace(Arc::new(settings.clone()));
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ReloadPlugins { reply } => {
+                        demo_plugins.reload_all();
+                        let snap = demo_plugins.snapshot();
+                        settings.plugins = snap.clone();
+                        tx.settings.send_replace(Arc::new(settings.clone()));
+                        demo_capture.rule_packs = demo_plugins.rule_pack_summaries();
+                        tx.capture.send_replace(Arc::new(demo_capture.clone()));
+                        let _ = reply.send(snap);
+                        continue;
+                    }
+                    RuntimeCommand::SaveProtobufYaml { raw_yaml, reply } => {
+                        let res = demo_plugins.save_protobuf_yaml(&raw_yaml);
+                        if let Ok(snap) = &res {
+                            settings.plugins = snap.clone();
+                            tx.settings.send_replace(Arc::new(settings.clone()));
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::SaveProtobufConfig { config, reply } => {
+                        let res = demo_plugins.save_protobuf_config(config);
+                        if let Ok(snap) = &res {
+                            settings.plugins = snap.clone();
+                            tx.settings.send_replace(Arc::new(settings.clone()));
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ApplyRulePackYaml {
+                        raw_yaml,
+                        ephemeral,
+                        ttl_secs,
+                        reply,
+                    } => {
+                        let res = demo_plugins.rules.apply_yaml(&raw_yaml, ephemeral, ttl_secs);
+                        demo_capture.rule_packs = demo_plugins.rule_pack_summaries();
+                        tx.capture.send_replace(Arc::new(demo_capture.clone()));
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::SetRulePackEnabled {
+                        name,
+                        enabled,
+                        reply,
+                    } => {
+                        let res = demo_plugins.rules.set_pack_enabled(&name, enabled);
+                        demo_capture.rule_packs = demo_plugins.rule_pack_summaries();
+                        tx.capture.send_replace(Arc::new(demo_capture.clone()));
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::RemoveRulePack { name, reply } => {
+                        let res = demo_plugins.rules.remove_pack(&name);
+                        demo_capture.rule_packs = demo_plugins.rule_pack_summaries();
+                        tx.capture.send_replace(Arc::new(demo_capture.clone()));
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ClearEphemeralRulePacks { reply } => {
+                        let count = demo_plugins.rules.clear_ephemeral();
+                        demo_capture.rule_packs = demo_plugins.rule_pack_summaries();
+                        tx.capture.send_replace(Arc::new(demo_capture.clone()));
+                        let _ = reply.send(count);
+                        continue;
+                    }
+                    RuntimeCommand::TestRulePackYaml {
+                        raw_yaml,
+                        input,
+                        reply,
+                    } => {
+                        let res = demo_plugins.test_rule_yaml(&raw_yaml, &input);
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ReloadRulePacks { reply } => {
+                        let res = demo_plugins.rules.reload_from_disk();
+                        demo_capture.rule_packs = demo_plugins.rule_pack_summaries();
+                        tx.capture.send_replace(Arc::new(demo_capture.clone()));
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::InstallExternalPlugin {
+                        path,
+                        symlink,
+                        reply,
+                    } => {
+                        let res = demo_plugins.install_external_plugin(&path, symlink);
+                        if let Ok((_, snap)) = &res {
+                            settings.plugins = snap.clone();
+                            tx.settings.send_replace(Arc::new(settings.clone()));
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::RemoveExternalPlugin { id, reply } => {
+                        let res = demo_plugins.remove_external_plugin(&id);
+                        if let Ok((_, snap)) = &res {
+                            settings.plugins = snap.clone();
+                            tx.settings.send_replace(Arc::new(settings.clone()));
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::TestExternalPlugin {
+                        id,
+                        method,
+                        params,
+                        reply,
+                    } => {
+                        let res = demo_plugins.test_external_plugin(&id, &method, params);
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ProtobufAddDir { dir, reply } => {
+                        let res = demo_plugins.protobuf_add_dir(dir);
+                        if let Ok(snap) = &res {
+                            settings.plugins = snap.clone();
+                            tx.settings.send_replace(Arc::new(settings.clone()));
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ProtobufRemoveDir { dir, reply } => {
+                        let res = demo_plugins.protobuf_remove_dir(&dir);
+                        if let Ok(snap) = &res {
+                            settings.plugins = snap.clone();
+                            tx.settings.send_replace(Arc::new(settings.clone()));
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ProtobufAddMapping { mapping, reply } => {
+                        let res = demo_plugins.protobuf_add_mapping(mapping);
+                        if let Ok(snap) = &res {
+                            settings.plugins = snap.clone();
+                            tx.settings.send_replace(Arc::new(settings.clone()));
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ProtobufRemoveMapping { id, reply } => {
+                        let res = demo_plugins.protobuf_remove_mapping(&id);
+                        if let Ok(snap) = &res {
+                            settings.plugins = snap.clone();
+                            tx.settings.send_replace(Arc::new(settings.clone()));
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ProtobufDecodeSample {
+                        message_type,
+                        raw,
+                        reply,
+                    } => {
+                        let res = demo_plugins
+                            .protobuf_decode_sample(message_type.as_deref(), &raw)
+                            .map(|decoded| {
+                                serde_json::json!({
+                                    "protocol": decoded.protocol,
+                                    "message_type": decoded.message_type,
+                                    "grpc_framed": decoded.grpc_framed,
+                                    "grpc_compressed": decoded.grpc_compressed,
+                                    "schema_resolved": decoded.schema_resolved,
+                                    "json": decoded.json,
+                                    "pretty_text": decoded.pretty_text,
+                                })
+                            });
+                        let _ = reply.send(res);
                         continue;
                     }
                 };

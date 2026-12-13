@@ -1,0 +1,52 @@
+---
+title: Protobuf 与 gRPC 解码
+description: 基于纯 Rust 编译 .proto 源文件（无需安装 protoc），自动解码 gRPC 与 HTTP+Protobuf 流量并支持 YAML 二进制字段改写。
+---
+
+内置插件 `vela.decoder.protobuf` 使用纯 Rust 编译器（`protox` + `prost-reflect`）直接编译你的 `.proto` 源文件目录，无需在系统中额外安装 `protoc`。
+
+## 配置文件（`protobuf.yaml`）
+
+Schema 目录和接口映射保存在 Vela 数据目录下的 `protobuf.yaml` 中，可在 **插件 → Protobuf 协议配置** 或通过 CLI 管理：
+
+```yaml
+include_dirs:
+  - /path/to/my-repo/proto
+files: []
+mappings:
+  - id: user-get-profile
+    match:
+      path: "*/user.v1.UserService/GetProfile*"
+    request_type: user.v1.GetProfileRequest
+    response_type: user.v1.GetProfileResponse
+```
+
+- `files` 为空时，Vela 会自动扫描并编译 `include_dirs` 下全部 `*.proto` 文件（自动处理相对 `import`）。
+- **gRPC 流量**（`content-type: application/grpc*`）：自动解包 5 字节长度前缀帧（支持 gzip 压缩帧），并直接按 `/<package>.<Service>/<Method>` 匹配已编译的 `service` 定义，无需手工写映射。
+- **HTTP+Protobuf 流量**（`application/x-protobuf`、`application/protobuf` 或自定义二进制接口）：通过 `mappings` 将 URL/路径绑定到完整限定的请求/响应消息类型。
+
+## CLI 操作
+
+```bash
+vela plugin protobuf add-dir /path/to/proto --json
+vela plugin protobuf add-mapping \
+  --url "*/v1/user/profile*" \
+  --req user.v1.GetProfileRequest \
+  --res user.v1.GetProfileResponse \
+  --json
+vela plugin protobuf status --json
+```
+
+直接用已加载的 Schema 离线解码 base64 或二进制样本：
+
+```bash
+vela plugin protobuf decode --type user.v1.GetProfileResponse --base64 "CgR1XzQyEgROaWNrGAEgZA==" --json
+```
+
+查看解码后的 gRPC / Protobuf 响应（`--format decoded` 输出纯净 JSON，可直接管道给 `jq`）：
+
+```bash
+vela capture list --protocol grpc --json
+vela capture show 1 --format decoded
+vela capture show 1 --diff
+```

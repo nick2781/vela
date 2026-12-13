@@ -4,12 +4,17 @@ use serde::{Deserialize, Serialize};
 /// Default local & private network bypass domains applied when System Proxy is enabled.
 pub const DEFAULT_BYPASS_DOMAINS: &[&str] = &[
     "127.0.0.1",
+    "127.0.0.0/8",
     "localhost",
+    "*.localhost",
     "*.local",
+    "*.lan",
     "10.0.0.0/8",
+    "100.64.0.0/10",
     "172.16.0.0/12",
     "192.168.0.0/16",
     "169.254.0.0/16",
+    "198.18.0.0/15",
     "::1",
     "fc00::/7",
     "fe80::/10",

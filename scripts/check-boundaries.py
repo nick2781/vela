@@ -6,7 +6,7 @@ import subprocess
 metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1"]))
 packages = {p["id"]: p for p in metadata["packages"]}
 edges = {n["id"]: n["dependencies"] for n in metadata["resolve"]["nodes"]}
-core = {f"vela-{name}" for name in ("domain", "mihomo", "service", "config", "platform", "runtime")}
+core = {f"vela-{name}" for name in ("domain", "plugin", "mihomo", "service", "config", "platform", "runtime")}
 for package in packages.values():
     if package["name"] not in core:
         continue

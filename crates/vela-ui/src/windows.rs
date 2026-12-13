@@ -10,11 +10,13 @@ mod migration;
 mod network_settings;
 mod network_tools;
 mod palette;
+mod plugins;
 mod policy;
 mod profile_editor;
 mod requests;
 mod rule_management;
 mod telemetry;
+mod yaml_rules;
 pub use app_info::{RestartForAppUpdate, open_about, open_shortcuts, open_update_check};
 pub use appearance::install_appearance;
 pub(crate) use appearance::{apply_theme, apply_theme_preference};
@@ -59,6 +61,8 @@ pub enum Page {
     Requests,
     History,
     Capture,
+    RewriteRules,
+    Plugins,
     Connectivity,
     Policy,
     Rules,
@@ -67,11 +71,13 @@ pub enum Page {
     Settings,
 }
 impl Page {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Overview,
         Self::Requests,
         Self::History,
         Self::Capture,
+        Self::RewriteRules,
+        Self::Plugins,
         Self::Connectivity,
         Self::Policy,
         Self::Rules,
@@ -93,6 +99,8 @@ impl Page {
             Self::Requests => Text::Requests,
             Self::History => Text::TrafficHistoryTab,
             Self::Capture => Text::CaptureMitm,
+            Self::RewriteRules => Text::RewriteRulesPage,
+            Self::Plugins => Text::PluginsPage,
             Self::Connectivity => Text::Connectivity,
             Self::Policy => Text::Policy,
             Self::Rules => Text::Rules,
@@ -107,6 +115,8 @@ impl Page {
             Self::Requests => IconName::ArrowLeftRight,
             Self::History => IconName::Clock,
             Self::Capture => IconName::Bug,
+            Self::RewriteRules => IconName::FileCode,
+            Self::Plugins => IconName::LayoutGrid,
             Self::Connectivity => IconName::Radar,
             Self::Policy => IconName::Waypoints,
             Self::Rules => IconName::ListFilter,
@@ -121,7 +131,7 @@ pub fn window_options(dashboard: bool, cx: &App) -> WindowOptions {
     let dimensions = if dashboard {
         size(px(1120.), px(720.))
     } else {
-        size(px(1180.), px(760.))
+        size(px(1280.), px(800.))
     };
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -364,7 +374,7 @@ pub struct MainWindow {
     stores: AppStores,
     collapsed: bool,
     page: Page,
-    pages: [Option<Entity<PageView>>; 10],
+    pages: [Option<Entity<PageView>>; 12],
     content: Entity<PageView>,
     header: Entity<Header>,
     active_requests: usize,
@@ -380,6 +390,12 @@ impl MainWindow {
             cx.observe(&stores.settings, |_, _, cx| cx.notify()),
             cx.observe(&stores.update, |_, _, cx| cx.notify()),
             cx.observe(&stores.capture, |_, _, cx| cx.notify()),
+            cx.observe(&stores.bridge, |main, bridge, cx| {
+                let target = bridge.update(cx, |b, _| b.pending_page.take());
+                if let Some(page) = target {
+                    main.navigate(page, cx);
+                }
+            }),
             cx.observe(&stores.telemetry, |view, telemetry, cx| {
                 let count = telemetry.read(cx).0.active_connections;
                 if view.active_requests != count {
@@ -389,7 +405,7 @@ impl MainWindow {
             }),
         ];
         let overview = cx.new(|cx| PageView::new(Page::Overview, stores.clone(), cx));
-        let mut pages: [Option<Entity<PageView>>; 10] = Default::default();
+        let mut pages: [Option<Entity<PageView>>; 12] = Default::default();
         pages[Page::Overview as usize] = Some(overview.clone());
         let main_weak = cx.entity().downgrade();
         Self {
@@ -494,7 +510,20 @@ impl Render for MainWindow {
                     .flex_none(),
             );
         let capture_running = self.stores.capture.read(cx).0.running;
+        let plugins_snap = self.stores.settings.read(cx).snapshot.plugins.clone();
+        let routing_enabled = plugins_snap.is_enabled(vela_domain::PLUGIN_ROUTING);
+        let diagnostics_enabled = plugins_snap.is_enabled(vela_domain::PLUGIN_DIAGNOSTICS);
+        let yaml_rules_enabled = plugins_snap.is_enabled(vela_domain::PLUGIN_YAML_RULES);
         for (index, page) in Page::ALL.into_iter().enumerate() {
+            if !routing_enabled && matches!(page, Page::Policy | Page::Rules | Page::Profiles) {
+                continue;
+            }
+            if !diagnostics_enabled && page == Page::Connectivity {
+                continue;
+            }
+            if !yaml_rules_enabled && page == Page::RewriteRules {
+                continue;
+            }
             if let Some(section) = page.section_header() {
                 if self.collapsed {
                     if index > 0 {
@@ -559,6 +588,36 @@ impl Render for MainWindow {
                 }
                 if page == Page::Capture && capture_running {
                     button = button.child(div().size(px(7.)).rounded_full().bg(cx.theme().success));
+                }
+                if page == Page::RewriteRules {
+                    let active_packs = self
+                        .stores
+                        .capture
+                        .read(cx)
+                        .0
+                        .rule_packs
+                        .iter()
+                        .filter(|p| p.enabled)
+                        .count();
+                    if active_packs > 0 {
+                        button = button.child(
+                            data_text(active_packs.to_string(), cx)
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(radius::BADGE)
+                                .text_size(text::CAPTION)
+                                .bg(if selected {
+                                    cx.theme().sidebar_accent_foreground.opacity(0.22)
+                                } else {
+                                    cx.theme().group_box
+                                })
+                                .text_color(if selected {
+                                    cx.theme().sidebar_accent_foreground
+                                } else {
+                                    cx.theme().foreground
+                                }),
+                        );
+                    }
                 }
                 if page == Page::Settings && self.stores.update.read(cx).0.is_ready() {
                     button =
@@ -860,6 +919,8 @@ struct PageView {
     requests: Option<Entity<RequestsView>>,
     history: Option<Entity<history::HistoryView>>,
     capture: Option<Entity<capture::CaptureView>>,
+    yaml_rules: Option<Entity<yaml_rules::YamlRulesView>>,
+    plugins: Option<Entity<plugins::PluginsView>>,
     connectivity: Option<Entity<egress::EgressView>>,
     rules: Option<Entity<RulesView>>,
     policy: Option<Entity<policy::PolicyView>>,
@@ -902,6 +963,10 @@ impl PageView {
                 .then(|| cx.new(|cx| history::HistoryView::new(stores.clone(), cx))),
             capture: (page == Page::Capture)
                 .then(|| cx.new(|cx| capture::CaptureView::new(stores.clone(), false, cx))),
+            yaml_rules: (page == Page::RewriteRules)
+                .then(|| cx.new(|cx| yaml_rules::YamlRulesView::new(stores.clone(), cx))),
+            plugins: (page == Page::Plugins)
+                .then(|| cx.new(|cx| plugins::PluginsView::new(stores.clone(), cx))),
             connectivity: (page == Page::Connectivity)
                 .then(|| cx.new(|cx| egress::EgressView::full(stores.clone(), cx))),
             rules: (page == Page::Rules).then(|| cx.new(|cx| RulesView::new(stores.clone(), cx))),
@@ -1009,14 +1074,18 @@ impl Render for PageView {
                         .child(t(locale, Text::DemoNotice)),
                 )
             });
+        let is_workspace = matches!(
+            self.page,
+            Page::Capture | Page::RewriteRules | Page::Plugins
+        );
         let mut content = column()
             .id("page-content")
             .flex_1()
             .min_w_0()
             .h_full()
-            .gap_4()
-            .px_6()
-            .py_5()
+            .gap(if is_workspace { px(10.) } else { px(16.) })
+            .px(if is_workspace { px(16.) } else { px(24.) })
+            .py(if is_workspace { px(12.) } else { px(20.) })
             .overflow_hidden()
             .child(heading);
         if !state.mock && !state.connected {
@@ -1086,6 +1155,8 @@ impl Render for PageView {
             Page::Requests => content = content.children(self.requests.clone()),
             Page::History => content = content.children(self.history.clone()),
             Page::Capture => content = content.children(self.capture.clone()),
+            Page::RewriteRules => content = content.children(self.yaml_rules.clone()),
+            Page::Plugins => content = content.children(self.plugins.clone()),
             Page::Connectivity => content = content.children(self.connectivity.clone()),
             Page::Rules => content = content.children(self.rules.clone()),
             Page::Profiles => {
@@ -1508,6 +1579,12 @@ impl Render for PageView {
                 let stop_stores = self.stores.clone();
                 let refresh_stores = self.stores.clone();
                 let data_stores = self.stores.clone();
+                let nav_stores = self.stores.clone();
+                let is_zh = matches!(locale, Locale::ZhCn);
+                let active_plugins = state.plugins.plugins.iter().filter(|p| p.enabled).count();
+                let total_plugins = state.plugins.plugins.len();
+                let pb_files = state.plugins.protobuf_loaded_files;
+                let pb_msgs = state.plugins.protobuf_message_types;
                 content = content
                     .child(appearance::desktop_controls(
                         &self.stores,
@@ -1515,6 +1592,61 @@ impl Render for PageView {
                         locale,
                         cx,
                     ))
+                    .child(
+                        card(cx).flex_none().w_full().p_4().child(
+                            row()
+                                .w_full()
+                                .justify_between()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    column()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .text_size(text::SECTION)
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(if is_zh {
+                                                    "插件与 Protobuf 协议工作台"
+                                                } else {
+                                                    "Plugins & Protobuf Schema Workbench"
+                                                }),
+                                        )
+                                        .child(
+                                            muted(
+                                                if is_zh {
+                                                    format!(
+                                                        "已启用 {active_plugins}/{total_plugins} 个插件 · {pb_files} 个 .proto 文件 · {pb_msgs} 个消息类型"
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "{active_plugins}/{total_plugins} plugins active · {pb_files} .proto file(s) · {pb_msgs} message type(s)"
+                                                    )
+                                                },
+                                                cx,
+                                            )
+                                            .text_size(text::CAPTION),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("settings-open-plugins-page")
+                                        .small()
+                                        .outline()
+                                        .rounded(radius::CONTROL)
+                                        .icon(IconName::LayoutGrid)
+                                        .label(if is_zh {
+                                            "打开插件与协议"
+                                        } else {
+                                            "Open Plugins & Proto"
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            nav_stores.navigate_to(Page::Plugins, cx);
+                                        }),
+                                ),
+                        ),
+                    )
                     .child(
                         card(cx).p_4().child(
                             row()

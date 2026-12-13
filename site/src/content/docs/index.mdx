@@ -1,0 +1,24 @@
+---
+title: Vela Documentation
+description: Native macOS network traffic analyzer, HTTPS/gRPC/Protobuf MITM debugger, declarative YAML rewrite engine, and extensible plugin platform with full CLI and AI Agent parity.
+---
+
+Vela is a native macOS network traffic analyzer and developer debugging workbench built in Rust and GPUI. It combines live HTTPS/gRPC/Protobuf/SSE/WebSocket inspection, declarative YAML request/response rewriting and mocking, a unified plugin architecture, policy-based traffic routing, and a local CLI control plane designed for both engineers and AI agents.
+
+![Vela Capture and Inspector](/assets/capture-light.png)
+
+## Core Capabilities
+
+- **Traffic Capture & MITM**: Decrypt and inspect HTTPS, HTTP/2, gRPC, Protobuf, GraphQL, SSE, and WebSocket traffic from macOS apps, mobile devices on LAN, and iOS Simulators.
+- **Declarative YAML Rewrite & Mock**: Automate request header injection, response modification, RFC 7396 `json_patch` (including binary Protobuf re-encoding), and Map Local mocks with persistent or TTL-expiring Agent packs.
+- **Built-in & Custom Plugins**: Everything in Vela is modeled as a plugin. Toggle built-in capabilities (`Capture`, `Routing`, `Diagnostics`, `YAML Rule Packs`, `Protobuf / RPC Decoder`) or install custom JSON-RPC plugins written in Python, Node.js, Go, Rust, or Shell.
+- **Policy Routing & Diagnostics**: Rule/Global/Direct routing with simultaneous System Proxy and TUN coexistence, bypass lists, network automation, DNS stream inspection, and egress/endpoint probes.
+- **Unified Runtime for GUI & CLI**: Both the native desktop interface and `vela` CLI operate on the same `vela-runtime` engine via `vela-ctl.sock` with `--json` and NDJSON streaming support.
+
+## Where to Start
+
+- [Quick Start](/quick-start/) — Install Vela, trust the local CA, capture your first HTTPS or gRPC exchange, and apply a YAML rewrite rule.
+- [Capture & MITM](/guides/capture/) — Unified filter bar, regex search, breakpoints, throttling, replay, compose, and mobile/simulator debugging.
+- [Declarative YAML Rewrite & Mock](/guides/rewrite/) — Full YAML Rule Pack specification, JSON/Protobuf patching, and ephemeral Agent TTL packs.
+- [Plugins & External Plugin Spec](/guides/plugins/) — Exact contract (`plugin.toml`, JSON-RPC 2.0 stdin/stdout protocol, hooks, and constraints) for building custom plugins.
+- [CLI & AI Agent Reference](/reference/cli/) — Complete `vela` CLI commands for automation and AI coding agents.

@@ -1,0 +1,193 @@
+---
+import "@fontsource-variable/inter";
+import "@fontsource-variable/jetbrains-mono";
+import "../styles/globals.css";
+import "../styles/prose.css";
+import { ClientRouter } from "astro:transitions";
+import { config } from "virtual:nimbus/config";
+import {
+  getCollectionLlmsUrl,
+  getVersionStatus,
+  withBase,
+} from "@cloudflare/nimbus-docs/runtime";
+import AgentDirective from "@/components/AgentDirective.astro";
+import { languageAlternates, localeFor } from "@/lib/languages";
+import { SearchDialog } from "@/components/ui/search";
+import NimbusHead from "@cloudflare/nimbus-docs/components/NimbusHead.astro";
+import WebMCP from "@/components/WebMCP.astro";
+import type { BasePageProps, HeadElement } from "@cloudflare/nimbus-docs/types";
+
+type Props = BasePageProps;
+
+const {
+  title,
+  description,
+  noindex,
+  markdownUrl,
+  socialImage,
+  lastUpdated,
+  head: pageHead = [],
+  collection,
+  entryId,
+  apiVersion,
+  coordinate,
+} = Astro.props;
+
+// `config.locale` is one value for the whole site, but this site carries two
+// documentation languages, so the page's own language comes from the collection
+// it was authored in (see src/lib/languages.ts). Pagefind, screen readers and
+// hyphenation all follow this attribute.
+const lang = localeFor(collection, config.locale ?? "en");
+// Per-page agent-index pointer. For pages in non-primary or version
+// collections, this resolves to `/<prefix>/llms.txt` (e.g. `/v0/llms.txt`
+// for a v0 docs page, `/blog/llms.txt` for a blog post). Falls back to
+// the root `/llms.txt` when no collection is provided.
+// Hidden-version pages don't advertise an agent index (the per-version
+// llms.txt isn't emitted for them); suppress the AgentDirective entirely.
+const versionStatusKey =
+  apiVersion && collection ? `${collection}@${apiVersion}` : collection;
+const versionStatus = versionStatusKey
+  ? await getVersionStatus(versionStatusKey)
+  : null;
+const isHiddenVersion = versionStatus?.isHidden === true;
+const llmsIndexPath = collection
+  ? await getCollectionLlmsUrl(collection)
+  : "/llms.txt";
+const baseUrl = import.meta.env.BASE_URL;
+const basedLlmsUrl = withBase(llmsIndexPath, baseUrl);
+const llmsUrl = Astro.site
+  ? new URL(basedLlmsUrl, Astro.site).href
+  : basedLlmsUrl;
+const basedMarkdownUrl = markdownUrl ? withBase(markdownUrl, baseUrl) : undefined;
+const resolvedMarkdownUrl =
+  basedMarkdownUrl && Astro.site
+    ? new URL(basedMarkdownUrl, Astro.site).href
+    : basedMarkdownUrl;
+
+// Emit standard bilingual hreflang alternates and Open Graph locale metadata
+// so search engines and social previews recognize the English / Chinese pair.
+const alternates = languageAlternates(collection, entryId, Astro.url.pathname, baseUrl);
+const defaultAlternate = alternates.find((item) => item.collection === "docs");
+const localeHead: HeadElement[] = [];
+if (lang === "zh-CN") {
+  localeHead.push({ tag: "meta", attrs: { property: "og:locale", content: "zh_CN" } });
+}
+if (alternates.length > 0) {
+  localeHead.push({
+    tag: "meta",
+    attrs: {
+      property: "og:locale:alternate",
+      content: lang === "zh-CN" ? "en_US" : "zh_CN",
+    },
+  });
+  for (const item of alternates) {
+    localeHead.push({
+      tag: "link",
+      attrs: {
+        rel: "alternate",
+        hreflang: item.lang,
+        href: Astro.site ? new URL(item.href, Astro.site).href : item.href,
+      },
+    });
+  }
+  if (defaultAlternate) {
+    localeHead.push({
+      tag: "link",
+      attrs: {
+        rel: "alternate",
+        hreflang: "x-default",
+        href: Astro.site
+          ? new URL(defaultAlternate.href, Astro.site).href
+          : defaultAlternate.href,
+      },
+    });
+  }
+}
+const combinedHead = [...localeHead, ...pageHead];
+---
+
+<!doctype html>
+<html lang={lang}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#141616" media="(prefers-color-scheme: dark)" />
+    <WebMCP />
+
+    <script is:inline>
+      (() => {
+        const KEY = "ui-mode";
+        const media = window.matchMedia("(prefers-color-scheme: dark)");
+
+        const readPref = () => {
+          try {
+            const v = localStorage.getItem(KEY);
+            return v === "dark" || v === "light" ? v : null;
+          } catch {
+            return null;
+          }
+        };
+
+        const resolveMode = () => readPref() ?? (media.matches ? "dark" : "light");
+
+        const applyTheme = () => {
+          const root = document.documentElement;
+          const mode = resolveMode();
+          if (mode === "dark") root.setAttribute("data-mode", "dark");
+          else root.removeAttribute("data-mode");
+          root.style.colorScheme = mode;
+          document.querySelectorAll("[data-nb-theme-toggle]").forEach((b) => {
+            b.setAttribute("data-nb-state", mode);
+          });
+        };
+
+        applyTheme();
+        document.addEventListener("astro:after-swap", applyTheme);
+        media.addEventListener("change", () => {
+          if (!readPref()) applyTheme();
+        });
+        window.addEventListener("storage", (e) => {
+          if (e.key === KEY) applyTheme();
+        });
+
+        window.__nbApplyTheme = applyTheme;
+      })();
+    </script>
+
+    <NimbusHead
+      title={title}
+      description={description}
+      noindex={noindex}
+      markdownUrl={markdownUrl}
+      socialImage={socialImage}
+      lastUpdated={lastUpdated}
+      head={combinedHead}
+      collection={collection}
+      entryId={entryId}
+      apiVersion={apiVersion}
+      coordinate={coordinate}
+    />
+    <ClientRouter />
+  </head>
+  <body class="min-h-screen bg-background text-foreground antialiased">
+    <a
+      href="#main-content"
+      class="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-100 focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:no-underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+    >
+      {lang === "zh-CN" ? "跳转到正文" : "Skip to content"}
+    </a>
+    {!isHiddenVersion && (
+      <AgentDirective markdownUrl={resolvedMarkdownUrl ?? null} llmsUrl={llmsUrl} />
+    )}
+    <slot />
+    {config.search !== false && <SearchDialog />}
+
+    <script>
+      import { codeCopy, headingAnchors } from "@cloudflare/nimbus-docs/client";
+      codeCopy();
+      headingAnchors();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,49 @@
+---
+title: 抓包与 MITM
+description: 使用统一正则过滤栏、独立协议列、断点、限速、重放与移动端证书配置调试 HTTPS、gRPC、Protobuf、GraphQL、SSE 和 WebSocket 流量。
+---
+
+**抓包** 页面提供宽敞的流量分析工作区，支持上下分栏（默认）与左右分栏自由切换、独立的 `Protocol` 协议列，以及一体化的请求/响应详情检视器。
+
+![Vela 抓包深色主题](/assets/capture-dark.png)
+
+## 统一过滤与正则搜索
+
+过滤栏支持结构化语法与原生正则表达式（点击 `.*` 按钮或在 CLI 中传入 `--regex`）：
+
+| 过滤条件 | 含义 | 示例 |
+| --- | --- | --- |
+| `host:` | 匹配请求域名 | `host:api.example.com` |
+| `path:` | 匹配请求路径 | `path:/v1/checkout` |
+| `method:` | 匹配 HTTP 方法 | `method:POST` |
+| `status:` | 精确状态码或状态段 | `status:5xx`、`status:200` |
+| `proto:` | 协议标签 | `proto:grpc`、`proto:graphql`、`proto:sse`、`proto:ws` |
+| `rule:` | 命中的 YAML 规则包或规则 ID | `rule:checkout-debug` |
+| `body:` | 正文子串或 `/正则/` | `body:/"quota":\s*9999/` |
+| `process:` | 客户端进程名 | `process:Safari` |
+
+CLI 使用完全一致的查询语法：
+
+```bash
+vela capture list --query "host:rpc.example.test proto:grpc status:200" --json
+vela capture watch --protocol grpc --body-regex "vip|quota" --json
+vela capture wait --query "method:POST path:/v1/checkout" --timeout 30 --json
+```
+
+## 详情检视与操作
+
+- **重放与构造请求**：一键重放任意历史请求，或自由构造新的 HTTP / HTTPS 请求直发观测。
+- **一键生成 YAML 规则**：点击详情栏 **YAML Rule**（或运行 `vela rules from-capture <id>`）自动生成针对当前接口的 YAML 规则草稿。
+- **Before / After 对比**：当规则或插件修改了请求/响应（包含解码后的 Protobuf JSON）时，可一键对比改写前后差异（CLI：`vela capture show <id> --diff`）。
+- **代码导出与脱敏诊断包**：支持复制为 `cURL`、`fetch`、`Python`、原始 HTTP，或导出自动脱敏的诊断包（`vela capture bundle <id> --json`）。
+- **HAR 1.2**：支持导入导出标准 `.har` 抓包归档文件。
+
+## 手机与 iOS 模拟器调试
+
+- **iOS 模拟器**：在 **抓包 → Mobile CA** 自动发现已启动的模拟器并一键安装信任根证书，或运行 `vela capture simulator install-ca`。
+- **真机（iOS / Android）**：扫描局域网证书二维码安装并信任根证书，将设备 Wi-Fi HTTP 代理指向 Vela 的局域网抓包地址即可。
+
+## 断点与弱网限速
+
+- **实时断点**：拦截匹配条件的请求或响应，在转发前手工编辑 Header、状态码或 Body（`vela capture breakpoint add`）。
+- **弱网模拟**：支持预设 3G / LTE 及自定义带宽、延迟与丢包率。

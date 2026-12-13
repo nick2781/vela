@@ -1,0 +1,91 @@
+---
+title: Declarative YAML Rewrite and Mock
+description: Configure automated request/response rewrites, JSON and binary Protobuf patches, short-circuit Map Local mocks, and TTL-expiring Agent rule packs.
+---
+
+Vela's **Rewrite** engine (`vela.rules.yaml` plugin) uses declarative YAML Rule Packs stored under `~/.vela/rules.d/*.yaml` plus in-memory ephemeral packs with automatic TTL expiration.
+
+![Vela Rewrite IDE](/assets/rewrite-light.png)
+
+## Rule Pack Schema
+
+```yaml
+version: 1
+name: checkout-debug
+description: Inject canary header, patch gRPC Protobuf response, and mock feature flags
+enabled: true
+priority: 10
+rules:
+  - id: canary-header
+    enabled: true
+    match:
+      method: POST
+      host: "rpc.example.test"
+      path: "/user.v1.UserService/GetProfile"
+    request:
+      set_headers:
+        X-Canary: "true"
+      del_headers:
+        - X-Debug-Ignore
+
+  - id: patch-vip-profile
+    enabled: true
+    match:
+      path: "*/user.v1.UserService/GetProfile*"
+    response:
+      set_headers:
+        X-Vela-Patched: "grpc-vip"
+      json_patch:
+        isVip: true
+        quota: 9999
+
+  - id: mock-flags
+    enabled: true
+    match:
+      method: GET
+      path: "/v1/feature-flags"
+    mock:
+      status: 200
+      headers:
+        Content-Type: "application/json"
+      body: '{"beta":true,"darkMode":true}'
+```
+
+## Matcher Fields
+
+All fields inside `match` are optional and combined with logical AND:
+
+- `method`: Single method string (`POST`) or list (`[POST, PUT]`).
+- `url`: Glob pattern (`*api.example.com/v1/*`) or regex delimited by slashes (`/^https:\/\/api\.example\.com\/v[12]\//`).
+- `host`: Exact hostname, glob, or `/regex/`.
+- `path`: Path glob or `/regex/`.
+- `status`: Response status code or class (`200`, `5xx`).
+- `headers`: Key/value map matching request or response headers.
+- `body_regex`: Regular expression tested against request, response, or decoded Protobuf bodies.
+
+## Mutation Pipeline Order
+
+1. **Request rewrite** (`request`): Mutates headers (`set_headers`, `del_headers`), performs regex/text `body_replace`, applies `json_patch`, or replaces the body (`set_body`) before forwarding upstream.
+2. **Short-circuit mock** (`mock`): If matched, Vela immediately returns the configured `status`, `headers`, and `body` without contacting the upstream server.
+3. **Response rewrite** (`response`): Modifies upstream status (`set_status`), headers, text body, or applies RFC 7396 `json_patch`.
+
+### Automatic Protobuf Binary Patching
+
+When a response is a decoded `gRPC` or `HTTP+Protobuf` payload (see [Protobuf & gRPC Decoding](/guides/protobuf/)), `json_patch` automatically:
+
+1. Decodes the binary wire bytes into JSON using your compiled `.proto` schema.
+2. Merges your `json_patch` fields.
+3. Re-encodes the modified message back into valid Protobuf (and gRPC 5-byte length-prefixed framing when applicable) before delivering it to the client.
+4. Stores both the decoded **Before** and **After** JSON snapshots for instant diff inspection.
+
+## Persistent vs Ephemeral Packs
+
+- **Persistent Packs**: Saved as `~/.vela/rules.d/<name>.yaml` and reloaded across restarts.
+- **Ephemeral Agent Packs**: Applied with `--ephemeral --ttl <duration>` (e.g., `15m`, `1h`, `300s`). They stay in memory only, expire automatically, and can be cleared at once with `vela rules clear-ephemeral`.
+
+```bash
+vela rules validate ./mock.yaml --json
+vela rules test ./mock.yaml --method POST --url https://api.example.com/v1/checkout --response-body '{"ok":true}' --json
+vela rules apply ./mock.yaml --ephemeral --ttl 15m --json
+vela rules clear-ephemeral --json
+```

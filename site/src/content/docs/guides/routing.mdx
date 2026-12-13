@@ -1,0 +1,25 @@
+---
+title: Policy Routing, System Proxy, and TUN
+description: Configure outbound routing modes, run macOS System Proxy and TUN Mode side by side, customize bypass rules, and run DNS and egress diagnostics.
+---
+
+When the `vela.routing` plugin is enabled, Vela provides full outbound traffic routing (`Rule`, `Global`, and `Direct` modes), policy groups, YAML profiles, macOS System Proxy management, and privileged TUN Mode. Disabling `vela.routing` runs Vela purely as a standalone traffic analyzer with zero routing sidecar overhead.
+
+## System Proxy and TUN Coexistence
+
+Vela supports running **System Proxy** and **TUN** simultaneously (matching workflows familiar to Surge users):
+
+- **System Proxy**: Routes HTTP/HTTPS/SOCKS-aware applications cleanly with process and host metadata.
+- **TUN**: Transparently captures TCP/UDP traffic from CLI tools, non-proxy-aware desktop apps, and simulators through a virtual `utun` interface.
+
+To prevent routing loops and fragmentation stalls when both are active:
+
+1. **Bypass written before proxy activation**: Vela writes `ExceptionsList` (`127.0.0.1`, `127.0.0.0/8`, `localhost`, `*.localhost`, `*.local`, `*.lan`, `10.0.0.0/8`, `100.64.0.0/10`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `198.18.0.0/15`, `::1`, `fc00::/7`, `fe80::/10`) before enabling or switching proxy ports.
+2. **Default TUN MTU 1500**: Prevents PMTUD blackholes and QUIC/UDP download stalls over 1500-MTU Wi-Fi interfaces while honoring explicit custom `mtu` values in user profiles.
+3. **Private CIDR route exclusions**: Automatically excludes loopback, LAN, and multicast subnets from `utun` when not overridden by the active profile.
+
+## Network Automation and Profiles
+
+- **Profiles**: Import remote subscriptions or local YAML profiles, edit overrides with syntax validation and rollback protection, and switch profiles from the header menu or CLI.
+- **Network Automation**: Automatically switch outbound mode or System Proxy state based on active Wi-Fi SSID, gateway IP, or network interface.
+- **Probe & DNS** (`vela.diagnostics` plugin): Inspect real-time DNS queries, flush DNS caches, run egress IP/ASN audits, and test endpoint reachability through specific policies.

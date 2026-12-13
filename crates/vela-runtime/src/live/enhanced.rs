@@ -18,6 +18,22 @@ pub(super) fn configuration(payload: &str, mode: OutboundMode) -> Result<Value, 
     tun.insert("auto-route".into(), json!(true));
     tun.insert("auto-detect-interface".into(), json!(true));
     tun.entry("stack").or_insert_with(|| json!("mixed"));
+    tun.entry("mtu").or_insert_with(|| json!(1500));
+    tun.entry("route-exclude-address").or_insert_with(|| {
+        json!([
+            "127.0.0.0/8",
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "192.168.0.0/16",
+            "100.64.0.0/10",
+            "169.254.0.0/16",
+            "224.0.0.0/4",
+            "::1/128",
+            "fc00::/7",
+            "fe80::/10",
+            "ff00::/8",
+        ])
+    });
     map.insert("mode".into(), json!(mode));
     Ok(config)
 }
@@ -223,7 +239,20 @@ mod tests {
             config["tun"],
             json!({
                 "enable": true, "stack": "system", "strict-route": true,
-                "auto-route": true, "auto-detect-interface": true,
+                "auto-route": true, "auto-detect-interface": true, "mtu": 1500,
+                "route-exclude-address": [
+                    "127.0.0.0/8",
+                    "10.0.0.0/8",
+                    "172.16.0.0/12",
+                    "192.168.0.0/16",
+                    "100.64.0.0/10",
+                    "169.254.0.0/16",
+                    "224.0.0.0/4",
+                    "::1/128",
+                    "fc00::/7",
+                    "fe80::/10",
+                    "ff00::/8",
+                ],
             })
         );
         Ok(())

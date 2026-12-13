@@ -60,6 +60,7 @@ struct Live {
     proxies: ProxySnapshot,
     last_network_env: Option<NetworkEnvironment>,
     capture: super::capture::CaptureManager,
+    plugins: Arc<vela_plugin::PluginRegistry>,
     stability: super::observability::StabilityTracker,
     tx: Publishers,
     events: mpsc::Sender<Event>,
@@ -143,7 +144,11 @@ pub(super) async fn run(
     let log_secret = std::mem::take(&mut live.sensitive);
     let data_root = live.repo.root().to_path_buf();
     let aggregator = tokio::spawn(aggregate(events, tx.clone(), log_secret, Some(data_root)));
-    live.capture.set_upstream_port(live.settings.mixed_port);
+    if live.plugins.is_enabled(PLUGIN_ROUTING) {
+        live.capture.set_upstream_port(live.settings.mixed_port);
+    } else {
+        live.capture.set_upstream_port(0);
+    }
     live.capture.sync_startup().await;
     let mut streams = live.start_streams();
     let update_scheduler = if auto_update_checks {
@@ -312,7 +317,11 @@ pub(super) async fn run(
                         continue;
                     }
                     RuntimeCommand::UpdateCaptureConfig { config, reply } => {
-                        live.capture.set_upstream_port(live.settings.mixed_port);
+                        live.capture.set_upstream_port(if live.plugins.is_enabled(PLUGIN_ROUTING) {
+                            live.settings.mixed_port
+                        } else {
+                            0
+                        });
                         let want_takeover = config.enabled && config.takeover_system_proxy;
                         let capture_port = config.listen_port;
                         let result = live.capture.update_config(config).await;
@@ -323,7 +332,11 @@ pub(super) async fn run(
                         continue;
                     }
                     RuntimeCommand::ReplayCapture { exchange, reply } => {
-                        live.capture.set_upstream_port(live.settings.mixed_port);
+                        live.capture.set_upstream_port(if live.plugins.is_enabled(PLUGIN_ROUTING) {
+                            live.settings.mixed_port
+                        } else {
+                            0
+                        });
                         let state = live.capture.replay_state();
                         let exchange = *exchange;
                         tokio::spawn(async move {
@@ -332,7 +345,11 @@ pub(super) async fn run(
                         continue;
                     }
                     RuntimeCommand::ComposeCapture { request, reply } => {
-                        live.capture.set_upstream_port(live.settings.mixed_port);
+                        live.capture.set_upstream_port(if live.plugins.is_enabled(PLUGIN_ROUTING) {
+                            live.settings.mixed_port
+                        } else {
+                            0
+                        });
                         let state = live.capture.replay_state();
                         let request = *request;
                         tokio::spawn(async move {
@@ -492,6 +509,194 @@ pub(super) async fn run(
                     }
                     RuntimeCommand::ResetProfileOverrides { id, reply } => {
                         let _ = reply.send(live.reset_profile_overrides(id).await);
+                        continue;
+                    }
+                    RuntimeCommand::SetPluginEnabled { id, enabled, reply } => {
+                        let res = live.plugins.set_enabled(&id, enabled);
+                        if let Ok(snap) = &res {
+                            live.settings.plugins = snap.clone();
+                            if id == PLUGIN_ROUTING {
+                                if enabled {
+                                    live.capture.set_upstream_port(live.settings.mixed_port);
+                                } else {
+                                    live.capture.set_upstream_port(0);
+                                    if live.settings.system_proxy {
+                                        let _ = live.restore_system_proxy().await;
+                                    }
+                                    if live.settings.tun {
+                                        let _ = live.execute(AppCommand::SetTun(false)).await;
+                                    }
+                                }
+                            }
+                            live.publish_settings();
+                            live.capture.refresh_snapshot();
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ReloadPlugins { reply } => {
+                        live.plugins.reload_all();
+                        let snap = live.plugins.snapshot();
+                        live.settings.plugins = snap.clone();
+                        live.publish_settings();
+                        live.capture.refresh_snapshot();
+                        let _ = reply.send(snap);
+                        continue;
+                    }
+                    RuntimeCommand::SaveProtobufYaml { raw_yaml, reply } => {
+                        let res = live.plugins.save_protobuf_yaml(&raw_yaml);
+                        if let Ok(snap) = &res {
+                            live.settings.plugins = snap.clone();
+                            live.publish_settings();
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::SaveProtobufConfig { config, reply } => {
+                        let res = live.plugins.save_protobuf_config(config);
+                        if let Ok(snap) = &res {
+                            live.settings.plugins = snap.clone();
+                            live.publish_settings();
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ApplyRulePackYaml {
+                        raw_yaml,
+                        ephemeral,
+                        ttl_secs,
+                        reply,
+                    } => {
+                        let res = live.plugins.rules.apply_yaml(&raw_yaml, ephemeral, ttl_secs);
+                        live.capture.refresh_snapshot();
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::SetRulePackEnabled {
+                        name,
+                        enabled,
+                        reply,
+                    } => {
+                        let res = live.plugins.rules.set_pack_enabled(&name, enabled);
+                        live.capture.refresh_snapshot();
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::RemoveRulePack { name, reply } => {
+                        let res = live.plugins.rules.remove_pack(&name);
+                        live.capture.refresh_snapshot();
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ClearEphemeralRulePacks { reply } => {
+                        let count = live.plugins.rules.clear_ephemeral();
+                        live.capture.refresh_snapshot();
+                        let _ = reply.send(count);
+                        continue;
+                    }
+                    RuntimeCommand::TestRulePackYaml {
+                        raw_yaml,
+                        input,
+                        reply,
+                    } => {
+                        let res = live.plugins.test_rule_yaml(&raw_yaml, &input);
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ReloadRulePacks { reply } => {
+                        let res = live.plugins.rules.reload_from_disk();
+                        live.capture.refresh_snapshot();
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::InstallExternalPlugin {
+                        path,
+                        symlink,
+                        reply,
+                    } => {
+                        let res = live.plugins.install_external_plugin(&path, symlink);
+                        if let Ok((_, snap)) = &res {
+                            live.settings.plugins = snap.clone();
+                            live.publish_settings();
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::RemoveExternalPlugin { id, reply } => {
+                        let res = live.plugins.remove_external_plugin(&id);
+                        if let Ok((_, snap)) = &res {
+                            live.settings.plugins = snap.clone();
+                            live.publish_settings();
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::TestExternalPlugin {
+                        id,
+                        method,
+                        params,
+                        reply,
+                    } => {
+                        let res = live.plugins.test_external_plugin(&id, &method, params);
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ProtobufAddDir { dir, reply } => {
+                        let res = live.plugins.protobuf_add_dir(dir);
+                        if let Ok(snap) = &res {
+                            live.settings.plugins = snap.clone();
+                            live.publish_settings();
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ProtobufRemoveDir { dir, reply } => {
+                        let res = live.plugins.protobuf_remove_dir(&dir);
+                        if let Ok(snap) = &res {
+                            live.settings.plugins = snap.clone();
+                            live.publish_settings();
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ProtobufAddMapping { mapping, reply } => {
+                        let res = live.plugins.protobuf_add_mapping(mapping);
+                        if let Ok(snap) = &res {
+                            live.settings.plugins = snap.clone();
+                            live.publish_settings();
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ProtobufRemoveMapping { id, reply } => {
+                        let res = live.plugins.protobuf_remove_mapping(&id);
+                        if let Ok(snap) = &res {
+                            live.settings.plugins = snap.clone();
+                            live.publish_settings();
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::ProtobufDecodeSample {
+                        message_type,
+                        raw,
+                        reply,
+                    } => {
+                        let res = live
+                            .plugins
+                            .protobuf_decode_sample(message_type.as_deref(), &raw)
+                            .map(|decoded| {
+                                serde_json::json!({
+                                    "protocol": decoded.protocol,
+                                    "message_type": decoded.message_type,
+                                    "grpc_framed": decoded.grpc_framed,
+                                    "grpc_compressed": decoded.grpc_compressed,
+                                    "schema_resolved": decoded.schema_resolved,
+                                    "json": decoded.json,
+                                    "pretty_text": decoded.pretty_text,
+                                })
+                            });
+                        let _ = reply.send(res);
                         continue;
                     }
                 };
@@ -753,7 +958,10 @@ async fn initialize(
     } else {
         (false, EnhancedServiceInfo::default())
     };
-    let capture = super::capture::CaptureManager::new(repo.root(), tx.capture.clone());
+    let plugins = Arc::new(vela_plugin::PluginRegistry::new(repo.root().to_path_buf()));
+    let plugins_snapshot = plugins.snapshot();
+    let capture =
+        super::capture::CaptureManager::new(repo.root(), tx.capture.clone(), plugins.clone());
     let stability = super::observability::StabilityTracker::new(tx.stability.clone());
     let mut live = Live {
         #[cfg(target_os = "macos")]
@@ -765,6 +973,7 @@ async fn initialize(
         core,
         injections,
         capture,
+        plugins,
         stability,
         tx,
         events,
@@ -783,6 +992,7 @@ async fn initialize(
             #[cfg(target_os = "macos")]
             enhanced_service,
             network_env,
+            plugins: plugins_snapshot,
             network_automation,
             login_item,
             core_preference,
@@ -795,7 +1005,7 @@ async fn initialize(
         proxies: ProxySnapshot::default(),
     };
     live.publish_settings();
-    if auto_start {
+    if auto_start && live.plugins.is_enabled(PLUGIN_ROUTING) {
         live.settings.busy = true;
         live.publish_settings();
         let mut restored = false;

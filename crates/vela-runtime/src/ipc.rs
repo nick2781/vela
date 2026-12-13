@@ -119,15 +119,19 @@ Use the `vela` CLI with `--json` to inspect live traffic and control the running
   - `vela doctor --json`
   - `vela status --json`
 
-- **Capture & HTTPS / SSE / WebSocket Debugging**:
+- **Capture & HTTPS / gRPC / Protobuf / SSE / WebSocket Debugging**:
   - Start / stop capture: `vela capture on --takeover --json` / `vela capture off`
-  - Stream live requests (NDJSON): `vela capture watch --host api.example.com --status 5xx --json`
-  - Wait for the next matching request (ideal for test runs): `vela capture wait --host api.example.com --path /v1/checkout --timeout 30 --json`
+  - Unified filter bar (`--query`, `--regex`, `--protocol`, `--rule`, `--body-regex`) works on `list`, `watch`, and `wait`:
+    - `vela capture list --query "host:rpc.example.test proto:grpc status:200" --json`
+    - `vela capture watch --protocol grpc --body-regex "vip|quota" --json`
+    - `vela capture wait --query "method:POST path:/v1/checkout" --timeout 30 --json`
   - Export redacted incident bundle (headers/tokens masked + DNS + matched rule): `vela capture bundle <id> --json`
   - Interactive breakpoints: `vela capture breakpoint list|add|remove|pending|resume|abort`
   - Import HAR 1.2 file into capture view: `vela capture import <file.har> --json`
-  - List captured exchanges: `vela capture list --host api.example.com --stream --limit 20 --json`
-  - Inspect headers, body, cURL, and SSE/WS frames: `vela capture show <id> --json`
+  - Inspect headers, body, decoded Protobuf/gRPC, cURL/Fetch/Python, raw HTTP, or before/after rewrite diff:
+    - `vela capture show <id> --json`
+    - `vela capture show <id> --format curl|fetch|python|raw|decoded`
+    - `vela capture show <id> --diff`
   - Replay or compose modified requests:
     - `vela capture replay <id> --json`
     - `vela capture compose --method POST --url https://api.example.com/v1/test -H "Content-Type: application/json" --body '{"ok":true}' --json`
@@ -138,6 +142,32 @@ Use the `vela` CLI with `--json` to inspect live traffic and control the running
   - iOS Simulator CA trust:
     - `vela capture simulator list --json`
     - `vela capture simulator install-ca --json`
+
+- **Declarative YAML Rule Packs (Automated Request/Response Mock, Rewrite & JSON/Protobuf Patch)**:
+  - List / inspect active rule packs: `vela rules list --json` / `vela rules show <name> --json`
+  - Generate a starter YAML Rule Pack directly from a captured exchange: `vela rules from-capture <id>`
+  - Validate or dry-run a YAML rule pack (pass `-` to read YAML from stdin):
+    - `vela rules validate ./mock.yaml --json`
+    - `vela rules test ./mock.yaml --method POST --url https://api.example.com/v2/orders --body '{"a":1}' --json`
+  - Apply a rule pack (supports stdin `-` and human `--ttl` like `15m`, `1h`, `300s`):
+    - `vela rules apply ./mock.yaml --ephemeral --ttl 15m --json`
+    - `cat mock.yaml | vela rules apply - --ephemeral --ttl 15m --json`
+  - Enable / disable / remove / clear ephemeral packs: `vela rules enable <name>` / `vela rules disable <name>` / `vela rules remove <name>` / `vela rules clear-ephemeral`
+
+- **Plugins & Protobuf / RPC Schemas**:
+  - List / inspect / reload plugins: `vela plugin list --json` / `vela plugin inspect <id> --json` / `vela plugin reload --json`
+  - Enable / disable a plugin (`vela.routing`, `vela.rules.yaml`, `vela.decoder.protobuf`, or `ext.<name>`): `vela plugin enable <id>` / `vela plugin disable <id>`
+  - Scaffold, install, test & remove external JSON-RPC plugins:
+    - `vela plugin new my-decoder --lang python --install --link --json`
+    - `vela plugin install ./my-plugin --link --json`
+    - `vela plugin test ext.my-decoder --method decode_payload --json`
+    - `vela plugin remove ext.my-decoder --json`
+  - Manage Protobuf / RPC `.proto` schemas & decode samples:
+    - `vela plugin protobuf status --json`
+    - `vela plugin protobuf add-dir /path/to/protos --json` / `remove-dir /path/to/protos`
+    - `vela plugin protobuf add-mapping --id user-rpc --url "*/user.v1.UserService/GetProfile*" --req user.v1.GetProfileRequest --res user.v1.GetProfileResponse --json`
+    - `vela plugin protobuf apply ./protobuf.yaml --json`
+    - `vela plugin protobuf decode --type user.v1.GetProfileResponse ./payload.bin --json`
 
 - **Routing, Policies, Rules, DNS & Connectivity**:
   - `vela route mode rule|global|direct --json`
@@ -187,10 +217,18 @@ pub fn install_agent_skill() -> Result<Vec<PathBuf>, VelaError> {
 }
 
 #[cfg(unix)]
-pub(crate) fn spawn_server(handle: RuntimeHandle, mut stop: watch::Receiver<bool>) {
+pub(crate) fn spawn_server(
+    handle: RuntimeHandle,
+    socket_override: Option<PathBuf>,
+    mut stop: watch::Receiver<bool>,
+) {
     tokio::spawn(async move {
-        let Ok(path) = control_socket_path() else {
-            return;
+        let path = match socket_override {
+            Some(path) => path,
+            None => match control_socket_path() {
+                Ok(path) => path,
+                Err(_) => return,
+            },
         };
         if let Err(err) = serve_at(path, handle, &mut stop).await {
             tracing::warn!(%err, "local IPC control server exited");
@@ -199,7 +237,12 @@ pub(crate) fn spawn_server(handle: RuntimeHandle, mut stop: watch::Receiver<bool
 }
 
 #[cfg(not(unix))]
-pub(crate) fn spawn_server(_handle: RuntimeHandle, _stop: watch::Receiver<bool>) {}
+pub(crate) fn spawn_server(
+    _handle: RuntimeHandle,
+    _socket_override: Option<PathBuf>,
+    _stop: watch::Receiver<bool>,
+) {
+}
 
 #[cfg(unix)]
 async fn serve_at(
@@ -428,26 +471,22 @@ where
     W: tokio::io::AsyncWrite + Unpin,
 {
     use tokio::io::AsyncWriteExt;
-    let host_f = params
-        .get("host")
-        .and_then(Value::as_str)
-        .map(str::to_ascii_lowercase);
-    let method_f = params
-        .get("method")
-        .and_then(Value::as_str)
-        .map(str::to_ascii_uppercase);
-    let status_f = params
-        .get("status")
-        .and_then(Value::as_str)
-        .map(str::to_ascii_lowercase);
-    let process_f = params
-        .get("process")
-        .and_then(Value::as_str)
-        .map(str::to_ascii_lowercase);
-    let stream_only = params
-        .get("stream")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let filter = match CaptureFilterSpec::from_params(params) {
+        Ok(f) => f,
+        Err(err) => {
+            let resp = IpcResponse {
+                ok: false,
+                data: None,
+                error: Some(err.to_string()),
+            };
+            if let Ok(mut line) = serde_json::to_string(&resp) {
+                line.push('\n');
+                let _ = write_half.write_all(line.as_bytes()).await;
+                let _ = write_half.flush().await;
+            }
+            return;
+        }
+    };
     let max_count = params.get("count").and_then(Value::as_u64);
     let include_existing = params
         .get("existing")
@@ -474,18 +513,7 @@ where
                 .exchanges
                 .iter()
                 .filter(|ex| ex.id > last_seen_id)
-                .filter(|ex| {
-                    matches_capture_filters(
-                        ex,
-                        host_f.as_deref(),
-                        method_f.as_deref(),
-                        status_f.as_deref(),
-                        None,
-                        None,
-                        process_f.as_deref(),
-                        stream_only,
-                    )
-                })
+                .filter(|ex| filter.matches(ex))
                 .cloned()
                 .collect();
             fresh.sort_by_key(|e| e.id);
@@ -637,25 +665,221 @@ fn matches_status_filter(status: Option<u16>, filter: &str) -> bool {
     filter.parse::<u16>().is_ok_and(|exact| code == exact)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn matches_capture_filters(
-    ex: &vela_domain::CapturedExchange,
-    host_f: Option<&str>,
-    method_f: Option<&str>,
-    status_f: Option<&str>,
-    action_f: Option<&str>,
-    client_f: Option<&str>,
-    process_f: Option<&str>,
+struct CaptureFilterSpec {
+    host: Option<String>,
+    path: Option<String>,
+    method: Option<String>,
+    status: Option<String>,
+    action: Option<String>,
+    client_ip: Option<String>,
+    process: Option<String>,
     stream_only: bool,
-) -> bool {
-    host_f.is_none_or(|h| {
-        ex.host.to_ascii_lowercase().contains(h) || ex.url.to_ascii_lowercase().contains(h)
-    }) && method_f.is_none_or(|m| ex.method.eq_ignore_ascii_case(m))
-        && status_f.is_none_or(|s| matches_status_filter(ex.status, s))
-        && action_f.is_none_or(|a| ex.action.label().eq_ignore_ascii_case(a))
-        && client_f.is_none_or(|ip| ex.client_ip == ip)
-        && process_f.is_none_or(|p| ex.source_label().to_ascii_lowercase().contains(p))
-        && (!stream_only || ex.is_stream())
+    query: Option<String>,
+    regex_mode: bool,
+    protocol: Option<String>,
+    rule: Option<String>,
+    body_regex: Option<regex::Regex>,
+}
+
+impl CaptureFilterSpec {
+    fn from_params(params: &Value) -> Result<Self, VelaError> {
+        let query = params
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let regex_mode = params
+            .get("regex")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if let Some(q) = query.as_deref() {
+            // Validate unified filter syntax up front so errors surface immediately.
+            let dummy = vela_domain::CapturedExchange::default();
+            let _ = crate::matches_capture_filter(&dummy, q, regex_mode)?;
+        }
+        let body_regex = match params
+            .get("body_regex")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(pattern) => Some(
+                regex::Regex::new(pattern)
+                    .map_err(|e| VelaError::Configuration(format!("invalid body_regex: {e}")))?,
+            ),
+            None => None,
+        };
+        Ok(Self {
+            host: params
+                .get("host")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase),
+            path: params
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase),
+            method: params
+                .get("method")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_uppercase),
+            status: params.get("status").and_then(|v| {
+                v.as_str()
+                    .map(str::to_ascii_lowercase)
+                    .or_else(|| v.as_u64().map(|n| n.to_string()))
+            }),
+            action: params
+                .get("action")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase),
+            client_ip: params
+                .get("client_ip")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            process: params
+                .get("process")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase),
+            stream_only: params
+                .get("stream")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            query,
+            regex_mode,
+            protocol: params
+                .get("protocol")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_ascii_lowercase),
+            rule: params
+                .get("rule")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_ascii_lowercase),
+            body_regex,
+        })
+    }
+
+    fn matches(&self, ex: &vela_domain::CapturedExchange) -> bool {
+        let base_ok = self.host.as_deref().is_none_or(|h| {
+            ex.host.to_ascii_lowercase().contains(h) || ex.url.to_ascii_lowercase().contains(h)
+        }) && self
+            .path
+            .as_deref()
+            .is_none_or(|p| ex.path.to_ascii_lowercase().contains(p))
+            && self
+                .method
+                .as_deref()
+                .is_none_or(|m| ex.method.eq_ignore_ascii_case(m))
+            && self
+                .status
+                .as_deref()
+                .is_none_or(|s| matches_status_filter(ex.status, s))
+            && self
+                .action
+                .as_deref()
+                .is_none_or(|a| ex.action.label().eq_ignore_ascii_case(a))
+            && self
+                .client_ip
+                .as_deref()
+                .is_none_or(|ip| ex.client_ip == ip)
+            && self
+                .process
+                .as_deref()
+                .is_none_or(|p| ex.source_label().to_ascii_lowercase().contains(p))
+            && (!self.stream_only || ex.is_stream());
+        if !base_ok {
+            return false;
+        }
+        if let Some(proto) = self.protocol.as_deref() {
+            let matched_proto = match proto {
+                "sse" => ex.stream_kind == vela_domain::StreamKind::Sse,
+                "ws" | "websocket" => ex.stream_kind == vela_domain::StreamKind::WebSocket,
+                "graphql" | "gql" => ex.graphql_operation().is_some(),
+                "grpc" => ex
+                    .protocol_tag
+                    .as_deref()
+                    .is_some_and(|t| t.eq_ignore_ascii_case("grpc")),
+                "proto" | "protobuf" => ex.protocol_tag.as_deref().is_some_and(|t| {
+                    t.eq_ignore_ascii_case("protobuf") || t.eq_ignore_ascii_case("grpc")
+                }),
+                other => ex
+                    .protocol_tag
+                    .as_deref()
+                    .is_some_and(|t| t.to_ascii_lowercase().contains(other)),
+            };
+            if !matched_proto {
+                return false;
+            }
+        }
+        if let Some(rule) = self.rule.as_deref() {
+            let hit = ex.matched_rules.iter().any(|h| {
+                h.pack.to_ascii_lowercase().contains(rule)
+                    || h.rule_id.to_ascii_lowercase().contains(rule)
+            });
+            if !hit {
+                return false;
+            }
+        }
+        if let Some(re) = &self.body_regex {
+            let hit = re.is_match(&ex.request_body)
+                || re.is_match(&ex.response_body)
+                || ex
+                    .decoded_request_body
+                    .as_deref()
+                    .is_some_and(|b| re.is_match(b))
+                || ex
+                    .decoded_response_body
+                    .as_deref()
+                    .is_some_and(|b| re.is_match(b));
+            if !hit {
+                return false;
+            }
+        }
+        if let Some(q) = self.query.as_deref()
+            && !crate::matches_capture_filter(ex, q, self.regex_mode).unwrap_or(false)
+        {
+            return false;
+        }
+        true
+    }
+}
+
+fn format_raw_http_exchange(ex: &vela_domain::CapturedExchange) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "{} {} HTTP/1.1\nHost: {}\n",
+        ex.method,
+        if ex.path.is_empty() { "/" } else { &ex.path },
+        ex.host
+    ));
+    for h in &ex.request_headers {
+        if !h.name.eq_ignore_ascii_case("host") {
+            out.push_str(&format!("{}: {}\n", h.name, h.value));
+        }
+    }
+    out.push('\n');
+    if !ex.request_body.is_empty() {
+        out.push_str(&ex.request_body);
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "\n--- HTTP/1.1 {} ---\n",
+        ex.status
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "PENDING".into())
+    ));
+    for h in &ex.response_headers {
+        out.push_str(&format!("{}: {}\n", h.name, h.value));
+    }
+    out.push('\n');
+    if !ex.response_body.is_empty() {
+        out.push_str(&ex.response_body);
+        out.push('\n');
+    }
+    out
 }
 
 fn capture_summary_json(ex: &vela_domain::CapturedExchange) -> Value {
@@ -672,6 +896,10 @@ fn capture_summary_json(ex: &vela_domain::CapturedExchange) -> Value {
         "url": ex.url,
         "elapsed_ms": ex.elapsed_ms,
         "action": ex.action.label(),
+        "protocol_tag": ex.protocol_tag,
+        "decoded_response_type": ex.decoded_response_type,
+        "matched_rules_count": ex.matched_rules.len(),
+        "has_rewrite_diff": ex.original_request_body.is_some() || ex.original_response_body.is_some(),
         "graphql_operation": ex.graphql_operation(),
         "stream_kind": ex.stream_kind,
         "frames_count": ex.frames.len(),
@@ -787,32 +1015,7 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
         }
         "capture.list" => {
             let snap = handle.capture.borrow().clone();
-            let host_f = params
-                .get("host")
-                .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase);
-            let method_f = params
-                .get("method")
-                .and_then(Value::as_str)
-                .map(str::to_ascii_uppercase);
-            let status_f = params.get("status").and_then(|v| {
-                v.as_str()
-                    .map(str::to_ascii_lowercase)
-                    .or_else(|| v.as_u64().map(|n| n.to_string()))
-            });
-            let action_f = params
-                .get("action")
-                .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase);
-            let client_f = params.get("client_ip").and_then(Value::as_str);
-            let process_f = params
-                .get("process")
-                .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase);
-            let stream_only = params
-                .get("stream")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let filter = CaptureFilterSpec::from_params(params)?;
             let limit = params
                 .get("limit")
                 .and_then(Value::as_u64)
@@ -822,18 +1025,7 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
             let items: Vec<Value> = snap
                 .exchanges
                 .iter()
-                .filter(|ex| {
-                    matches_capture_filters(
-                        ex,
-                        host_f.as_deref(),
-                        method_f.as_deref(),
-                        status_f.as_deref(),
-                        action_f.as_deref(),
-                        client_f,
-                        process_f.as_deref(),
-                        stream_only,
-                    )
-                })
+                .filter(|ex| filter.matches(ex))
                 .take(limit)
                 .map(capture_summary_json)
                 .collect();
@@ -858,7 +1050,11 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
                 "exchange": ex,
                 "pretty_request_body": ex.formatted_request_body(),
                 "pretty_response_body": ex.formatted_response_body(),
+                "raw_http": format_raw_http_exchange(ex),
+                "has_rewrite_diff": ex.original_request_body.is_some() || ex.original_response_body.is_some(),
                 "curl": ex.to_curl(),
+                "fetch": ex.to_fetch(),
+                "python": ex.to_python_requests(),
             }))
         }
         "capture.replay" => {
@@ -986,14 +1182,14 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
                     "hint": Value::Null,
                 }),
                 json!({
-                    "name": "mihomo_kernel",
+                    "name": "routing_engine",
                     "status": if settings.connected { "ok" } else { "fail" },
                     "detail": if settings.connected {
                         format!("Running ({:?}, mixed port {})", settings.mode, settings.mixed_port)
                     } else {
-                        "Kernel disconnected".into()
+                        "Routing engine disconnected".into()
                     },
-                    "hint": if settings.connected { Value::Null } else { json!("Start the routing core in Vela → Profiles or Settings.") },
+                    "hint": if settings.connected { Value::Null } else { json!("Start the routing engine in Vela → Profiles or Settings.") },
                 }),
                 json!({
                     "name": "system_takeover",
@@ -1097,23 +1293,7 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
             Ok(bundle_json)
         }
         "capture.wait" => {
-            let host_f = params
-                .get("host")
-                .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase);
-            let path_f = params
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase);
-            let method_f = params
-                .get("method")
-                .and_then(Value::as_str)
-                .map(str::to_ascii_uppercase);
-            let status_f = params.get("status").and_then(|v| {
-                v.as_str()
-                    .map(str::to_ascii_lowercase)
-                    .or_else(|| v.as_u64().map(|n| n.to_string()))
-            });
+            let filter = CaptureFilterSpec::from_params(params)?;
             let timeout_secs = params
                 .get("timeout")
                 .and_then(Value::as_u64)
@@ -1136,20 +1316,7 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
                         .exchanges
                         .iter()
                         .filter(|ex| ex.id > last_seen_id)
-                        .find(|ex| {
-                            matches_capture_filters(
-                                ex,
-                                host_f.as_deref(),
-                                method_f.as_deref(),
-                                status_f.as_deref(),
-                                None,
-                                None,
-                                None,
-                                false,
-                            ) && path_f
-                                .as_deref()
-                                .is_none_or(|p| ex.path.to_ascii_lowercase().contains(p))
-                        })
+                        .find(|ex| filter.matches(ex))
                         .cloned();
                     if let Some(max_id) = snap.exchanges.iter().map(|e| e.id).max() {
                         last_seen_id = last_seen_id.max(max_id);
@@ -1159,7 +1326,9 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
                 if let Some(ex) = matched {
                     return Ok(json!({
                         "exchange": ex,
+                        "pretty_request_body": ex.formatted_request_body(),
                         "pretty_response_body": ex.formatted_response_body(),
+                        "raw_http": format_raw_http_exchange(&ex),
                         "curl": ex.to_curl(),
                     }));
                 }
@@ -1664,6 +1833,336 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
                 "daily": snap.days.iter().take(days).collect::<Vec<_>>(),
             }))
         }
+        "plugin.list" => {
+            let settings = handle.settings.borrow().clone();
+            serde_json::to_value(&settings.plugins).map_err(|_| VelaError::Response)
+        }
+        "plugin.set_enabled" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing plugin id".into()))?
+                .to_owned();
+            let enabled = params
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| VelaError::Configuration("missing enabled flag".into()))?;
+            let snap = handle.set_plugin_enabled(id, enabled).await?;
+            serde_json::to_value(&snap).map_err(|_| VelaError::Response)
+        }
+        "plugin.reload" => {
+            let snap = handle.reload_plugins().await?;
+            serde_json::to_value(&snap).map_err(|_| VelaError::Response)
+        }
+        "plugin.install" => {
+            let path = params
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing plugin path".into()))?;
+            let symlink = params
+                .get("link")
+                .or_else(|| params.get("symlink"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let (plugin, snap) = handle
+                .install_external_plugin(PathBuf::from(path), symlink)
+                .await?;
+            Ok(json!({
+                "installed": plugin,
+                "plugins": snap.plugins,
+                "plugins_dir": snap.plugins_dir,
+            }))
+        }
+        "plugin.remove" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing plugin id".into()))?
+                .to_owned();
+            let (removed, snap) = handle.remove_external_plugin(id.clone()).await?;
+            Ok(json!({
+                "id": id,
+                "removed": removed,
+                "plugins": snap.plugins,
+            }))
+        }
+        "plugin.inspect" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing plugin id".into()))?;
+            let snap = handle.settings.borrow().plugins.clone();
+            let plugin = snap
+                .plugins
+                .iter()
+                .find(|p| p.id == id)
+                .cloned()
+                .ok_or_else(|| VelaError::Unavailable(format!("plugin `{id}` not found")))?;
+            let mut out = json!({
+                "plugin": plugin,
+                "plugins_dir": snap.plugins_dir,
+            });
+            if id == vela_domain::PLUGIN_PROTOBUF {
+                out["protobuf"] = json!({
+                    "config_path": snap.protobuf_config_path,
+                    "config": snap.protobuf_config,
+                    "loaded_files": snap.protobuf_loaded_files,
+                    "message_types": snap.protobuf_message_types,
+                    "services": snap.protobuf_services,
+                    "messages": snap.protobuf_messages,
+                    "error": snap.protobuf_error,
+                });
+            }
+            Ok(out)
+        }
+        "plugin.test" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing plugin id".into()))?
+                .to_owned();
+            let method = params
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("decode_payload")
+                .to_owned();
+            let call_params = params.get("params").cloned().unwrap_or_else(|| {
+                json!({
+                    "url": "https://api.example.test/v1/demo",
+                    "method": "POST",
+                    "direction": "response",
+                    "content_type": "application/octet-stream",
+                    "headers": [],
+                    "payload_base64": "SGVsbG8gVmVsYQ=="
+                })
+            });
+            handle.test_external_plugin(id, method, call_params).await
+        }
+        "plugin.protobuf.status" => {
+            let snap = handle.settings.borrow().plugins.clone();
+            Ok(json!({
+                "config_path": snap.protobuf_config_path,
+                "config": snap.protobuf_config,
+                "loaded_files": snap.protobuf_loaded_files,
+                "message_types": snap.protobuf_message_types,
+                "services": snap.protobuf_services,
+                "messages": snap.protobuf_messages,
+                "error": snap.protobuf_error,
+            }))
+        }
+        "plugin.protobuf.save" => {
+            let yaml = params
+                .get("yaml")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing protobuf yaml".into()))?
+                .to_owned();
+            let snap = handle.save_protobuf_yaml(yaml).await?;
+            serde_json::to_value(&snap).map_err(|_| VelaError::Response)
+        }
+        "plugin.protobuf.add_dir" => {
+            let dir = params
+                .get("dir")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing dir path".into()))?
+                .to_owned();
+            let snap = handle.protobuf_add_dir(dir).await?;
+            serde_json::to_value(&snap).map_err(|_| VelaError::Response)
+        }
+        "plugin.protobuf.remove_dir" => {
+            let dir = params
+                .get("dir")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing dir path".into()))?
+                .to_owned();
+            let snap = handle.protobuf_remove_dir(dir).await?;
+            serde_json::to_value(&snap).map_err(|_| VelaError::Response)
+        }
+        "plugin.protobuf.add_mapping" => {
+            let url = params
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| VelaError::Configuration("missing mapping url pattern".into()))?
+                .to_owned();
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("map-{}", url.len()));
+            let method = params
+                .get("method")
+                .and_then(Value::as_str)
+                .map(|m| m.trim().to_ascii_uppercase())
+                .filter(|m| !m.is_empty());
+            let request_type = params
+                .get("request_type")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let response_type = params
+                .get("response_type")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let snap = handle
+                .protobuf_add_mapping(vela_domain::ProtobufEndpointMapping {
+                    id,
+                    matcher: vela_domain::TrafficMatcher {
+                        url: Some(url),
+                        method: method
+                            .map(vela_domain::MethodFilter::Single)
+                            .unwrap_or_default(),
+                        ..Default::default()
+                    },
+                    request_type,
+                    response_type,
+                })
+                .await?;
+            serde_json::to_value(&snap).map_err(|_| VelaError::Response)
+        }
+        "plugin.protobuf.remove_mapping" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing mapping id".into()))?
+                .to_owned();
+            let snap = handle.protobuf_remove_mapping(id).await?;
+            serde_json::to_value(&snap).map_err(|_| VelaError::Response)
+        }
+        "plugin.protobuf.decode" => {
+            use base64::Engine as _;
+            let message_type = params
+                .get("message_type")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let b64 = params
+                .get("payload_base64")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing payload_base64".into()))?;
+            let raw = base64::engine::general_purpose::STANDARD
+                .decode(b64.trim())
+                .map_err(|e| VelaError::Configuration(format!("invalid base64 payload: {e}")))?;
+            handle.protobuf_decode_sample(message_type, raw).await
+        }
+        "rules.list" => {
+            let snap = handle.capture.borrow().clone();
+            Ok(json!({
+                "count": snap.rule_packs.len(),
+                "packs": snap.rule_packs,
+            }))
+        }
+        "rules.show" => {
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing pack name".into()))?;
+            let snap = handle.capture.borrow().clone();
+            let pack = snap
+                .rule_packs
+                .iter()
+                .find(|p| p.name == name)
+                .ok_or_else(|| VelaError::Unavailable(format!("rule pack `{name}` not found")))?;
+            serde_json::to_value(pack).map_err(|_| VelaError::Response)
+        }
+        "rules.from_capture" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| VelaError::Configuration("missing capture id".into()))?;
+            let snap = handle.capture.borrow().clone();
+            let ex = snap
+                .exchanges
+                .iter()
+                .find(|e| e.id == id)
+                .ok_or_else(|| VelaError::Unavailable(format!("capture #{id} not found")))?;
+            let yaml = crate::exchange_to_yaml_pack(ex);
+            Ok(json!({
+                "capture_id": id,
+                "yaml": yaml,
+            }))
+        }
+        "rules.validate" => {
+            let yaml = params
+                .get("yaml")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing yaml".into()))?;
+            let pack = crate::validate_rule_pack_yaml(yaml)?;
+            Ok(json!({
+                "valid": true,
+                "name": pack.name,
+                "rule_count": pack.rules.len(),
+                "pack": pack,
+            }))
+        }
+        "rules.test" => {
+            let yaml = params
+                .get("yaml")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing yaml".into()))?
+                .to_owned();
+            let input: vela_domain::RuleTestInput = params
+                .get("input")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| VelaError::Configuration(format!("invalid test input: {e}")))?
+                .unwrap_or_default();
+            let res = handle.test_rule_pack_yaml(yaml, input).await?;
+            serde_json::to_value(&res).map_err(|_| VelaError::Response)
+        }
+        "rules.apply" => {
+            let yaml = params
+                .get("yaml")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing yaml".into()))?
+                .to_owned();
+            let ephemeral = params
+                .get("ephemeral")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let ttl_secs = params.get("ttl_secs").and_then(Value::as_u64);
+            let summary = handle
+                .apply_rule_pack_yaml(yaml, ephemeral, ttl_secs)
+                .await?;
+            serde_json::to_value(&summary).map_err(|_| VelaError::Response)
+        }
+        "rules.set_enabled" => {
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing pack name".into()))?
+                .to_owned();
+            let enabled = params
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| VelaError::Configuration("missing enabled".into()))?;
+            let summary = handle.set_rule_pack_enabled(name, enabled).await?;
+            serde_json::to_value(&summary).map_err(|_| VelaError::Response)
+        }
+        "rules.remove" => {
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| VelaError::Configuration("missing pack name".into()))?
+                .to_owned();
+            let removed = handle.remove_rule_pack(name).await?;
+            Ok(json!({ "removed": removed }))
+        }
+        "rules.clear_ephemeral" => {
+            let cleared = handle.clear_ephemeral_rule_packs().await?;
+            Ok(json!({ "cleared": cleared }))
+        }
+        "rules.reload" => {
+            let count = handle.reload_rule_packs().await?;
+            Ok(json!({ "loaded": count }))
+        }
         _ => Err(VelaError::Configuration(format!("unknown IPC op: {op}"))),
     }
 }
@@ -1713,8 +2212,11 @@ mod tests {
         tokio::spawn(async move {
             let _ = serve_at(sock_clone, handle, &mut stop_rx).await;
         });
-        for _ in 0..40 {
-            if sock.exists() {
+        for _ in 0..80 {
+            if sock.exists()
+                && engine.handle.settings.borrow().mock
+                && !engine.handle.capture.borrow().exchanges.is_empty()
+            {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -1723,6 +2225,136 @@ mod tests {
         assert_eq!(status["mock"], json!(true));
         let captures = send_ipc_request_to(&sock, "capture.list", json!({ "limit": 10 })).await?;
         assert!(captures["count"].as_u64().unwrap_or(0) >= 1);
+
+        let plugins = send_ipc_request_to(&sock, "plugin.list", json!({})).await?;
+        assert!(
+            plugins["plugins"]
+                .as_array()
+                .is_some_and(|arr| arr.len() >= 5)
+        );
+
+        let sample_yaml = r#"
+version: 1
+name: ipc-smoke-pack
+enabled: true
+priority: 10
+rules:
+  - id: patch-checkout
+    match:
+      method: POST
+      url: "/^https://api\\.example\\.com/v1/checkout/"
+    response:
+      json_patch:
+        discount_applied: true
+"#;
+        let validated =
+            send_ipc_request_to(&sock, "rules.validate", json!({ "yaml": sample_yaml })).await?;
+        assert_eq!(validated["valid"], json!(true));
+        assert_eq!(validated["name"], json!("ipc-smoke-pack"));
+
+        let tested = send_ipc_request_to(
+            &sock,
+            "rules.test",
+            json!({
+                "yaml": sample_yaml,
+                "input": {
+                    "method": "POST",
+                    "url": "https://api.example.com/v1/checkout",
+                    "status": 200,
+                    "response_body": r#"{"ok":true}"#
+                }
+            }),
+        )
+        .await?;
+        assert_eq!(tested["valid"], json!(true));
+        assert!(
+            tested["matched_hits"]
+                .as_array()
+                .is_some_and(|hits| !hits.is_empty())
+        );
+
+        let applied = send_ipc_request_to(
+            &sock,
+            "rules.apply",
+            json!({
+                "yaml": sample_yaml,
+                "ephemeral": true,
+                "ttl_secs": 300
+            }),
+        )
+        .await?;
+        assert_eq!(applied["name"], json!("ipc-smoke-pack"));
+
+        let listed = send_ipc_request_to(&sock, "rules.list", json!({})).await?;
+        assert!(
+            listed["packs"].as_array().is_some_and(|packs| {
+                packs.iter().any(|p| p["name"] == json!("ipc-smoke-pack"))
+            })
+        );
+
+        let shown =
+            send_ipc_request_to(&sock, "rules.show", json!({ "name": "ipc-smoke-pack" })).await?;
+        assert_eq!(shown["name"], json!("ipc-smoke-pack"));
+        assert!(
+            shown["raw_yaml"]
+                .as_str()
+                .is_some_and(|y| y.contains("patch-checkout"))
+        );
+
+        let first_id = captures["items"][0]["id"].as_u64().unwrap_or(1);
+        let generated =
+            send_ipc_request_to(&sock, "rules.from_capture", json!({ "id": first_id })).await?;
+        assert!(
+            generated["yaml"]
+                .as_str()
+                .is_some_and(|y| y.contains("version: 1"))
+        );
+
+        let filtered = send_ipc_request_to(
+            &sock,
+            "capture.list",
+            json!({ "protocol": "grpc", "limit": 10 }),
+        )
+        .await?;
+        assert!(filtered["count"].as_u64().unwrap_or(0) >= 1);
+
+        let pb_status = send_ipc_request_to(&sock, "plugin.protobuf.status", json!({})).await?;
+        assert!(pb_status["loaded_files"].as_u64().unwrap_or(0) >= 1);
+        assert!(
+            pb_status["services"]
+                .as_array()
+                .is_some_and(|s| s.iter().any(|v| v == "user.v1.UserService/GetProfile"))
+        );
+
+        // Scaffold, install (symlink), test, and remove an external plugin over IPC.
+        let scaffold_dir = crate::scaffold_external_plugin(dir.path(), "ipc-ext-demo", "sh")?;
+        let installed = send_ipc_request_to(
+            &sock,
+            "plugin.install",
+            json!({ "path": scaffold_dir.to_string_lossy(), "link": true }),
+        )
+        .await?;
+        assert_eq!(installed["installed"]["id"], json!("ext.ipc-ext-demo"));
+
+        let plugin_test = send_ipc_request_to(
+            &sock,
+            "plugin.test",
+            json!({ "id": "ext.ipc-ext-demo", "method": "rewrite_response" }),
+        )
+        .await?;
+        assert_eq!(
+            plugin_test["result"]["set_headers"]["X-Vela-External-Plugin"],
+            json!("sh")
+        );
+
+        let removed =
+            send_ipc_request_to(&sock, "plugin.remove", json!({ "id": "ext.ipc-ext-demo" }))
+                .await?;
+        assert_eq!(removed["removed"], json!(true));
+
+        let cleared = send_ipc_request_to(&sock, "rules.clear_ephemeral", json!({})).await?;
+        assert!(cleared["cleared"].as_u64().unwrap_or(0) >= 1);
+
         let _ = stop_tx.send(true);
         Ok(())
     }

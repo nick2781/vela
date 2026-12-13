@@ -116,6 +116,13 @@ pub struct EgressStore {
     pub probe_result: Option<Arc<Result<EndpointProbeReport, VelaError>>>,
 }
 
+/// Cross-page UI coordination (e.g., jumping from Capture to Rewrite & Mock with a YAML draft).
+#[derive(Default)]
+pub struct WorkspaceBridge {
+    pub pending_page: Option<crate::Page>,
+    pub pending_yaml_draft: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct AppStores {
     pub telemetry: Entity<TelemetryStore>,
@@ -131,6 +138,7 @@ pub struct AppStores {
     pub traffic_history: Entity<TrafficHistoryStore>,
     pub settings: Entity<SettingsStore>,
     pub egress: Entity<EgressStore>,
+    pub bridge: Entity<WorkspaceBridge>,
     pub runtime: RuntimeHandle,
 }
 impl Global for AppStores {}
@@ -162,6 +170,7 @@ impl AppStores {
                 snapshot: settings,
             }),
             egress: cx.new(|_| EgressStore::default()),
+            bridge: cx.new(|_| WorkspaceBridge::default()),
             runtime,
         };
         // watch::changed is executor-independent. There is no polling timer, block_on,
@@ -256,6 +265,21 @@ impl AppStores {
 
     pub fn locale(&self, cx: &App) -> Locale {
         self.settings.read(cx).locale
+    }
+
+    pub fn navigate_to(&self, page: crate::Page, cx: &mut App) {
+        self.bridge.update(cx, |bridge, cx| {
+            bridge.pending_page = Some(page);
+            cx.notify();
+        });
+    }
+
+    pub fn open_yaml_draft(&self, yaml: String, cx: &mut App) {
+        self.bridge.update(cx, |bridge, cx| {
+            bridge.pending_yaml_draft = Some(yaml);
+            bridge.pending_page = Some(crate::Page::RewriteRules);
+            cx.notify();
+        });
     }
 
     fn notify_all(&self, cx: &mut App) {

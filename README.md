@@ -17,17 +17,18 @@
 </p>
 
 <p align="center">
-  <strong>Native Desktop Network Toolbox &amp; Real-Time Traffic Analyzer</strong>
+  <strong>Native Network Traffic Analyzer, HTTPS Debugger &amp; Programmable Network Workbench</strong>
 </p>
 
 <p align="center">
-  Inspect every connection, decrypt &amp; rewrite desktop and mobile HTTPS traffic, diagnose egress &amp; DNS, and steer network rules in real time — powered by the <strong>Mihomo (Clash.Meta)</strong> routing kernel and built natively in Rust with GPU-accelerated rendering.
+  Inspect every connection, decrypt &amp; rewrite desktop and mobile HTTPS/RPC traffic, decode Protobuf payloads, diagnose egress &amp; DNS, and steer network policies in real time — built natively in Rust with GPU-accelerated rendering and a modular plugin architecture.
 </p>
 
 <p align="center">
   <a href="https://github.com/nick2781/vela/releases/latest"><strong>Download Latest Release</strong></a> ·
+  <a href="https://nick2781.github.io/vela/"><strong>Documentation</strong></a> ·
   <a href="https://github.com/nick2781/vela/releases">Release Notes</a> ·
-  <a href="docs/SPEC.md">Architecture</a> ·
+  <a href="docs/PLUGINS.md">Plugin Spec</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
@@ -39,20 +40,20 @@
   </picture>
 </p>
 
-> **Active Development**: Vela is under active development and evolving rapidly. Signed macOS releases (Apple Silicon & Intel) are ready for daily use — covering traffic analysis, local/mobile HTTPS capture & rewriting, connectivity diagnostics, and Mihomo routing — while additional deep analysis capabilities and full Windows desktop support remain in active development.
+> **Active Development**: Vela is under active development and evolving rapidly. Signed macOS releases (Apple Silicon & Intel) are ready for daily use — covering real-time traffic analysis, local/mobile HTTPS & RPC capture, declarative YAML mocking/rewriting, connectivity diagnostics, and policy-based routing — while additional protocol plugins and full Windows desktop support remain in active development.
 
 ## Platform Status
 
 | Platform | Status | Notes |
 | --- | --- | --- |
-| **macOS** (Apple Silicon & Intel) | **Available** | Signed `arm64` / `x64` DMG releases with bundled Mihomo core, menu bar rate monitor, System Proxy & TUN Mode helper, and dedicated `Vela Dashboard.app` Dock icon. |
+| **macOS** (Apple Silicon & Intel) | **Available** | Signed `arm64` / `x64` DMG releases with bundled routing engine, menu bar rate monitor, System Proxy & TUN Mode helper, and dedicated `Vela Dashboard.app` Dock icon. |
 | **Windows** | **In Development** | Built on the same cross-platform Rust + GPUI core; native Windows system proxy integration, TUN service management, and packaged installers are actively in progress. |
 
 ---
 
 ## Why Vela
 
-Modern desktop and mobile apps generate hundreds of background connections every minute. **Vela** combines a battle-tested **Mihomo (Clash.Meta)** routing engine with a native **traffic analyzer, HTTPS MITM debugger, and network diagnostic workbench** — organized into three clear pillars (**Analysis**, **Inspect**, and **Routing**) with zero Electron overhead.
+Modern desktop and mobile apps generate hundreds of background connections every minute. **Vela** brings together a native **real-time traffic analyzer, HTTPS/RPC MITM debugger, declarative YAML rewrite engine, and policy-based routing core** — organized into three clear pillars (**Analysis**, **Inspect**, and **Routing**) on a modular plugin architecture with zero Electron overhead.
 
 - **Complete Traffic Visibility**: Track every app, background daemon, and LAN mobile device in real time, broken down by process, device, host, protocol (`HTTPS`, `HTTP`, `QUIC`, `DNS`, `TCP`, `UDP`), and routing policy — plus persistent 30-day traffic history.
 - **Desktop & Mobile HTTPS Debugging**: Decrypt allowlisted HTTPS domains with a local Rust CA, scan a QR code or open `http://vela.ca` on iOS/Android to install the certificate, inspect structured Query / Headers / formatted JSON / Raw HTTP, mock responses (Map Local), rewrite headers/URLs, simulate weak mobile networks, and export **HAR 1.2**.
@@ -81,7 +82,8 @@ Modern desktop and mobile apps generate hundreds of background connections every
 
 - **Local, Mobile & iOS Simulator HTTPS Capture (Pure Rust MITM)**: Built-in `rcgen` + `rustls` capture proxy toggled right from the top bar or menu bar (`⇧⌘C`). Scan the QR code or visit `http://vela.ca` on iOS/Android to download the Root CA (`.crt` / `.cer`), install & trust the Root CA on your Mac or running **Xcode iOS Simulators** in one click, attribute local captures to their source Mac app/process, and control decryption via a safe domain allowlist (or one-click `Decrypt All (*)`).
 - **SSE / WebSocket Streams, JSON Tree, Breakpoints, Compose & Diff**: Resizable split view with **SSE (`text/event-stream`)** and **WebSocket** frame capture (`Frames` tab), **GraphQL `operationName`** badges, structured **Cookies**, **Form Data**, and inline **Image** previews, interactive collapsible **JSON Tree / Pretty** viewer, live **Breakpoints** (pause & modify requests/responses), inline **Compose (Edit & Replay)** editor, structured **Diff**, global **Privacy** redaction toggle, one-click redacted diagnostic **Bundle**, and **HAR 1.2** import/export.
-- **Map Local, Rewrite Groups & Weak Network Simulation**: Mock API responses locally, inject/override headers or URL redirects organized into one-click toggleable **Rule Groups** with JSON import/export, and throttle bandwidth/latency/packet loss (`Fast 4G`, `Slow 3G`, `Lossy Mobile`) globally or scoped to a single mobile device IP.
+- **Unified Regex Filter, Declarative YAML Rule Packs & Protobuf/gRPC Decoding**: Filter captures with structured queries & regex (`method:POST status:5xx /v1\/checkout/`) and promote any filter to a declarative **YAML Rule Pack** (`~/.vela/rules.d/*.yaml` or ephemeral Agent TTL packs) with request/response header/query/URL-regex/body rewrites, RFC 7396 `json_patch`, Map Local mocks with simulated latency, an interactive dry-run **Test Bench**, **Pipeline Trace**, and **Before / After** body diffs. Point the built-in **Protobuf / RPC Decoder** plugin at your `.proto` directories (pure Rust `protox` + `prost-reflect`, zero external `protoc`) to auto-decode gRPC & HTTP+Protobuf payloads and even apply live `json_patch` rewrites directly on binary Protobuf traffic.
+- **Unified Plugin Architecture**: Everything in Vela is a plugin — toggle official built-in plugins (**Traffic Capture & MITM**, **Policy Routing Engine**, **Network Diagnostics**, **Declarative YAML Rule Packs**, **Protobuf / RPC Decoder**) or install custom JSON-RPC plugins (`~/.vela/plugins/*/plugin.toml`) right from **Plugins** or `vela plugin`.
 - **Connectivity Diagnostics**: Dedicated diagnostic workspace comparing **Proxy vs. Direct** exit IP, ASN, and geolocation, testing any specific policy group or node, checking 12 categorized services, probing custom URLs, and copying structured diagnostic reports.
 
 ### 3. Independent Vela Dashboard (`⌘⇧D`)
@@ -98,11 +100,11 @@ Modern desktop and mobile apps generate hundreds of background connections every
 - **15 Customizable, Drag-Reorderable Columns**: Toggle **Outbound**, **Rule Payload**, **Total Traffic**, **Inbound**, **Dest IP**, **Source**, and more, and drag any column header to reorder with automatic persistence.
 - **Protocol Classification & Structured Filtering**: Automatically tags **HTTPS**, **HTTP**, **QUIC**, **DNS**, **TCP**, and **UDP** traffic with structured queries (`host:`, `process:`, `rule:`, `policy:`) and instant stream pause.
 
-### 4. Routing — Mihomo Engine, Rules, DNS & Profiles
+### 4. Routing — Policy Engine, Rules, DNS & Profiles
 - **System Proxy, TUN Mode & Context Automation**: Clean HTTP/HTTPS/SOCKS5 takeover with optional **System Proxy Guard**, managed privileged **TUN Mode** for CLI tools and daemons, and automatic mode switching by Wi-Fi SSID, gateway IP, or interface.
-- **Mihomo (Clash.Meta) Rule Engine & Benchmarking**: Interactive **Rule Tester**, searchable rule & Rule Provider management, concurrent policy delay benchmarking with live stability recording, and full Mihomo YAML compatibility.
+- **Rule Engine & Policy Benchmarking**: Interactive **Rule Tester**, searchable rule & Rule Provider management, concurrent policy delay benchmarking with live stability recording, and full standard YAML profile compatibility.
 - **Live DNS Stream, Cache & Hosts**: Observe real-time DNS queries, run ad-hoc lookups, flush FakeIP / DNS caches, edit local Hosts overrides, and stream or export filtered engine logs.
-- **Side-by-Side Profile Editor**: Edit base YAML, global/per-profile merge overrides, and JavaScript transform scripts with live effective-YAML preview, pre-apply validation with rollback safety, and read-only Clash Verge Rev import.
+- **Side-by-Side Profile Editor**: Edit base YAML, global/per-profile merge overrides, and JavaScript transform scripts with live effective-YAML preview, pre-apply validation with rollback safety, and read-only local profile migration.
 
 ### 5. AI-Friendly CLI (`vela`)
 Install the `vela` command into your `PATH` with one click from **Settings → Command-Line Tool** (links directly to the lightweight zero-UI `vela-cli` bundled inside `Vela.app`), or install the standalone CLI binary directly with one command:
@@ -139,6 +141,18 @@ vela capture diff 4 3 --json
 vela capture import session.har --json
 vela capture simulator install-ca --json
 vela capture mock add "*/v1/flags*" --group Staging --body '{"beta":true}'
+
+# Declarative YAML Rules (validate, dry-run test, apply file or ephemeral Agent TTL packs)
+vela rules list --json
+vela rules validate ./checkout-debug.yaml --json
+vela rules test ./checkout-debug.yaml -X POST --url https://api.example.com/v1/checkout --json
+vela rules apply ./checkout-debug.yaml --ephemeral --ttl 15m --json
+vela rules clear-ephemeral --json
+
+# Modular Plugins & Protobuf / RPC Schema Registry
+vela plugin list --json
+vela plugin disable vela.routing --json
+vela plugin protobuf apply ./protobuf.yaml --json
 
 # Traffic (live watch, connections & history)
 vela traffic watch --process curl --json

@@ -1,0 +1,49 @@
+---
+title: Capture and MITM
+description: Inspect HTTPS, gRPC, Protobuf, GraphQL, SSE, and WebSocket traffic with unified regex filtering, breakpoints, throttling, and replay.
+---
+
+Vela's **Capture** view provides a dedicated traffic-analysis workspace with both top/bottom and side-by-side split layouts, a dedicated `Protocol` column, and an integrated inspector.
+
+![Vela Capture Dark Mode](/assets/capture-dark.png)
+
+## Unified Filter Bar
+
+The filter bar supports both structured key/value tokens and raw regular expressions (toggle `.*` in the UI or pass `--regex` in the CLI).
+
+| Token | Meaning | Example |
+| --- | --- | --- |
+| `host:` | Match request hostname | `host:api.example.com` |
+| `path:` | Match URL path | `path:/v1/checkout` |
+| `method:` | Match HTTP method | `method:POST` |
+| `status:` | Exact code or status class | `status:5xx`, `status:200` |
+| `proto:` | Protocol tag | `proto:grpc`, `proto:graphql`, `proto:sse`, `proto:ws` |
+| `rule:` | Matched YAML pack or rule ID | `rule:checkout-debug` |
+| `body:` | Substring or `/regex/` in body | `body:/"quota":\s*9999/` |
+| `process:` | Client process name | `process:Safari` |
+
+Use the exact same syntax in the CLI:
+
+```bash
+vela capture list --query "host:rpc.example.test proto:grpc status:200" --json
+vela capture watch --protocol grpc --body-regex "vip|quota" --json
+vela capture wait --query "method:POST path:/v1/checkout" --timeout 30 --json
+```
+
+## Inspector Actions
+
+- **Replay & Compose**: Re-send any captured exchange or craft a custom HTTP/HTTPS request directly through the runtime.
+- **YAML Rule Draft**: Click **YAML Rule** in the inspector (or run `vela rules from-capture <id>`) to generate a ready-to-edit YAML Rule Pack targeting that endpoint.
+- **Before / After Diff**: When a YAML rule or plugin mutates headers or payload (including decoded Protobuf JSON), toggle **Before / After** in the inspector or run `vela capture show <id> --diff`.
+- **Code Export**: Copy requests as `cURL`, `fetch`, `Python`, raw HTTP, or export redacted incident bundles (`vela capture bundle <id> --json`).
+- **HAR 1.2**: Import or export `.har` archives for sharing and offline inspection.
+
+## Mobile Devices and iOS Simulators
+
+- **iOS Simulator**: Detect booted simulators and install Vela's root CA with one click in **Capture → Mobile CA** or via `vela capture simulator install-ca`.
+- **Physical Devices (iOS / Android)**: Scan the LAN CA QR code in **Mobile CA**, install and trust the certificate, and point the device's Wi-Fi HTTP proxy to Vela's LAN capture address.
+
+## Breakpoints and Throttling
+
+- **Breakpoints**: Pause matching requests or responses mid-flight to edit headers, status codes, or payloads before forwarding (`vela capture breakpoint add`).
+- **Throttling**: Simulate constrained mobile networks (3G, LTE, custom bandwidth, latency, and packet loss) per capture session.

@@ -430,7 +430,24 @@ impl SystemProxy for PlatformSystemProxy {
             .saved
             .lock()
             .map_err(|_| VelaError::Unavailable("proxy state lock failed".into()))?;
-        if owned.is_some() {
+        if let Some(saved) = owned.as_mut() {
+            if saved.address == *address {
+                return Ok(());
+            }
+            let updated = ProxyOwnership {
+                address: address.clone(),
+                previous: saved.previous.clone(),
+                previous_bypass: saved.previous_bypass.clone(),
+            };
+            save(&serde_json::to_vec(&updated).map_err(|_| VelaError::Response)?)?;
+            *saved = updated;
+            // Apply bypass rules before switching proxy ports so apps never observe an empty bypass list.
+            for bypass in &saved.previous_bypass {
+                set_bypass(&bypass.service, &address.bypass)?;
+            }
+            for proxy in &saved.previous {
+                set_proxy(proxy, address)?;
+            }
             return Ok(());
         }
         let (services, previous) = current_proxies()?;
@@ -445,16 +462,18 @@ impl SystemProxy for PlatformSystemProxy {
         };
         save(&serde_json::to_vec(&saved).map_err(|_| VelaError::Response)?)?;
         let saved = owned.insert(saved);
-        for proxy in &saved.previous {
-            if let Err(error) = set_proxy(proxy, address) {
+        // Write bypass domains before enabling proxies so System Proxy + TUN coexistence
+        // immediately exempts loopback and 198.18.0.0/15 on the very first SCDynamicStore event.
+        for bypass in &saved.previous_bypass {
+            if let Err(error) = set_bypass(&bypass.service, &address.bypass) {
                 if restore(saved).is_ok() {
                     *owned = None;
                 }
                 return Err(error);
             }
         }
-        for bypass in &saved.previous_bypass {
-            if let Err(error) = set_bypass(&bypass.service, &address.bypass) {
+        for proxy in &saved.previous {
+            if let Err(error) = set_proxy(proxy, address) {
                 if restore(saved).is_ok() {
                     *owned = None;
                 }

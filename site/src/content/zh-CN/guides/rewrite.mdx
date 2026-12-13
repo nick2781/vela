@@ -1,0 +1,91 @@
+---
+title: 声明式 YAML 改写与 Mock
+description: 使用声明式 YAML 规则包自动完成请求/响应改写、JSON 与二进制 Protobuf 补丁、Map Local 短路 Mock 以及 Agent TTL 临时规则。
+---
+
+Vela 的 **改写** 能力由内置插件 `vela.rules.yaml` 提供。持久化规则包存放于 `~/.vela/rules.d/*.yaml`，同时支持仅驻留内存、到期自动清理的 Agent 临时规则包。
+
+![Vela 改写 IDE](/assets/rewrite-light.png)
+
+## 规则包结构
+
+```yaml
+version: 1
+name: checkout-debug
+description: 注入灰度头、改写 gRPC Protobuf 响应并 Mock 特性开关
+enabled: true
+priority: 10
+rules:
+  - id: canary-header
+    enabled: true
+    match:
+      method: POST
+      host: "rpc.example.test"
+      path: "/user.v1.UserService/GetProfile"
+    request:
+      set_headers:
+        X-Canary: "true"
+      del_headers:
+        - X-Debug-Ignore
+
+  - id: patch-vip-profile
+    enabled: true
+    match:
+      path: "*/user.v1.UserService/GetProfile*"
+    response:
+      set_headers:
+        X-Vela-Patched: "grpc-vip"
+      json_patch:
+        isVip: true
+        quota: 9999
+
+  - id: mock-flags
+    enabled: true
+    match:
+      method: GET
+      path: "/v1/feature-flags"
+    mock:
+      status: 200
+      headers:
+        Content-Type: "application/json"
+      body: '{"beta":true,"darkMode":true}'
+```
+
+## 匹配字段
+
+`match` 中所有字段均可选，多个字段同时配置时为逻辑与（AND）：
+
+- `method`：单个方法（`POST`）或方法数组（`[POST, PUT]`）。
+- `url`：通配符（`*api.example.com/v1/*`）或斜杠包裹的正则（`/^https:\/\/api\.example\.com\/v[12]\//`）。
+- `host`：精确域名、通配符或 `/正则/`。
+- `path`：路径通配符或 `/正则/`。
+- `status`：响应状态码或状态段（`200`、`5xx`）。
+- `headers`：请求或响应头键值对匹配。
+- `body_regex`：匹配请求体、响应体或解码后 Protobuf 正文的正则表达式。
+
+## 执行阶段顺序
+
+1. **请求改写（`request`）**：转发至上游前修改请求头（`set_headers` / `del_headers`）、正则替换正文（`body_replace`）、合并 `json_patch` 或直接覆盖正文（`set_body`）。
+2. **短路 Mock（`mock`）**：命中后直接返回配置的 `status`、`headers` 和 `body`，不访问上游服务器。
+3. **响应改写（`response`）**：修改上游返回的状态码（`set_status`）、响应头、文本正文，或应用 RFC 7396 `json_patch`。
+
+### 自动 Protobuf 二进制补丁
+
+当响应为可解码的 `gRPC` 或 `HTTP+Protobuf` 报文（参见 [Protobuf 与 gRPC 解码](/zh-CN/guides/protobuf/)）时，`json_patch` 会自动执行完整闭环：
+
+1. 用已编译的 `.proto` Schema 将二进制载荷解码为 JSON。
+2. 合并 `json_patch` 指定的字段。
+3. 将修改后的消息重新编码为合法二进制 Protobuf（gRPC 自动封装 5 字节帧头）返回给客户端。
+4. 同时保留改写前后的解码 JSON，供详情页 **Before / After** 对比。
+
+## 持久化与临时 TTL 规则包
+
+- **持久化规则包**：保存为 `~/.vela/rules.d/<name>.yaml`，重启自动加载。
+- **Agent 临时规则包**：使用 `--ephemeral --ttl <时长>`（支持 `15m`、`1h`、`300s`），仅在内存中生效、到期自动失效，也可随时通过 `vela rules clear-ephemeral` 一键清空。
+
+```bash
+vela rules validate ./mock.yaml --json
+vela rules test ./mock.yaml --method POST --url https://api.example.com/v1/checkout --response-body '{"ok":true}' --json
+vela rules apply ./mock.yaml --ephemeral --ttl 15m --json
+vela rules clear-ephemeral --json
+```

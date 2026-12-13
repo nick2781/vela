@@ -17,17 +17,18 @@
 </p>
 
 <p align="center">
-  <strong>原生桌面网络工具箱与实时流量分析器</strong>
+  <strong>原生网络流量分析器、HTTPS 抓包调试与可编程网络工作台</strong>
 </p>
 
 <p align="center">
-  洞察每一条网络连接，抓包解密与改写桌面及手机 HTTPS 流量，诊断出口与 DNS，实时掌控分流规则 —— 底层分流内核采用 <strong>Mihomo (Clash.Meta)</strong>，桌面端使用纯 Rust 与 GPU 加速原生渲染打造。
+  洞察每一条网络连接，抓包解密与配置化改写桌面及手机 HTTPS / RPC 流量，解析 Protobuf 载荷，诊断出口与 DNS，实时掌控分流策略 —— 采用纯 Rust、GPU 加速原生渲染与分层插件化架构打造。
 </p>
 
 <p align="center">
   <a href="https://github.com/nick2781/vela/releases/latest"><strong>下载最新版本</strong></a> ·
+  <a href="https://nick2781.github.io/vela/zh-CN/"><strong>文档站</strong></a> ·
   <a href="https://github.com/nick2781/vela/releases">更新日志</a> ·
-  <a href="docs/SPEC.md">架构文档</a> ·
+  <a href="docs/PLUGINS.md">插件规范</a> ·
   <a href="README.md">English</a>
 </p>
 
@@ -39,20 +40,20 @@
   </picture>
 </p>
 
-> **正在积极开发中**：Vela 目前仍处于快速迭代阶段。macOS（Apple Silicon 与 Intel）签名版已可用于日常使用，覆盖流量分析、桌面/手机 HTTPS 抓包与改写、连通性诊断及 Mihomo 规则分流；更多深度分析能力与完整的 Windows 桌面端支持仍在持续完善中。
+> **正在积极开发中**：Vela 目前仍处于快速迭代阶段。macOS（Apple Silicon 与 Intel）签名版已可用于日常使用，覆盖实时流量分析、桌面/手机 HTTPS 与 RPC 抓包、声明式 YAML Mock/Rewrite、连通性诊断及策略分流；更多协议解析插件与完整的 Windows 桌面端支持仍在持续完善中。
 
 ## 平台支持现状
 
 | 平台 | 当前状态 | 说明 |
 | --- | --- | --- |
-| **macOS**（Apple Silicon & Intel） | **已可用** | 提供 `arm64` / `x64` 双架构签名 DMG，内置 Mihomo 内核、菜单栏实时速率、系统代理与 TUN 模式提权服务，以及独立 Dock 图标的 `Vela Dashboard.app`。 |
+| **macOS**（Apple Silicon & Intel） | **已可用** | 提供 `arm64` / `x64` 双架构签名 DMG，内置高性能路由引擎、菜单栏实时速率、系统代理与 TUN 模式提权服务，以及独立 Dock 图标的 `Vela Dashboard.app`。 |
 | **Windows** | **开发中** | 与 macOS 共享同一套跨平台 Rust + GPUI 原生内核与界面架构，系统代理接管、TUN 服务集成及安装包构建正在积极完善中。 |
 
 ---
 
 ## 为什么选择 Vela
 
-现代桌面与移动应用每分钟都在发起大量网络连接。**Vela** 将成熟稳定的 **Mihomo (Clash.Meta)** 分流内核与原生高速的**流量分析、HTTPS MITM 抓包调试与网络诊断工作台**合为一体，围绕**流量分析（Analysis）**、**抓包与诊断（Inspect）**、**分流与代理（Routing）**三大核心组织界面 —— 零 Electron 开销，原生轻快。
+现代桌面与移动应用每分钟都在发起大量网络连接。**Vela** 将原生高速的**实时流量分析、HTTPS / RPC MITM 抓包调试、声明式 YAML 流量改写与智能策略路由**合为一体，围绕**流量分析（Analysis）**、**抓包与诊断（Inspect）**、**分流与策略（Routing）**三大核心构建，采用分层插件化架构 —— 零 Electron 开销，原生轻快。
 
 - **全景流量可见性**：实时掌握桌面应用、后台进程与局域网手机设备的网络活动，按进程、设备、域名、应用层协议（`HTTPS`、`HTTP`、`QUIC`、`DNS`、`TCP`、`UDP`）和分流策略清晰呈现，并持久化保存 30 天历史流量。
 - **桌面 & 手机 HTTPS 抓包调试**：内置纯 Rust HTTPS 解密代理与本地根证书；手机扫码或访问 `http://vela.ca` 即可安装证书，支持结构化 Query / Headers 键值表、JSON 自动美化、原始报文、**Map Local 本地 Mock**、**Header/URL 改写**、**弱网模拟**以及 **HAR 1.2 导出**。
@@ -81,7 +82,8 @@
 
 - **桌面、手机 & iOS 模拟器 HTTPS 抓包（纯 Rust MITM）**：内置 `rcgen` + `rustls` 本地抓包代理，支持顶栏或菜单栏（`⇧⌘C`）一键启停。手机扫码或访问 `http://vela.ca` 下载 `.crt` / `.cer` 根证书，支持本机 macOS 与运行中的 **Xcode iOS 模拟器**一键安装信任根证书、自动识别抓包来源的本机 App 进程，以及按域名白名单精准解密（或一键 `解密全部 (*)`）。
 - **SSE / WebSocket 流帧、JSON 树形、断点拦截、Compose 与 Diff**：支持 **SSE (`text/event-stream`)** 与 **WebSocket** 逐帧捕获（`Frames` 视图）、**GraphQL `operationName`** 自动识别、结构化 **Cookies** / **Form Data** 表格与内联**图片预览**、交互式可折叠 **JSON 树形**、实时 **Breakpoints 断点拦截改写**、内置 **Compose 编辑重放**、结构化 **Diff**、全局 **Privacy 脱敏模式**、一键复制脱敏诊断 **Bundle** 与 **HAR 1.2** 导入导出。
-- **Map Local、规则分组与弱网模拟**：支持本地 Mock 响应、请求/响应头改写与 URL 重定向，支持按**分组（Rule Groups）**一键启停整组规则及 JSON 导入导出，以及按预设对全设备或指定手机 IP 模拟延迟、限速与丢包。
+- **统一正则过滤、声明式 YAML 规则包与 Protobuf / gRPC 解析**：支持结构化检索与正则过滤（`method:POST status:5xx /v1\/checkout/`），可将当前过滤条件一键转为**声明式 YAML 规则包**（`~/.vela/rules.d/*.yaml` 与 Agent 临时 TTL 规则），支持请求/响应头、Query、URL 正则、Body 与 RFC 7396 `json_patch` 改写、带延迟模拟的本地 Mock、在线**模拟测试台（Test Bench）**、**规则管线追踪（Pipeline Trace）**与**改写前后对比（Before / After）**；内置纯 Rust **Protobuf / RPC 解码插件**（无需外部 `protoc`），导入 `.proto` 目录即可自动解码 gRPC 与 HTTP+Protobuf 载荷，甚至直接用 `json_patch` 在线改写 Protobuf 二进制响应。
+- **分层插件化架构**：在 **设置 → 插件与扩展** 中按需启停核心能力与流量管线插件（**路由与策略引擎**、**HTTPS 抓包与 MITM**、**连通性诊断**、**YAML 改写与 Mock 引擎**、**Protobuf / RPC 协议解析器**），并支持外部 stdio JSON-RPC 协议插件扩展（`~/.vela/plugins/*/plugin.toml`）。
 - **连通性诊断（Connectivity）**：独立诊断页面，并排对比 **Proxy vs. Direct** 出口 IP、ASN 与归属地，支持指定任意策略组或节点测速、12 项分类服务连通性矩阵、自定义 URL 探测与一键复制诊断报告。
 
 ### 3. 独立 Vela Dashboard（`⌘⇧D`）
@@ -98,11 +100,11 @@
 - **15 列自由开关与拖拽排序**：自由勾选**出站节点**、**规则匹配内容**、**总流量**、**入站方式**、**目标 IP**、**来源地址**等列，直接拖拽表头调整顺序并自动记忆。
 - **协议识别与结构化检索**：自动高亮 **HTTPS**、**HTTP**、**QUIC**、**DNS**、**TCP**、**UDP** 标签，支持 `host:`、`process:`、`rule:`、`policy:` 检索与一键暂停流式刷新。
 
-### 4. 分流与代理（Routing）—— Mihomo 内核、规则、DNS 与配置管理
+### 4. 分流与策略（Routing）—— 策略引擎、规则、DNS 与配置管理
 - **系统代理、TUN 模式与环境自动化**：一键接管系统代理并支持**系统代理守护**；托管提权 **TUN 模式**覆盖终端与系统服务；支持按 Wi-Fi SSID、网关或网络接口自动切换模式。
-- **Mihomo (Clash.Meta) 分流引擎与测速**：内置交互式 **Rule Tester**、规则与 Rule Providers 管理、策略组并发测速及稳定性记录，全面兼容标准 Mihomo 配置。
+- **规则引擎与策略测速**：内置交互式 **Rule Tester**、规则与 Rule Providers 管理、策略组并发测速及稳定性记录，全面兼容主流 YAML 路由配置。
 - **实时 DNS 查询流、缓存与 Hosts**：实时观测 DNS 解析流、发起按记录类型的 DNS 查询、刷新 FakeIP / DNS 缓存、图形化编辑本地 Hosts，并支持实时日志筛选导出。
-- **内置多标签配置编辑器**：同屏编辑基础 YAML、Merge 覆写与 JavaScript 覆写脚本，实时预览生效配置，保存前内核校验并在失败时自动保持原配置，支持只读迁移 Clash Verge Rev 配置。
+- **内置多标签配置编辑器**：同屏编辑基础 YAML、Merge 覆写与 JavaScript 覆写脚本，实时预览生效配置，保存前自动校验并在失败时保持原配置，支持只读迁移外部本地配置。
 
 ### 5. AI-Friendly 命令行工具（`vela` CLI）
 在 **设置 → 命令行工具** 中一键将 `vela` 链接至 `PATH`（直接指向 `Vela.app` 内置的零 UI 轻量 `vela-cli` 二进制），或直接一行命令安装独立 CLI 二进制：
@@ -139,6 +141,18 @@ vela capture diff 4 3 --json
 vela capture import session.har --json
 vela capture simulator install-ca --json
 vela capture mock add "*/v1/flags*" --group Staging --body '{"beta":true}'
+
+# 声明式 YAML 规则包（校验、模拟测试、持久化或 Agent 临时 TTL 注入）
+vela rules list --json
+vela rules validate ./checkout-debug.yaml --json
+vela rules test ./checkout-debug.yaml -X POST --url https://api.example.com/v1/checkout --json
+vela rules apply ./checkout-debug.yaml --ephemeral --ttl 15m --json
+vela rules clear-ephemeral --json
+
+# 插件化管理与 Protobuf / RPC Schema 注册表
+vela plugin list --json
+vela plugin disable vela.routing --json
+vela plugin protobuf apply ./protobuf.yaml --json
 
 # 流量分析（实时流式监听、连接列表与历史统计）
 vela traffic watch --process curl --json
