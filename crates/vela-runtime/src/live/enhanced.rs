@@ -87,8 +87,10 @@ impl Live {
         })?;
         disk(move || vela_config::write_atomic(&journal, &bytes)).await?;
 
+        let mixed_port = self.settings.mixed_port;
         let result = async {
             sidecar.stop().await?;
+            super::wait_for_port_release(mixed_port).await;
             session.start(config).await
         }
         .await;
@@ -169,7 +171,9 @@ impl Live {
 
     pub(super) async fn stop_enhanced(&mut self) -> Result<(), VelaError> {
         if let Some(session) = &self.enhanced {
+            let mixed_port = self.settings.mixed_port;
             session.stop().await?;
+            super::wait_for_port_release(mixed_port).await;
             self.enhanced = None;
             self.client = self.normal_client.clone();
             self.settings.tun = false;

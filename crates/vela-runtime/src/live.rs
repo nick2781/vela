@@ -1856,15 +1856,7 @@ impl Live {
             Ok((id, vela_config::mixed_port(&payload)?.unwrap_or(17_890)))
         })
         .await?;
-        let listener = match tokio::net::TcpListener::bind(("127.0.0.1", preferred_port)).await {
-            Ok(listener) => listener,
-            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
-                tokio::net::TcpListener::bind(("127.0.0.1", 0))
-                    .await
-                    .map_err(|error| VelaError::Io(error.kind().to_string()))?
-            }
-            Err(error) => return Err(VelaError::Io(error.kind().to_string())),
-        };
+        let listener = bind_stable_mixed_port(preferred_port).await?;
         let port = listener
             .local_addr()
             .map_err(|error| VelaError::Io(error.kind().to_string()))?
@@ -1874,7 +1866,9 @@ impl Live {
         let injections = self.injections.clone();
         let shared = self.settings.lan_proxy.clone();
         let (payload, candidate) = disk(move || {
+            let ipv6_available = vela_platform::has_ipv6_connectivity();
             let payload = r.effective(&profile_id, injections)?;
+            let payload = align_runtime_ipv6(&payload, ipv6_available)?;
             let payload = match shared {
                 Some(proxy) => vela_config::add_lan_listener(&payload, &proxy)?,
                 None => payload,
@@ -1957,6 +1951,8 @@ impl Live {
         let staged = payload.to_owned();
         let lan_proxy = self.settings.lan_proxy.clone();
         let (candidate, old, port, staged) = disk(move || {
+            let ipv6_available = vela_platform::has_ipv6_connectivity();
+            let staged = align_runtime_ipv6(&staged, ipv6_available)?;
             let staged = match lan_proxy {
                 Some(proxy) => vela_config::add_lan_listener(&staged, &proxy)?,
                 None => staged,
@@ -2410,6 +2406,70 @@ async fn aggregate(
     }
 }
 
+/// Binds `preferred_port` with bounded retries so an exiting sidecar or privileged TUN core
+/// finishes closing its listener during restarts/updates without forcing a random port jump.
+async fn bind_stable_mixed_port(preferred_port: u16) -> Result<tokio::net::TcpListener, VelaError> {
+    if preferred_port != 0 {
+        for attempt in 0..25 {
+            match tokio::net::TcpListener::bind(("127.0.0.1", preferred_port)).await {
+                Ok(listener) => return Ok(listener),
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                    if attempt < 24 {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
+                Err(error) => return Err(VelaError::Io(error.kind().to_string())),
+            }
+        }
+        for offset in 1..=10u16 {
+            let Some(candidate) = preferred_port.checked_add(offset) else {
+                break;
+            };
+            match tokio::net::TcpListener::bind(("127.0.0.1", candidate)).await {
+                Ok(listener) => return Ok(listener),
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => continue,
+                Err(error) => return Err(VelaError::Io(error.kind().to_string())),
+            }
+        }
+    }
+    tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .map_err(|error| VelaError::Io(error.kind().to_string()))
+}
+
+#[cfg(target_os = "macos")]
+pub(super) async fn wait_for_port_release(port: u16) {
+    if port == 0 {
+        return;
+    }
+    for _ in 0..20 {
+        match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(listener) => {
+                drop(listener);
+                return;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                tokio::time::sleep(Duration::from_millis(75)).await;
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+fn align_runtime_ipv6(payload: &str, ipv6_available: bool) -> Result<String, VelaError> {
+    if ipv6_available {
+        return Ok(payload.to_owned());
+    }
+    let mut config = vela_config::decode_yaml(payload)?;
+    if let Some(map) = config.as_object_mut() {
+        map.insert("ipv6".into(), Value::Bool(false));
+        if let Some(dns) = map.get_mut("dns").and_then(Value::as_object_mut) {
+            dns.insert("ipv6".into(), Value::Bool(false));
+        }
+    }
+    vela_config::encode_yaml(&config)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2533,6 +2593,34 @@ mod tests {
             ProfileRepository::open(root)?.dashboard_placement(),
             Some(placement)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bind_stable_mixed_port_recovers_preferred_port_after_brief_release()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let holder = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = holder.local_addr()?.port();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(220)).await;
+            drop(holder);
+        });
+        let bound = bind_stable_mixed_port(port).await?;
+        assert_eq!(bound.local_addr()?.port(), port);
+        Ok(())
+    }
+
+    #[test]
+    fn align_runtime_ipv6_disables_ipv6_on_ipv4_only_hosts() -> Result<(), VelaError> {
+        let yaml = "mixed-port: 7897\nipv6: true\ndns:\n  enable: true\n  ipv6: true\n";
+        let unchanged = align_runtime_ipv6(yaml, true)?;
+        assert_eq!(unchanged, yaml);
+
+        let aligned = align_runtime_ipv6(yaml, false)?;
+        let decoded = vela_config::decode_yaml(&aligned)?;
+        assert_eq!(decoded["ipv6"], false);
+        assert_eq!(decoded["dns"]["ipv6"], false);
+        assert_eq!(decoded["dns"]["enable"], true);
         Ok(())
     }
 }

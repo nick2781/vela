@@ -116,11 +116,19 @@ pub struct EgressStore {
     pub probe_result: Option<Arc<Result<EndpointProbeReport, VelaError>>>,
 }
 
-/// Cross-page UI coordination (e.g., jumping from Capture to Rewrite & Mock with a YAML draft).
+#[derive(Clone, Debug)]
+pub struct ToastNotice {
+    pub is_error: bool,
+    pub message: String,
+}
+
+/// Cross-page UI coordination (e.g., jumping from Capture to Rewrite with a YAML draft,
+/// or delivering transient top-right toast notifications).
 #[derive(Default)]
 pub struct WorkspaceBridge {
     pub pending_page: Option<crate::Page>,
     pub pending_yaml_draft: Option<String>,
+    pub pending_toasts: Vec<ToastNotice>,
 }
 
 #[derive(Clone)]
@@ -309,6 +317,34 @@ impl AppStores {
         });
     }
 
+    pub(crate) fn push_error_toast(&self, message: impl Into<String>, cx: &mut App) {
+        let message = message.into();
+        if message.trim().is_empty() {
+            return;
+        }
+        self.bridge.update(cx, |bridge, cx| {
+            bridge.pending_toasts.push(ToastNotice {
+                is_error: true,
+                message,
+            });
+            cx.notify();
+        });
+    }
+
+    pub(crate) fn push_success_toast(&self, message: impl Into<String>, cx: &mut App) {
+        let message = message.into();
+        if message.trim().is_empty() {
+            return;
+        }
+        self.bridge.update(cx, |bridge, cx| {
+            bridge.pending_toasts.push(ToastNotice {
+                is_error: false,
+                message,
+            });
+            cx.notify();
+        });
+    }
+
     pub(crate) fn clear_error(&self, cx: &mut App) {
         let had_error = self.settings.read(cx).snapshot.error.is_some();
         if had_error {
@@ -330,13 +366,18 @@ impl AppStores {
         });
         let runtime = self.runtime.clone();
         let egress = self.egress.downgrade();
+        let stores = self.clone();
         cx.spawn(async move |cx| {
             let result = runtime.check_egress().await;
+            let err_msg = result.as_ref().err().map(ToString::to_string);
             let _ = egress.update(cx, |store, cx| {
                 store.pending = false;
                 store.result = Some(Arc::new(result));
                 cx.notify();
             });
+            if let Some(msg) = err_msg {
+                cx.update(|cx| stores.push_error_toast(msg, cx));
+            }
         })
         .detach();
     }
@@ -351,13 +392,18 @@ impl AppStores {
         });
         let runtime = self.runtime.clone();
         let egress = self.egress.downgrade();
+        let stores = self.clone();
         cx.spawn(async move |cx| {
             let result = runtime.check_proxy_egress(proxy).await;
+            let err_msg = result.as_ref().err().map(ToString::to_string);
             let _ = egress.update(cx, |store, cx| {
                 store.pending = false;
                 store.result = Some(Arc::new(result));
                 cx.notify();
             });
+            if let Some(msg) = err_msg {
+                cx.update(|cx| stores.push_error_toast(msg, cx));
+            }
         })
         .detach();
     }
@@ -393,13 +439,18 @@ impl AppStores {
         });
         let runtime = self.runtime.clone();
         let egress = self.egress.downgrade();
+        let stores = self.clone();
         cx.spawn(async move |cx| {
             let result = runtime.probe_endpoint(target).await;
+            let err_msg = result.as_ref().err().map(ToString::to_string);
             let _ = egress.update(cx, |store, cx| {
                 store.probe_pending = false;
                 store.probe_result = Some(Arc::new(result));
                 cx.notify();
             });
+            if let Some(msg) = err_msg {
+                cx.update(|cx| stores.push_error_toast(msg, cx));
+            }
         })
         .detach();
     }

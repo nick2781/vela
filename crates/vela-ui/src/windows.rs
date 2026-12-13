@@ -42,6 +42,7 @@ use gpui_kit::{
         button::{Button, ButtonCustomVariant, ButtonVariants},
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
+        notification::Notification,
         resizable::{h_resizable, resizable_panel},
     },
     prelude::FluentBuilder as _,
@@ -378,22 +379,74 @@ pub struct MainWindow {
     content: Entity<PageView>,
     header: Entity<Header>,
     active_requests: usize,
+    last_capture_error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 impl MainWindow {
     pub fn new(stores: AppStores, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        stores.clear_error(cx);
+        if let Some(error) = stores.settings.read(cx).snapshot.error.clone() {
+            let locale = stores.locale(cx);
+            window.push_notification(
+                Notification::error(error)
+                    .title(t(locale, Text::Error))
+                    .placement(Anchor::TopRight)
+                    .autohide(true),
+                cx,
+            );
+            stores.clear_error(cx);
+        }
         let subscriptions = vec![
             cx.observe_window_activation(window, |_, window, cx| {
                 crate::stores::record_window_activation(window, cx);
             }),
-            cx.observe(&stores.settings, |_, _, cx| cx.notify()),
+            cx.observe_in(&stores.settings, window, |main, settings, window, cx| {
+                let error = settings.read(cx).snapshot.error.clone();
+                if let Some(error) = error {
+                    let locale = main.stores.locale(cx);
+                    window.push_notification(
+                        Notification::error(error)
+                            .title(t(locale, Text::Error))
+                            .placement(Anchor::TopRight)
+                            .autohide(true),
+                        cx,
+                    );
+                    main.stores.clear_error(cx);
+                }
+                cx.notify();
+            }),
             cx.observe(&stores.update, |_, _, cx| cx.notify()),
-            cx.observe(&stores.capture, |_, _, cx| cx.notify()),
-            cx.observe(&stores.bridge, |main, bridge, cx| {
-                let target = bridge.update(cx, |b, _| b.pending_page.take());
+            cx.observe_in(&stores.capture, window, |main, capture, window, cx| {
+                let err = capture.read(cx).0.last_error.clone();
+                if err != main.last_capture_error {
+                    main.last_capture_error = err.clone();
+                    if let Some(err) = err {
+                        let locale = main.stores.locale(cx);
+                        window.push_notification(
+                            Notification::error(err)
+                                .title(t(locale, Text::Error))
+                                .placement(Anchor::TopRight)
+                                .autohide(true),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            }),
+            cx.observe_in(&stores.bridge, window, |main, bridge, window, cx| {
+                let (target, toasts) = bridge.update(cx, |b, _| {
+                    (b.pending_page.take(), std::mem::take(&mut b.pending_toasts))
+                });
                 if let Some(page) = target {
                     main.navigate(page, cx);
+                }
+                let locale = main.stores.locale(cx);
+                for toast in toasts {
+                    let note = if toast.is_error {
+                        Notification::error(toast.message).title(t(locale, Text::Error))
+                    } else {
+                        Notification::success(toast.message)
+                    };
+                    window.push_notification(note.placement(Anchor::TopRight).autohide(true), cx);
                 }
             }),
             cx.observe(&stores.telemetry, |view, telemetry, cx| {
@@ -415,6 +468,7 @@ impl MainWindow {
             content: overview,
             header: cx.new(|cx| Header::new(stores.clone(), main_weak, cx)),
             active_requests: stores.telemetry.read(cx).0.active_connections,
+            last_capture_error: stores.capture.read(cx).0.last_error.clone(),
             stores,
             _subscriptions: subscriptions,
         }
@@ -1109,37 +1163,6 @@ impl Render for PageView {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(cx.theme().foreground)
                             .child(t(locale, Text::Waiting)),
-                    ),
-            );
-        }
-        if let Some(error) = &state.error {
-            let dismiss_stores = self.stores.clone();
-            content = content.child(
-                row()
-                    .flex_none()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(cx.theme().danger.opacity(0.45))
-                    .bg(cx.theme().danger.opacity(0.12))
-                    .child(
-                        Icon::new(IconName::CircleAlert)
-                            .small()
-                            .text_color(cx.theme().danger),
-                    )
-                    .child(
-                        error_text(format!("{}: {error}", t(locale, Text::Error)), cx)
-                            .flex_1()
-                            .min_w_0(),
-                    )
-                    .child(
-                        Button::new("dismiss-error-banner")
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::CircleX)
-                            .on_click(move |_, _, cx| dismiss_stores.clear_error(cx)),
                     ),
             );
         }

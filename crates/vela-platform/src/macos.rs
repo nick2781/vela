@@ -11,8 +11,13 @@ use vela_domain::{NetworkEnvironment, VelaError, is_valid_bypass_entry};
 enum ProxyKind {
     Web,
     SecureWeb,
+    // Kept for backward-compatible recovery of proxy-ownership journals written by <= v1.1.0.
+    // Enabling macOS SOCKSFirewallProxy alongside HTTP/HTTPS + TUN forces apps like DingTalk
+    // (Bifrost/Gaea) and Cronet/TTNet updaters onto a fragile SOCKS5 path instead of TUN.
     SocksFirewall,
 }
+
+const MANAGED_PROXY_KINDS: [ProxyKind; 2] = [ProxyKind::Web, ProxyKind::SecureWeb];
 
 impl ProxyKind {
     fn name(self) -> &'static str {
@@ -93,6 +98,17 @@ fn is_service_uuid(id: &str) -> bool {
         && id
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+}
+
+/// Returns true when macOS reports an active primary IPv6 network service.
+///
+/// Mirrors Surge's IPv6 availability probe so Mihomo avoids returning unreachable AAAA
+/// records and failing DIRECT dials with `no route to host` on IPv4-only networks.
+pub fn has_ipv6_connectivity() -> bool {
+    let Ok(ipv6) = dynamic_store("State:/Network/Global/IPv6") else {
+        return false;
+    };
+    dictionary_string(&ipv6, "PrimaryService").is_some_and(is_service_uuid)
 }
 
 fn active_services() -> Result<Vec<String>, VelaError> {
@@ -288,11 +304,7 @@ fn current_proxies() -> Result<(Vec<String>, Vec<SavedProxy>), VelaError> {
     let services = active_services()?;
     let mut current = Vec::new();
     for service in &services {
-        for kind in [
-            ProxyKind::Web,
-            ProxyKind::SecureWeb,
-            ProxyKind::SocksFirewall,
-        ] {
+        for kind in MANAGED_PROXY_KINDS {
             let proxy = parse(
                 service,
                 kind,
@@ -700,6 +712,12 @@ mod tests {
             parse_airport_ssid("  SSID_STR : Home-5G\n"),
             (Some("Home-5G".into()), false)
         );
+        assert_eq!(MANAGED_PROXY_KINDS, [ProxyKind::Web, ProxyKind::SecureWeb]);
+        let with_legacy_socks = br#"{"address":{"host":"127.0.0.1","port":7897,"bypass":[]},"previous":[{"service":"Wi-Fi","kind":"SocksFirewall","enabled":false,"authenticated":false,"host":"","port":"0"}],"previous_bypass":[]}"#;
+        let decoded_socks: ProxyOwnership =
+            serde_json::from_slice(with_legacy_socks).map_err(|_| VelaError::Response)?;
+        assert_eq!(decoded_socks.previous.len(), 1);
+        assert_eq!(decoded_socks.previous[0].kind, ProxyKind::SocksFirewall);
         Ok(())
     }
 }

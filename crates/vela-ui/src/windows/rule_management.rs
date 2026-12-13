@@ -704,7 +704,10 @@ impl ProvidersView {
                 view.pending = false;
                 match result {
                     Ok(data) => view.data = Arc::new(data),
-                    Err(error) => view.error = Some(error),
+                    Err(error) => {
+                        view.stores.push_error_toast(error.to_string(), cx);
+                        view.error = Some(error);
+                    }
                 }
                 cx.notify();
             });

@@ -54,10 +54,14 @@ pub fn open_login_items_settings() -> Result<(), VelaError> {
     ))
 }
 #[cfg(target_os = "macos")]
-pub use macos::{PlatformSystemProxy, network_environment};
+pub use macos::{PlatformSystemProxy, has_ipv6_connectivity, network_environment};
 #[cfg(not(target_os = "macos"))]
 pub fn network_environment() -> vela_domain::NetworkEnvironment {
     vela_domain::NetworkEnvironment::default()
+}
+#[cfg(not(target_os = "macos"))]
+pub fn has_ipv6_connectivity() -> bool {
+    true
 }
 #[cfg(target_os = "windows")]
 mod windows;

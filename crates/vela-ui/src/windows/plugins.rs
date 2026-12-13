@@ -52,8 +52,6 @@ pub(super) struct PluginsView {
     schema_search: Option<Entity<InputState>>,
     proto_editor: Option<Entity<EditorState>>,
     busy: bool,
-    notice: Option<String>,
-    error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -76,8 +74,6 @@ impl PluginsView {
             schema_search: None,
             proto_editor: None,
             busy: false,
-            notice: None,
-            error: None,
             _subscriptions: subscriptions,
         }
     }
@@ -118,8 +114,6 @@ impl PluginsView {
             return;
         }
         self.busy = true;
-        self.error = None;
-        self.notice = None;
         cx.notify();
         let runtime = self.stores.runtime.clone();
         cx.spawn(async move |this, cx| {
@@ -127,7 +121,7 @@ impl PluginsView {
             let _ = this.update(cx, |view, cx| {
                 view.busy = false;
                 if let Err(err) = res {
-                    view.error = Some(err.to_string());
+                    view.stores.push_error_toast(err.to_string(), cx);
                 }
                 cx.notify();
             });
@@ -140,8 +134,6 @@ impl PluginsView {
             return;
         }
         self.busy = true;
-        self.error = None;
-        self.notice = None;
         cx.notify();
         let runtime = self.stores.runtime.clone();
         cx.spawn(async move |this, cx| {
@@ -150,15 +142,21 @@ impl PluginsView {
                 view.busy = false;
                 match res {
                     Ok(snap) => {
-                        view.notice = Some(format!(
-                            "Reloaded {} plugins ({} .proto files · {} RPCs · {} messages)",
-                            snap.plugins.len(),
-                            snap.protobuf_loaded_files,
-                            snap.protobuf_services.len(),
-                            snap.protobuf_message_types
-                        ));
+                        view.stores.push_success_toast(
+                            format!(
+                                "Reloaded {} plugins ({} .proto files · {} RPCs · {} messages)",
+                                snap.plugins.len(),
+                                snap.protobuf_loaded_files,
+                                snap.protobuf_services.len(),
+                                snap.protobuf_message_types
+                            ),
+                            cx,
+                        );
+                        if let Some(err) = snap.protobuf_error {
+                            view.stores.push_error_toast(err, cx);
+                        }
                     }
-                    Err(err) => view.error = Some(err.to_string()),
+                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
                 }
                 cx.notify();
             });
@@ -185,16 +183,12 @@ impl PluginsView {
             let _ = this.update(cx, |view, cx| {
                 match res {
                     Ok((info, _)) => {
-                        view.error = None;
-                        view.notice = Some(format!(
-                            "Installed external plugin `{}` ({})",
-                            info.id, info.name
-                        ));
+                        view.stores.push_success_toast(
+                            format!("Installed external plugin `{}` ({})", info.id, info.name),
+                            cx,
+                        );
                     }
-                    Err(err) => {
-                        view.notice = None;
-                        view.error = Some(err.to_string());
-                    }
+                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
                 }
                 cx.notify();
             });
@@ -204,8 +198,6 @@ impl PluginsView {
 
     fn test_external_plugin(&mut self, id: String, cx: &mut Context<Self>) {
         self.busy = true;
-        self.error = None;
-        self.notice = None;
         cx.notify();
         let runtime = self.stores.runtime.clone();
         cx.spawn(async move |this, cx| {
@@ -214,9 +206,12 @@ impl PluginsView {
                 view.busy = false;
                 match res {
                     Ok(ms) => {
-                        view.notice = Some(format!("Plugin `{id}` responded OK in {ms} ms"));
+                        view.stores.push_success_toast(
+                            format!("Plugin `{id}` responded OK in {ms} ms"),
+                            cx,
+                        );
                     }
-                    Err(err) => view.error = Some(err.to_string()),
+                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
                 }
                 cx.notify();
             });
@@ -226,8 +221,6 @@ impl PluginsView {
 
     fn remove_external_plugin(&mut self, id: String, cx: &mut Context<Self>) {
         self.busy = true;
-        self.error = None;
-        self.notice = None;
         cx.notify();
         let runtime = self.stores.runtime.clone();
         cx.spawn(async move |this, cx| {
@@ -235,9 +228,13 @@ impl PluginsView {
             let _ = this.update(cx, |view, cx| {
                 view.busy = false;
                 match res {
-                    Ok((true, _)) => view.notice = Some(format!("Removed external plugin `{id}`")),
-                    Ok((false, _)) => view.error = Some(format!("Plugin `{id}` was not found")),
-                    Err(err) => view.error = Some(err.to_string()),
+                    Ok((true, _)) => view
+                        .stores
+                        .push_success_toast(format!("Removed external plugin `{id}`"), cx),
+                    Ok((false, _)) => view
+                        .stores
+                        .push_error_toast(format!("Plugin `{id}` was not found"), cx),
+                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
                 }
                 cx.notify();
             });
@@ -251,8 +248,6 @@ impl PluginsView {
         };
         let yaml = editor.read(cx).value().to_string();
         self.busy = true;
-        self.error = None;
-        self.notice = None;
         cx.notify();
         let runtime = self.stores.runtime.clone();
         cx.spawn(async move |this, cx| {
@@ -261,15 +256,21 @@ impl PluginsView {
                 view.busy = false;
                 match res {
                     Ok(snap) => {
-                        view.notice = Some(format!(
-                            "Compiled {} .proto files · {} RPCs · {} message types",
-                            snap.protobuf_loaded_files,
-                            snap.protobuf_services.len(),
-                            snap.protobuf_message_types
-                        ));
-                        view.error = snap.protobuf_error.clone();
+                        if let Some(err) = snap.protobuf_error {
+                            view.stores.push_error_toast(err, cx);
+                        } else {
+                            view.stores.push_success_toast(
+                                format!(
+                                    "Compiled {} .proto files · {} RPCs · {} message types",
+                                    snap.protobuf_loaded_files,
+                                    snap.protobuf_services.len(),
+                                    snap.protobuf_message_types
+                                ),
+                                cx,
+                            );
+                        }
                     }
-                    Err(err) => view.error = Some(err.to_string()),
+                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
                 }
                 cx.notify();
             });
@@ -308,15 +309,21 @@ impl PluginsView {
                                 ed.update(cx, |e, cx| e.set_value(new_yaml, window, cx));
                             });
                         }
-                        view.notice = Some(format!(
-                            "Compiled {} .proto files · {} RPCs · {} message types",
-                            snap.protobuf_loaded_files,
-                            snap.protobuf_services.len(),
-                            snap.protobuf_message_types
-                        ));
-                        view.error = snap.protobuf_error.clone();
+                        if let Some(err) = snap.protobuf_error {
+                            view.stores.push_error_toast(err, cx);
+                        } else {
+                            view.stores.push_success_toast(
+                                format!(
+                                    "Compiled {} .proto files · {} RPCs · {} message types",
+                                    snap.protobuf_loaded_files,
+                                    snap.protobuf_services.len(),
+                                    snap.protobuf_message_types
+                                ),
+                                cx,
+                            );
+                        }
                     }
-                    Err(err) => view.error = Some(err.to_string()),
+                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
                 }
                 cx.notify();
             });
@@ -340,13 +347,19 @@ impl PluginsView {
                                 ed.update(cx, |e, cx| e.set_value(new_yaml, window, cx));
                             });
                         }
-                        view.notice = Some(format!(
-                            "Updated schemas: {} .proto files · {} messages",
-                            snap.protobuf_loaded_files, snap.protobuf_message_types
-                        ));
-                        view.error = snap.protobuf_error.clone();
+                        if let Some(err) = snap.protobuf_error {
+                            view.stores.push_error_toast(err, cx);
+                        } else {
+                            view.stores.push_success_toast(
+                                format!(
+                                    "Updated schemas: {} .proto files · {} messages",
+                                    snap.protobuf_loaded_files, snap.protobuf_message_types
+                                ),
+                                cx,
+                            );
+                        }
                     }
-                    Err(err) => view.error = Some(err.to_string()),
+                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
                 }
                 cx.notify();
             });
@@ -917,8 +930,8 @@ impl PluginsView {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         copy_val.clone(),
                                     ));
-                                    this.notice = Some(format!("Copied `{copy_val}`"));
-                                    cx.notify();
+                                    this.stores
+                                        .push_success_toast(format!("Copied `{copy_val}`"), cx);
                                 })),
                         ),
                 );
@@ -1233,35 +1246,6 @@ impl Render for PluginsView {
             .w_full()
             .gap_3()
             .child(top_bar)
-            .when_some(self.notice.clone(), |col, msg| {
-                col.child(
-                    div()
-                        .flex_none()
-                        .px_3()
-                        .py_1p5()
-                        .rounded(radius::CONTROL)
-                        .bg(cx.theme().success.opacity(0.12))
-                        .text_size(text::CAPTION)
-                        .text_color(cx.theme().success)
-                        .child(msg),
-                )
-            })
-            .when_some(
-                self.error.clone().or_else(|| snap.protobuf_error.clone()),
-                |col, err| {
-                    col.child(
-                        div()
-                            .flex_none()
-                            .px_3()
-                            .py_1p5()
-                            .rounded(radius::CONTROL)
-                            .bg(cx.theme().danger.opacity(0.12))
-                            .text_size(text::CAPTION)
-                            .text_color(cx.theme().danger)
-                            .child(err),
-                    )
-                },
-            )
             .child(body)
     }
 }

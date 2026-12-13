@@ -50,8 +50,6 @@ pub(super) struct YamlRulesView {
     test_result: Option<RuleTestResult>,
     legacy_expanded: bool,
     busy: bool,
-    notice: Option<String>,
-    error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -74,8 +72,6 @@ impl YamlRulesView {
             test_result: None,
             legacy_expanded: false,
             busy: false,
-            notice: None,
-            error: None,
             _subscriptions: subscriptions,
         }
     }
@@ -137,10 +133,10 @@ impl YamlRulesView {
                 editor.update(cx, |ed, cx| ed.set_value(yaml, window, cx));
             }
             self.selected_pack = None;
-            self.notice = Some(
-                "Loaded generated YAML draft — review & click Save Pack or Apply (15m TTL).".into(),
+            self.stores.push_success_toast(
+                "Loaded generated YAML draft — review & click Save Pack or Apply (15m TTL).",
+                cx,
             );
-            self.error = None;
             self.test_result = None;
         }
     }
@@ -153,8 +149,6 @@ impl YamlRulesView {
         cx: &mut Context<Self>,
     ) {
         self.selected_pack = Some(name);
-        self.notice = None;
-        self.error = None;
         self.test_result = None;
         if let Some(editor) = self.yaml_editor.clone() {
             editor.update(cx, |ed, cx| ed.set_value(raw_yaml, window, cx));
@@ -164,8 +158,6 @@ impl YamlRulesView {
 
     fn new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_pack = None;
-        self.notice = None;
-        self.error = None;
         self.test_result = None;
         if let Some(editor) = self.yaml_editor.clone() {
             editor.update(cx, |ed, cx| {
@@ -182,17 +174,18 @@ impl YamlRulesView {
         let raw = editor.read(cx).value().to_string();
         match vela_runtime::validate_rule_pack_yaml(&raw) {
             Ok(pack) => {
-                self.error = None;
-                self.notice = Some(format!(
-                    "Valid YAML pack `{}` · {} rule(s) · priority {}",
-                    pack.name,
-                    pack.rules.len(),
-                    pack.priority
-                ));
+                self.stores.push_success_toast(
+                    format!(
+                        "Valid YAML pack `{}` · {} rule(s) · priority {}",
+                        pack.name,
+                        pack.rules.len(),
+                        pack.priority
+                    ),
+                    cx,
+                );
             }
             Err(err) => {
-                self.notice = None;
-                self.error = Some(err.to_string());
+                self.stores.push_error_toast(err.to_string(), cx);
             }
         }
         cx.notify();
@@ -207,8 +200,6 @@ impl YamlRulesView {
         };
         let raw = editor.read(cx).value().to_string();
         self.busy = true;
-        self.error = None;
-        self.notice = None;
         cx.notify();
         let runtime = self.stores.runtime.clone();
         cx.spawn(async move |this, cx| {
@@ -218,19 +209,22 @@ impl YamlRulesView {
                 match res {
                     Ok(summary) => {
                         view.selected_pack = Some(summary.name.clone());
-                        view.notice = Some(if ephemeral {
-                            format!(
-                                "Applied ephemeral pack `{}` ({} rules · 15m TTL)",
-                                summary.name, summary.rule_count
-                            )
-                        } else {
-                            format!(
-                                "Saved persistent pack `{}` ({} rules)",
-                                summary.name, summary.rule_count
-                            )
-                        });
+                        view.stores.push_success_toast(
+                            if ephemeral {
+                                format!(
+                                    "Applied ephemeral pack `{}` ({} rules · 15m TTL)",
+                                    summary.name, summary.rule_count
+                                )
+                            } else {
+                                format!(
+                                    "Saved persistent pack `{}` ({} rules)",
+                                    summary.name, summary.rule_count
+                                )
+                            },
+                            cx,
+                        );
                     }
-                    Err(err) => view.error = Some(err.to_string()),
+                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
                 }
                 cx.notify();
             });
@@ -267,7 +261,6 @@ impl YamlRulesView {
             ..Default::default()
         };
         self.busy = true;
-        self.error = None;
         self.test_expanded = true;
         cx.notify();
         let runtime = self.stores.runtime.clone();
@@ -278,11 +271,11 @@ impl YamlRulesView {
                 match res {
                     Ok(result) => {
                         if let Some(err) = result.errors.first().cloned() {
-                            view.error = Some(err);
+                            view.stores.push_error_toast(err, cx);
                         }
                         view.test_result = Some(result);
                     }
-                    Err(err) => view.error = Some(err.to_string()),
+                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
                 }
                 cx.notify();
             });
@@ -296,7 +289,7 @@ impl YamlRulesView {
             let res = runtime.set_rule_pack_enabled(name, enabled).await;
             if let Err(err) = res {
                 let _ = this.update(cx, |view, cx| {
-                    view.error = Some(err.to_string());
+                    view.stores.push_error_toast(err.to_string(), cx);
                     cx.notify();
                 });
             }
@@ -314,9 +307,10 @@ impl YamlRulesView {
                         if view.selected_pack.as_deref() == Some(name.as_str()) {
                             view.selected_pack = None;
                         }
-                        view.notice = Some(format!("Removed rule pack `{name}`"));
+                        view.stores
+                            .push_success_toast(format!("Removed rule pack `{name}`"), cx);
                     }
-                    Err(err) => view.error = Some(err.to_string()),
+                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
                 }
                 cx.notify();
             });
@@ -331,9 +325,12 @@ impl YamlRulesView {
             let _ = this.update(cx, |view, cx| {
                 match res {
                     Ok(count) => {
-                        view.notice = Some(format!("Cleared {count} ephemeral Agent rule pack(s)"));
+                        view.stores.push_success_toast(
+                            format!("Cleared {count} ephemeral Agent rule pack(s)"),
+                            cx,
+                        );
                     }
-                    Err(err) => view.error = Some(err.to_string()),
+                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
                 }
                 cx.notify();
             });
@@ -347,10 +344,10 @@ impl YamlRulesView {
             let res = runtime.reload_rule_packs().await;
             let _ = this.update(cx, |view, cx| {
                 match res {
-                    Ok(count) => {
-                        view.notice = Some(format!("Reloaded {count} YAML pack(s) from disk"))
-                    }
-                    Err(err) => view.error = Some(err.to_string()),
+                    Ok(count) => view
+                        .stores
+                        .push_success_toast(format!("Reloaded {count} YAML pack(s) from disk"), cx),
+                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
                 }
                 cx.notify();
             });
@@ -1100,32 +1097,6 @@ impl Render for YamlRulesView {
                                     .detach();
                                 }),
                         ),
-                )
-            })
-            .when_some(self.notice.clone(), |col, msg| {
-                col.child(
-                    div()
-                        .flex_none()
-                        .px_3()
-                        .py_1p5()
-                        .rounded(radius::CONTROL)
-                        .bg(cx.theme().success.opacity(0.12))
-                        .text_size(text::CAPTION)
-                        .text_color(cx.theme().success)
-                        .child(msg),
-                )
-            })
-            .when_some(self.error.clone(), |col, err| {
-                col.child(
-                    div()
-                        .flex_none()
-                        .px_3()
-                        .py_1p5()
-                        .rounded(radius::CONTROL)
-                        .bg(cx.theme().danger.opacity(0.12))
-                        .text_size(text::CAPTION)
-                        .text_color(cx.theme().danger)
-                        .child(err),
                 )
             })
             .when_some(self.yaml_editor.clone(), |col, editor| {

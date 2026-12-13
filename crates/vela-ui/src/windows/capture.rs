@@ -151,7 +151,6 @@ pub(super) struct CaptureView {
     loading_simulators: bool,
     simulators_loaded: bool,
     simulators: Vec<SimulatorDevice>,
-    status_note: Option<Result<String, String>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -225,7 +224,6 @@ impl CaptureView {
             loading_simulators: false,
             simulators_loaded: false,
             simulators: Vec::new(),
-            status_note: None,
             _subscriptions: subscriptions,
         }
     }
@@ -355,7 +353,6 @@ impl CaptureView {
             prompt: Some("Select a HAR 1.2 file to import".into()),
         });
         let runtime = self.stores.runtime.clone();
-        self.status_note = None;
         cx.spawn(async move |view, cx| {
             let result = match prompt.await {
                 Ok(Ok(Some(paths))) => match paths.into_iter().next() {
@@ -372,8 +369,11 @@ impl CaptureView {
                 Ok(Err(err)) => Some(Err(err.to_string())),
             };
             let _ = view.update(cx, |view, cx| {
-                if result.is_some() {
-                    view.status_note = result;
+                if let Some(outcome) = result {
+                    match outcome {
+                        Ok(msg) => view.stores.push_success_toast(msg, cx),
+                        Err(err) => view.stores.push_error_toast(err, cx),
+                    }
                     view.tab = CaptureTab::Requests;
                     cx.notify();
                 }
@@ -394,7 +394,7 @@ impl CaptureView {
             let res = runtime.resolve_breakpoint(id, decision).await;
             let _ = view.update(cx, |view, cx| {
                 if let Err(err) = res {
-                    view.status_note = Some(Err(err.to_string()));
+                    view.stores.push_error_toast(err.to_string(), cx);
                 }
                 cx.notify();
             });
@@ -409,7 +409,6 @@ impl CaptureView {
         let target = cx.prompt_for_new_path(std::path::Path::new("."), Some("vela-capture.har"));
         let runtime = self.stores.runtime.clone();
         self.exporting = true;
-        self.status_note = None;
         cx.notify();
         cx.spawn(async move |view, cx| {
             let result = match target.await {
@@ -425,7 +424,12 @@ impl CaptureView {
             };
             let _ = view.update(cx, |view, cx| {
                 view.exporting = false;
-                view.status_note = result;
+                if let Some(outcome) = result {
+                    match outcome {
+                        Ok(msg) => view.stores.push_success_toast(msg, cx),
+                        Err(err) => view.stores.push_error_toast(err, cx),
+                    }
+                }
                 cx.notify();
             });
         })
@@ -438,7 +442,6 @@ impl CaptureView {
         }
         let runtime = self.stores.runtime.clone();
         self.replaying = true;
-        self.status_note = None;
         cx.notify();
         cx.spawn(async move |view, cx| {
             let result = runtime.replay_capture(exchange).await;
@@ -447,14 +450,17 @@ impl CaptureView {
                 match result {
                     Ok(replayed) => {
                         view.selected_id = Some(replayed.id);
-                        view.status_note = Some(Ok(format!(
-                            "Replayed -> HTTP {} ({} ms)",
-                            replayed.status.unwrap_or(0),
-                            replayed.elapsed_ms
-                        )));
+                        view.stores.push_success_toast(
+                            format!(
+                                "Replayed -> HTTP {} ({} ms)",
+                                replayed.status.unwrap_or(0),
+                                replayed.elapsed_ms
+                            ),
+                            cx,
+                        );
                     }
                     Err(err) => {
-                        view.status_note = Some(Err(err.to_string()));
+                        view.stores.push_error_toast(err.to_string(), cx);
                     }
                 }
                 cx.notify();
@@ -484,13 +490,15 @@ impl CaptureView {
         }
         let runtime = self.stores.runtime.clone();
         self.installing_ca = true;
-        self.status_note = None;
         cx.notify();
         cx.spawn(async move |view, cx| {
             let result = runtime.install_mac_ca().await;
             let _ = view.update(cx, |view, cx| {
                 view.installing_ca = false;
-                view.status_note = Some(result.map_err(|e| e.to_string()));
+                match result {
+                    Ok(msg) => view.stores.push_success_toast(msg, cx),
+                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
+                }
                 cx.notify();
             });
         })
@@ -522,13 +530,15 @@ impl CaptureView {
         }
         let runtime = self.stores.runtime.clone();
         self.installing_sim_ca = true;
-        self.status_note = None;
         cx.notify();
         cx.spawn(async move |view, cx| {
             let result = runtime.install_simulator_ca(udid).await;
             let _ = view.update(cx, |view, cx| {
                 view.installing_sim_ca = false;
-                view.status_note = Some(result.map_err(|e| e.to_string()));
+                match result {
+                    Ok(msg) => view.stores.push_success_toast(msg, cx),
+                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
+                }
                 cx.notify();
             });
         })
@@ -573,7 +583,6 @@ impl CaptureView {
         let body = inputs.compose_body.read(cx).value().to_string();
         let runtime = self.stores.runtime.clone();
         self.composing = true;
-        self.status_note = None;
         cx.notify();
         cx.spawn(async move |view, cx| {
             let result = runtime
@@ -590,14 +599,17 @@ impl CaptureView {
                     Ok(composed) => {
                         view.selected_id = Some(composed.id);
                         view.inspector_tab = InspectorTab::ResponseBody;
-                        view.status_note = Some(Ok(format!(
-                            "Sent -> HTTP {} ({} ms)",
-                            composed.status.unwrap_or(0),
-                            composed.elapsed_ms
-                        )));
+                        view.stores.push_success_toast(
+                            format!(
+                                "Sent -> HTTP {} ({} ms)",
+                                composed.status.unwrap_or(0),
+                                composed.elapsed_ms
+                            ),
+                            cx,
+                        );
                     }
                     Err(err) => {
-                        view.status_note = Some(Err(err.to_string()));
+                        view.stores.push_error_toast(err.to_string(), cx);
                     }
                 }
                 cx.notify();
@@ -664,224 +676,195 @@ impl Render for CaptureView {
 
         // Top control strip sits directly on canvas (clean, no duplicate Capture switch in MainWindow)
         let show_capture_toggle = self.show_capture_toggle;
-        let top_bar = column()
-            .gap_1p5()
-            .flex_none()
-            .w_full()
-            .child(
-                row()
-                    .w_full()
-                    .flex_wrap()
-                    .justify_between()
-                    .gap_3()
-                    .child(subtabs)
-                    .child(
-                        row()
-                            .flex_wrap()
-                            .gap_3()
-                            .when(show_capture_toggle, |r| {
-                                r.child(
-                                    row()
-                                        .gap_1p5()
-                                        .child(
-                                            Switch::new("capture-enabled-switch")
-                                                .small()
-                                                .checked(config.enabled)
-                                                .accessibility_label(t(locale, Text::CaptureProxy))
-                                                .on_click(move |next, _, cx| {
-                                                    let mut next_cfg = cfg_enable.clone();
-                                                    next_cfg.enabled = *next;
-                                                    stores_enable
-                                                        .update_capture_config(next_cfg, cx);
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(text::COMPACT)
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .child("Capture"),
-                                        ),
-                                )
-                            })
-                            .child(
+        let top_bar = column().gap_1p5().flex_none().w_full().child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .justify_between()
+                .gap_3()
+                .child(subtabs)
+                .child(
+                    row()
+                        .flex_wrap()
+                        .gap_3()
+                        .when(show_capture_toggle, |r| {
+                            r.child(
                                 row()
                                     .gap_1p5()
                                     .child(
-                                        Switch::new("capture-mitm-switch")
+                                        Switch::new("capture-enabled-switch")
                                             .small()
-                                            .checked(config.mitm_enabled)
-                                            .tooltip(t(locale, Text::MitmTooltip))
-                                            .accessibility_label(t(locale, Text::MitmHttps))
+                                            .checked(config.enabled)
+                                            .accessibility_label(t(locale, Text::CaptureProxy))
                                             .on_click(move |next, _, cx| {
-                                                let mut next_cfg = cfg_mitm.clone();
-                                                next_cfg.mitm_enabled = *next;
-                                                stores_mitm.update_capture_config(next_cfg, cx);
+                                                let mut next_cfg = cfg_enable.clone();
+                                                next_cfg.enabled = *next;
+                                                stores_enable.update_capture_config(next_cfg, cx);
                                             }),
                                     )
                                     .child(
                                         div()
                                             .text_size(text::COMPACT)
-                                            .text_color(theme.muted_foreground)
-                                            .child("MITM"),
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("Capture"),
                                     ),
                             )
-                            .when(
-                                show_capture_toggle && snap.running && !addr_display.is_empty(),
-                                |r| {
-                                    r.child(
-                                        row()
-                                            .h(height::CONTROL_SM)
-                                            .px_2p5()
-                                            .rounded(radius::CONTROL)
-                                            .bg(theme.group_box)
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .gap_1p5()
-                                            .child(
-                                                div().size(px(6.)).rounded_full().bg(theme.success),
-                                            )
-                                            .child(
-                                                data_text(addr_display.clone(), cx)
-                                                    .text_size(text::COMPACT),
-                                            )
-                                            .child(
-                                                Button::new("copy-capture-addr")
-                                                    .xsmall()
-                                                    .ghost()
-                                                    .rounded(radius::CONTROL)
-                                                    .icon(IconName::Copy)
-                                                    .on_click(move |_, _, cx| {
-                                                        cx.write_to_clipboard(
-                                                            ClipboardItem::new_string(
-                                                                addr_copy.clone(),
-                                                            ),
-                                                        )
-                                                    }),
-                                            ),
-                                    )
-                                },
-                            )
-                            .when(self.tab == CaptureTab::Requests, |r| {
-                                let (bottom_lbl, side_lbl) = match locale {
-                                    Locale::ZhCn => ("上下", "左右"),
-                                    Locale::En => ("Bottom", "Side"),
-                                };
-                                r.child(
-                                    segment_group(cx)
-                                        .child(
-                                            segment_tab(
-                                                "capture-layout-bottom",
-                                                bottom_lbl,
-                                                self.split_layout == SplitLayout::Bottom,
-                                                cx,
-                                            )
-                                            .on_click(
-                                                cx.listener(|view, _, _, cx| {
-                                                    view.split_layout = SplitLayout::Bottom;
-                                                    cx.notify();
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            segment_tab(
-                                                "capture-layout-side",
-                                                side_lbl,
-                                                self.split_layout == SplitLayout::Side,
-                                                cx,
-                                            )
-                                            .on_click(
-                                                cx.listener(|view, _, _, cx| {
-                                                    view.split_layout = SplitLayout::Side;
-                                                    cx.notify();
-                                                }),
-                                            ),
-                                        ),
+                        })
+                        .child(
+                            row()
+                                .gap_1p5()
+                                .child(
+                                    Switch::new("capture-mitm-switch")
+                                        .small()
+                                        .checked(config.mitm_enabled)
+                                        .tooltip(t(locale, Text::MitmTooltip))
+                                        .accessibility_label(t(locale, Text::MitmHttps))
+                                        .on_click(move |next, _, cx| {
+                                            let mut next_cfg = cfg_mitm.clone();
+                                            next_cfg.mitm_enabled = *next;
+                                            stores_mitm.update_capture_config(next_cfg, cx);
+                                        }),
                                 )
-                            })
-                            .child(
-                                row()
-                                    .gap_1()
-                                    .child(
-                                        Button::new("capture-privacy-toggle")
-                                            .small()
-                                            .when(self.privacy_mode, |b| b.primary())
-                                            .when(!self.privacy_mode, |b| b.ghost())
-                                            .h(height::CONTROL_SM)
-                                            .rounded(radius::CONTROL)
-                                            .text_size(text::COMPACT)
-                                            .icon(IconName::Shield)
-                                            .label(t(locale, Text::PrivacyMode))
-                                            .on_click(cx.listener(|view, _, _, cx| {
-                                                view.privacy_mode = !view.privacy_mode;
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("capture-import-har")
-                                            .small()
-                                            .ghost()
-                                            .h(height::CONTROL_SM)
-                                            .rounded(radius::CONTROL)
-                                            .text_size(text::COMPACT)
-                                            .icon(IconName::Download)
-                                            .label(t(locale, Text::ImportHarAction))
-                                            .on_click(cx.listener(|view, _, _, cx| {
-                                                view.import_har(cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("capture-export-har")
-                                            .small()
-                                            .ghost()
-                                            .h(height::CONTROL_SM)
-                                            .rounded(radius::CONTROL)
-                                            .text_size(text::COMPACT)
-                                            .icon(IconName::Upload)
-                                            .label(t(locale, Text::ExportHar))
-                                            .disabled(self.exporting || snap.exchanges.is_empty())
-                                            .on_click(cx.listener(move |view, _, _, cx| {
-                                                view.export_har(exchanges_for_har.clone(), cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("capture-clear")
-                                            .small()
-                                            .ghost()
-                                            .h(height::CONTROL_SM)
-                                            .rounded(radius::CONTROL)
-                                            .text_size(text::COMPACT)
-                                            .icon(IconName::Trash)
-                                            .label(t(locale, Text::Clear))
-                                            .disabled(snap.exchanges.is_empty())
-                                            .on_click(move |_, _, _| {
-                                                stores_clear.runtime.clear_captures();
-                                            }),
-                                    ),
-                            ),
-                    ),
-            )
-            .when(
-                snap.last_error.is_some() || self.status_note.is_some(),
-                |c| {
-                    c.child(
-                        row()
-                            .w_full()
-                            .gap_2()
-                            .when_some(snap.last_error.clone(), |r, err| {
-                                r.child(error_text(err, cx))
-                            })
-                            .when_some(self.status_note.clone(), |r, note| match note {
-                                Ok(msg) => r.child(
+                                .child(
                                     div()
                                         .text_size(text::COMPACT)
-                                        .text_color(theme.success)
-                                        .child(msg),
+                                        .text_color(theme.muted_foreground)
+                                        .child("MITM"),
                                 ),
-                                Err(err) => r.child(error_text(err, cx)),
-                            }),
-                    )
-                },
-            );
+                        )
+                        .when(
+                            show_capture_toggle && snap.running && !addr_display.is_empty(),
+                            |r| {
+                                r.child(
+                                    row()
+                                        .h(height::CONTROL_SM)
+                                        .px_2p5()
+                                        .rounded(radius::CONTROL)
+                                        .bg(theme.group_box)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .gap_1p5()
+                                        .child(div().size(px(6.)).rounded_full().bg(theme.success))
+                                        .child(
+                                            data_text(addr_display.clone(), cx)
+                                                .text_size(text::COMPACT),
+                                        )
+                                        .child(
+                                            Button::new("copy-capture-addr")
+                                                .xsmall()
+                                                .ghost()
+                                                .rounded(radius::CONTROL)
+                                                .icon(IconName::Copy)
+                                                .on_click(move |_, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(
+                                                            addr_copy.clone(),
+                                                        ),
+                                                    )
+                                                }),
+                                        ),
+                                )
+                            },
+                        )
+                        .when(self.tab == CaptureTab::Requests, |r| {
+                            let (bottom_lbl, side_lbl) = match locale {
+                                Locale::ZhCn => ("上下", "左右"),
+                                Locale::En => ("Bottom", "Side"),
+                            };
+                            r.child(
+                                segment_group(cx)
+                                    .child(
+                                        segment_tab(
+                                            "capture-layout-bottom",
+                                            bottom_lbl,
+                                            self.split_layout == SplitLayout::Bottom,
+                                            cx,
+                                        )
+                                        .on_click(
+                                            cx.listener(|view, _, _, cx| {
+                                                view.split_layout = SplitLayout::Bottom;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        segment_tab(
+                                            "capture-layout-side",
+                                            side_lbl,
+                                            self.split_layout == SplitLayout::Side,
+                                            cx,
+                                        )
+                                        .on_click(
+                                            cx.listener(|view, _, _, cx| {
+                                                view.split_layout = SplitLayout::Side;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            )
+                        })
+                        .child(
+                            row()
+                                .gap_1()
+                                .child(
+                                    Button::new("capture-privacy-toggle")
+                                        .small()
+                                        .when(self.privacy_mode, |b| b.primary())
+                                        .when(!self.privacy_mode, |b| b.ghost())
+                                        .h(height::CONTROL_SM)
+                                        .rounded(radius::CONTROL)
+                                        .text_size(text::COMPACT)
+                                        .icon(IconName::Shield)
+                                        .label(t(locale, Text::PrivacyMode))
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.privacy_mode = !view.privacy_mode;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("capture-import-har")
+                                        .small()
+                                        .ghost()
+                                        .h(height::CONTROL_SM)
+                                        .rounded(radius::CONTROL)
+                                        .text_size(text::COMPACT)
+                                        .icon(IconName::Download)
+                                        .label(t(locale, Text::ImportHarAction))
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.import_har(cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("capture-export-har")
+                                        .small()
+                                        .ghost()
+                                        .h(height::CONTROL_SM)
+                                        .rounded(radius::CONTROL)
+                                        .text_size(text::COMPACT)
+                                        .icon(IconName::Upload)
+                                        .label(t(locale, Text::ExportHar))
+                                        .disabled(self.exporting || snap.exchanges.is_empty())
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.export_har(exchanges_for_har.clone(), cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("capture-clear")
+                                        .small()
+                                        .ghost()
+                                        .h(height::CONTROL_SM)
+                                        .rounded(radius::CONTROL)
+                                        .text_size(text::COMPACT)
+                                        .icon(IconName::Trash)
+                                        .label(t(locale, Text::Clear))
+                                        .disabled(snap.exchanges.is_empty())
+                                        .on_click(move |_, _, _| {
+                                            stores_clear.runtime.clear_captures();
+                                        }),
+                                ),
+                        ),
+                ),
+        );
 
         let body: AnyElement = match self.tab {
             CaptureTab::Requests => self
@@ -1936,10 +1919,10 @@ impl CaptureView {
                                                     fetch_c.clone(),
                                                 ));
                                                 let _ = w_fetch.update(cx, |v, cx| {
-                                                    v.status_note = Some(Ok(
-                                                        "Copied JavaScript fetch() snippet.".into(),
-                                                    ));
-                                                    cx.notify();
+                                                    v.stores.push_success_toast(
+                                                        "Copied JavaScript fetch() snippet.",
+                                                        cx,
+                                                    );
                                                 });
                                             },
                                         ))
@@ -1949,10 +1932,10 @@ impl CaptureView {
                                                     py_c.clone(),
                                                 ));
                                                 let _ = w_py.update(cx, |v, cx| {
-                                                    v.status_note =
-                                                        Some(Ok("Copied Python requests snippet."
-                                                            .into()));
-                                                    cx.notify();
+                                                    v.stores.push_success_toast(
+                                                        "Copied Python requests snippet.",
+                                                        cx,
+                                                    );
                                                 });
                                             },
                                         ))
@@ -1979,11 +1962,10 @@ impl CaptureView {
                                                         ClipboardItem::new_string(md),
                                                     );
                                                     let _ = w_bundle.update(cx, |v, cx| {
-                                                        v.status_note = Some(Ok(
-                                                            "Copied redacted diagnostic bundle."
-                                                                .into(),
-                                                        ));
-                                                        cx.notify();
+                                                        v.stores.push_success_toast(
+                                                            "Copied redacted diagnostic bundle.",
+                                                            cx,
+                                                        );
                                                     });
                                                 }),
                                         )
