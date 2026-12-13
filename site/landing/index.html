@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="A native macOS workbench for network traffic analysis, request rewriting, and debugging.">
+    <meta name="description" content="Vela is an open-source macOS workbench for inspecting network requests, testing API behavior with local mocks, and debugging routing.">
     <meta name="color-scheme" content="light dark">
     <link rel="canonical" href="{{homepage}}">
     <link rel="icon" type="image/png" href="./docs/assets/vela-app.png">
@@ -12,61 +12,289 @@
       :root {
         color-scheme: light dark;
         --page: #f7f8f6;
+        --surface: #fff;
         --text: #1d251f;
         --muted: #505b54;
         --accent: #14644b;
         --on-accent: #fff;
         --line: #c9d3cc;
+        --tint: #e7efe8;
+        --shadow: #223c2f26;
         font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
       }
       @media (prefers-color-scheme: dark) {
         :root {
           --page: #151b18;
+          --surface: #1d2721;
           --text: #edf1ee;
           --muted: #bbc7be;
           --accent: #a0ddba;
           --on-accent: #14231a;
           --line: #3d4d44;
+          --tint: #263c30;
+          --shadow: #090e0b80;
         }
       }
       * { box-sizing: border-box; }
       body { margin: 0; background: var(--page); color: var(--text); }
-      main { width: min(72rem, calc(100% - 3rem)); margin-inline: auto; }
+      .wrap { width: min(75rem, calc(100% - 3rem)); margin-inline: auto; }
       a { color: inherit; text-underline-offset: .2em; }
       a:hover { color: var(--accent); }
-      a:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
-      .header { display: flex; align-items: center; justify-content: space-between; padding-block: 2rem; }
-      .identity { display: flex; align-items: center; gap: .6rem; font-weight: 700; }
-      .hero { padding: clamp(2rem, 6vw, 5rem) 0; }
-      h1 { max-width: 14ch; margin: 0; font-size: clamp(2.4rem, 7vw, 5.3rem); letter-spacing: -.065em; line-height: 1.03; }
-      p { max-width: 38rem; color: var(--muted); font-size: clamp(1.06rem, 2.8vw, 1.32rem); line-height: 1.65; }
-      nav { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin-top: 1.75rem; }
-      .button { display: inline-block; padding: .7rem 1rem; border: 1px solid var(--line); border-radius: .65rem; font-weight: 650; text-decoration: none; }
+      a:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: .15em; }
+      .header { border-bottom: 1px solid var(--line); }
+      .header-inner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: .5rem 1.5rem;
+        min-height: 4.6rem;
+        padding-block: .75rem;
+      }
+      .identity {
+        display: inline-flex;
+        align-items: center;
+        gap: .5rem;
+        font-size: 1.2rem;
+        font-weight: 750;
+        text-decoration: none;
+      }
+      .top-nav { display: flex; flex-wrap: wrap; gap: .25rem clamp(.7rem, 2.6vw, 1.65rem); }
+      .top-nav a {
+        display: inline-flex;
+        align-items: center;
+        min-height: 2.75rem;
+        font-size: .94rem;
+        font-weight: 600;
+        color: var(--muted);
+        text-decoration: none;
+      }
+      .top-nav a:hover { color: var(--accent); text-decoration: underline; }
+      .hero {
+        display: grid;
+        grid-template-columns: minmax(0, .82fr) minmax(0, 1.18fr);
+        align-items: center;
+        gap: clamp(2rem, 5vw, 4.75rem);
+        padding-block: clamp(3.5rem, 8vw, 7rem);
+      }
+      h1, h2, h3 { margin: 0; line-height: 1.1; letter-spacing: -.04em; }
+      h1 { font-size: clamp(2.95rem, 6.1vw, 5.75rem); letter-spacing: -.065em; max-width: 11ch; }
+      h2 { font-size: clamp(2rem, 4vw, 3.2rem); }
+      h3 { font-size: 1.26rem; }
+      p { color: var(--muted); line-height: 1.65; margin: .6rem 0 0; }
+      .summary { max-width: 35ch; font-size: clamp(1.08rem, 2vw, 1.27rem); margin-top: 1.2rem; }
+      .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-top: 1.55rem; }
+      .button {
+        display: inline-flex;
+        align-items: center;
+        min-height: 2.75rem;
+        padding: .6rem .95rem;
+        border: 1px solid var(--line);
+        border-radius: .65rem;
+        font-weight: 650;
+        text-decoration: none;
+      }
       .primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-      .primary:hover { color: var(--on-accent); opacity: .88; }
-      .screenshot { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 1rem; }
-      footer { padding-block: 2rem; color: var(--muted); }
+      .primary:hover { color: var(--on-accent); opacity: .86; }
+      .secondary:hover { background: var(--tint); border-color: var(--accent); }
+      figure { min-width: 0; margin: 0; }
+      .screenshot {
+        display: block;
+        width: 100%;
+        height: auto;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: .85rem;
+        box-shadow: 0 1rem 2.8rem -.8rem var(--shadow);
+      }
+      figcaption { color: var(--muted); font-size: .88rem; line-height: 1.5; margin-top: .7rem; }
+      .section { border-top: 1px solid var(--line); padding-block: clamp(3rem, 6vw, 5rem); }
+      .section-intro { max-width: 61ch; margin-top: .8rem; font-size: 1.08rem; }
+      .features {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 1px;
+        margin-top: 1.9rem;
+        border: 1px solid var(--line);
+        border-radius: .85rem;
+        overflow: hidden;
+        background: var(--line);
+      }
+      .feature { background: var(--surface); padding: clamp(1.25rem, 2.8vw, 2rem); }
+      .feature p { max-width: 56ch; }
+      .feature a { color: var(--accent); font-weight: 650; }
+      .docs-link { display: inline-block; margin-top: .85rem; font-size: .94rem; }
+      .workflow {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.16fr);
+        align-items: center;
+        gap: clamp(2rem, 5vw, 4.7rem);
+      }
+      .steps { margin: 1.45rem 0 0; }
+      .step { padding: .8rem 0 .8rem 1rem; border-left: 2px solid var(--line); }
+      .step:first-child { border-color: var(--accent); }
+      .step dt { font-weight: 700; }
+      .step dd { margin: .28rem 0 0; color: var(--muted); line-height: 1.55; }
+      .start-panel {
+        display: grid;
+        grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr);
+        align-items: start;
+        gap: 1.5rem clamp(1.5rem, 4vw, 4rem);
+        background: var(--tint);
+        border: 1px solid var(--line);
+        border-radius: 1rem;
+        padding: clamp(1.25rem, 4vw, 3rem);
+      }
+      .start-panel p { max-width: 51ch; }
+      .terminal {
+        margin: .8rem 0 0;
+        padding: .9rem 1rem;
+        color: var(--text);
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: .6rem;
+        font-size: .92rem;
+        line-height: 1.65;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .footer { border-top: 1px solid var(--line); color: var(--muted); }
+      .footer-inner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 1rem;
+        padding-block: 1.35rem;
+        font-size: .92rem;
+      }
+      .footer-links { display: flex; flex-wrap: wrap; gap: .7rem 1.35rem; }
+      @media (max-width: 880px) {
+        .hero, .workflow { grid-template-columns: minmax(0, 1fr); }
+        h1 { max-width: 15ch; }
+        .summary { max-width: 55ch; }
+      }
+      @media (max-width: 630px) {
+        .wrap { width: min(75rem, calc(100% - 2rem)); }
+        .features, .start-panel { grid-template-columns: minmax(0, 1fr); }
+        .header-inner { gap: .15rem .8rem; }
+        .top-nav { gap: .15rem .85rem; }
+      }
     </style>
   </head>
   <body>
-    <main>
-      <header class="header">
-        <span class="identity"><img src="./docs/assets/vela-app.png" width="40" height="40" alt=""> Vela</span>
-        <a href="https://github.com/nick2781/vela">GitHub</a>
-      </header>
-      <section class="hero" aria-labelledby="title">
-        <h1 id="title">Network debugging for macOS</h1>
-        <p>Inspect app traffic, rewrite requests and responses, and trace how connections are routed. Vela brings these tools together in a native macOS app with a CLI for automation.</p>
-        <nav aria-label="Vela links">
-          <a class="button primary" href="https://github.com/nick2781/vela/releases/latest">Download for macOS</a>
-          <a class="button" href="./docs/">Documentation</a>
+    <header class="header">
+      <div class="wrap header-inner">
+        <a class="identity" href="./" aria-label="Vela home"><img src="./docs/assets/vela-app.png" width="38" height="38" alt=""> Vela</a>
+        <nav class="top-nav" aria-label="Main navigation">
+          <a href="#features">Features</a>
+          <a href="#workflow">Workflow</a>
+          <a href="./docs/">Docs</a>
+          <a href="https://github.com/nick2781/vela">GitHub</a>
         </nav>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <section class="hero" aria-labelledby="title">
+        <div>
+          <h1 id="title">Network debugging for macOS</h1>
+          <p class="summary">See what your apps send, reproduce failures with local responses, and trace which rules route each connection. Vela brings a network inspector, rule editor, and CLI together in a native macOS app.</p>
+          <div class="actions">
+            <a class="button primary" href="https://github.com/nick2781/vela/releases/latest">Download for macOS</a>
+            <a class="button secondary" href="./docs/">Documentation</a>
+          </div>
+        </div>
+        <figure>
+          <picture>
+            <source srcset="./docs/assets/capture-dark.png" media="(prefers-color-scheme: dark)">
+            <img class="screenshot" src="./docs/assets/capture-light.png" width="2560" height="1602" fetchpriority="high" alt="Vela Capture showing the request list and response inspector">
+          </picture>
+          <figcaption>Vela Capture shows requests and their details side by side.</figcaption>
+        </figure>
       </section>
-      <picture>
-        <source srcset="./docs/assets/capture-dark.png" media="(prefers-color-scheme: dark)">
-        <img class="screenshot" src="./docs/assets/capture-light.png" width="2560" height="1602" alt="Vela request capture and inspector">
-      </picture>
-      <footer><a href="./docs/zh-CN/" lang="zh-CN">中文文档</a></footer>
+
+      <section class="section" id="features" aria-labelledby="features-title">
+        <h2 id="features-title">Key features</h2>
+        <p class="section-intro">Inspect an individual exchange or follow the connections and routing decisions behind it.</p>
+        <div class="features">
+          <article class="feature">
+            <h3>Inspect traffic</h3>
+            <p>Filter by host or protocol, inspect HTTPS headers and bodies, and read SSE or WebSocket messages. Load a <code>.proto</code> schema to inspect decoded gRPC payloads.</p>
+            <a class="docs-link" href="./docs/guides/capture/">Traffic capture guide</a>
+          </article>
+          <article class="feature">
+            <h3>Rewrite and mock responses</h3>
+            <p>Replay a captured request or use a YAML rule to change headers and response fields. Serve a local mock when you need an API response the service cannot reproduce reliably.</p>
+            <a class="docs-link" href="./docs/guides/rewrite/">YAML rewrite guide</a>
+          </article>
+          <article class="feature">
+            <h3>Understand routing</h3>
+            <p>See connections by process, check their policy matches, and investigate DNS results. Switch between routing modes and configure system proxy or TUN from the app.</p>
+            <a class="docs-link" href="./docs/guides/routing/">Routing guide</a>
+          </article>
+          <article class="feature">
+            <h3>Automate diagnostics</h3>
+            <p>Use the <code>vela</code> CLI to wait for a matching request, inspect it as JSON, or export a redacted diagnostic bundle. Scripts and coding agents can work with the same runtime as the desktop app.</p>
+            <a class="docs-link" href="./docs/reference/cli/">CLI reference</a>
+          </article>
+        </div>
+      </section>
+
+      <section class="section workflow" id="workflow" aria-labelledby="workflow-title">
+        <div>
+          <h2 id="workflow-title">Reproduce an API bug</h2>
+          <p>For example, check how an app handles an error that rarely comes back from the server.</p>
+          <dl class="steps">
+            <div class="step">
+              <dt>Find the request</dt>
+              <dd>Capture the app’s traffic, filter to the endpoint, and inspect the request and response.</dd>
+            </div>
+            <div class="step">
+              <dt>Test with a local response</dt>
+              <dd>Match the same method and path in a YAML rule, then return the status and body you want to reproduce.</dd>
+            </div>
+            <div class="step">
+              <dt>Verify what changed</dt>
+              <dd>Repeat the action in the app. Compare the exchanges in Capture and remove the rule when testing is done.</dd>
+            </div>
+          </dl>
+        </div>
+        <figure>
+          <img class="screenshot" src="./docs/assets/rewrite-light.png" width="2560" height="1602" loading="lazy" alt="Vela Rewrite workspace with a YAML rule editor">
+          <figcaption>Rewrite rules live alongside the capture tools in the desktop app.</figcaption>
+        </figure>
+      </section>
+
+      <section class="section" aria-labelledby="start-title">
+        <div class="start-panel">
+          <div>
+            <h2 id="start-title">Get started</h2>
+            <p>Choose the Apple Silicon or Intel DMG from GitHub Releases and move Vela to Applications. The Quick Start covers your first capture and how to set up HTTPS inspection.</p>
+            <div class="actions">
+              <a class="button primary" href="https://github.com/nick2781/vela/releases/latest">Get the DMG</a>
+              <a class="button secondary" href="./docs/quick-start/">Quick Start</a>
+            </div>
+          </div>
+          <div>
+            <h3>Use Vela from the terminal</h3>
+            <p>With Vela running, install the CLI from Settings and check its connection before listing captured requests.</p>
+            <pre class="terminal"><code>vela doctor --json
+vela capture list --json</code></pre>
+          </div>
+        </div>
+      </section>
     </main>
+
+    <footer class="footer">
+      <div class="wrap footer-inner">
+        <span>Vela · Open source · Built with Rust and GPUI</span>
+        <div class="footer-links">
+          <a href="./docs/">Documentation</a>
+          <a href="./docs/zh-CN/" lang="zh-CN">中文文档</a>
+          <a href="https://github.com/nick2781/vela">GitHub</a>
+        </div>
+      </div>
+    </footer>
   </body>
 </html>
