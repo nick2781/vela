@@ -37,9 +37,9 @@ const prefix = chinese ? "/zh-CN" : "";
 const ui = uiForPath(Astro.url.pathname);
 const sections =
   sectionsProp ?? [
-    { label: chinese ? "指南" : "Guides", href: `${prefix}/guides/`, isActive: currentSlug.startsWith(`${prefix}/guides`) },
-    { label: chinese ? "参考" : "Reference", href: `${prefix}/reference/`, isActive: currentSlug.startsWith(`${prefix}/reference`) },
-    { label: chinese ? "项目" : "Project", href: `${prefix}/project/`, isActive: currentSlug.startsWith(`${prefix}/project`) },
+    { label: chinese ? "快速开始" : "Quick Start", href: `${prefix}/quick-start/`, isActive: currentSlug === `${prefix}/quick-start` },
+    { label: chinese ? "指南" : "Guides", href: `${prefix}/guides/capture/`, isActive: currentSlug.startsWith(`${prefix}/guides/`) },
+    { label: chinese ? "参考" : "Reference", href: `${prefix}/reference/cli/`, isActive: currentSlug.startsWith(`${prefix}/reference/`) },
   ];
 const showSections = sections.length >= 2;
 const homeHref = withBase(`${prefix}/`, import.meta.env.BASE_URL);

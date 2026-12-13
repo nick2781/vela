@@ -26,7 +26,7 @@
 
 <p align="center">
   <a href="https://github.com/nick2781/vela/releases/latest"><strong>下载最新版本</strong></a> ·
-  <a href="https://nick2781.github.io/vela/zh-CN/"><strong>文档站</strong></a> ·
+  <a href="https://nick2781.github.io/vela/docs/zh-CN/"><strong>文档站</strong></a> ·
   <a href="https://github.com/nick2781/vela/releases">更新日志</a> ·
   <a href="docs/PLUGINS.md">插件规范</a> ·
   <a href="README.md">English</a>
