@@ -2,7 +2,7 @@ use super::{
     Locale, Text, card, column, data_text, error_text, muted, palette::OpenConnectivityTool, row,
     segment_group, segment_tab, t,
 };
-use crate::stores::AppStores;
+use crate::{stores::AppStores, tokens::text};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -412,7 +412,7 @@ impl EgressView {
                         .py(px(1.5))
                         .rounded_full()
                         .bg(color.opacity(if theme.mode.is_dark() { 0.20 } else { 0.13 }))
-                        .text_size(px(12.))
+                        .text_size(text::BADGE)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(color)
                         .child(t(locale, label))
@@ -805,7 +805,7 @@ fn probe_leg_tile(label: &str, leg: &EndpointProbeLeg, locale: Locale, cx: &App)
         .when_some(leg.redirect.clone(), |col, redirect| {
             col.child(
                 data_text(format!("→ {redirect}"), cx)
-                    .text_size(px(12.))
+                    .text_size(text::CAPTION)
                     .text_color(theme.muted_foreground)
                     .truncate(),
             )
@@ -872,7 +872,7 @@ fn service_tile(check: &ServiceCheck, locale: Locale, cx: &App) -> Div {
                 .when_some(check.http_status, |r, status| {
                     r.child(
                         data_text(format!("HTTP {status}"), cx)
-                            .text_size(px(12.))
+                            .text_size(text::CAPTION)
                             .text_color(theme.muted_foreground),
                     )
                 }),
@@ -911,7 +911,7 @@ fn compact_report_result(report: &EgressReport, locale: Locale, cx: &App) -> Div
                     .py(px(1.5))
                     .rounded_full()
                     .bg(color.opacity(if theme.mode.is_dark() { 0.20 } else { 0.13 }))
-                    .text_size(px(11.5))
+                    .text_size(text::BADGE)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color)
                     .child(t(locale, label))
@@ -1003,7 +1003,7 @@ fn compact_report_result(report: &EgressReport, locale: Locale, cx: &App) -> Div
                 .when_some(check.http_status, |r, _| {
                     r.child(
                         data_text(format!("{}ms", check.elapsed_ms), cx)
-                            .text_size(px(11.5))
+                            .text_size(text::CAPTION)
                             .text_color(theme.muted_foreground),
                     )
                 })
@@ -1104,7 +1104,7 @@ fn fact(label: &str, value: String, cx: &App) -> Div {
         .gap_0p5()
         .flex_1()
         .min_w(px(110.))
-        .child(muted(label.to_owned(), cx).text_size(px(12.)))
+        .child(muted(label.to_owned(), cx).text_size(text::CAPTION))
         .child(
             data_text(
                 if value.is_empty() {

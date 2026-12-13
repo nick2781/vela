@@ -427,7 +427,7 @@ labels! {
     MobileSetup => ("Mobile Capture Setup (iOS / Android)", "手机抓包配置（iOS / Android）"),
     MobileSetupStep1 => ("1. Set phone Wi-Fi HTTP proxy to Manual using this server & port:", "1. 在手机 Wi-Fi 代理中选择「手动」，填写以下局域网服务器与端口："),
     MobileSetupStep2 => ("2. Scan the QR code on the left, or open the CA URL in your phone browser to install & trust Vela Root CA:", "2. 扫描左侧二维码，或在手机浏览器打开下方证书地址安装并信任 Vela Root CA："),
-    MobileCaShortcutHint => ("Tip: Once Wi-Fi proxy is set, you can also open http://vela.ca directly on your phone.", "提示：手机配置好代理后，也可直接在浏览器访问 http://vela.ca 下载证书。"),
+    MobileCaShortcutHint => ("Requires Step 1 Wi-Fi proxy. Direct LAN fallback:", "需先完成第 1 步代理配置；未配代理时也可局域网直连："),
     ScanQrToInstallCa => ("Scan to install CA", "扫码下载证书"),
     StartCaptureProxy => ("Start Capture Proxy", "开启抓包代理"),
     CaptureProxyStopped => ("Capture Proxy Off", "抓包代理未开启"),

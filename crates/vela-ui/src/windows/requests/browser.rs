@@ -1,4 +1,5 @@
 use super::{super::process_icon, Locale, RequestsView, Text, bytes, column, data_text, row, t};
+use crate::tokens::text;
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -323,7 +324,7 @@ impl Render for DragColumnGhost {
             .border_1()
             .border_color(theme.primary.opacity(0.6))
             .shadow_md()
-            .text_size(px(12.))
+            .text_size(text::CAPTION)
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.foreground)
             .child(self.label.clone())
@@ -549,7 +550,7 @@ impl DetailedColumns {
                         .px_1p5()
                         .py(px(1.))
                         .rounded(px(4.))
-                        .text_size(px(12.))
+                        .text_size(text::BADGE)
                         .bg(theme.muted.opacity(0.75))
                         .text_color(theme.muted_foreground)
                         .child(connection.rule.clone()),
@@ -625,7 +626,7 @@ impl DetailedColumns {
                             .px_1p5()
                             .py(px(1.))
                             .rounded(px(4.))
-                            .text_size(px(11.5))
+                            .text_size(text::BADGE)
                             .font_weight(FontWeight::SEMIBOLD)
                             .bg(bg)
                             .text_color(fg)

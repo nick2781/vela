@@ -1,5 +1,5 @@
 use super::{Locale, Text, bytes, card, column, control, data_text, error_text, muted, row, t};
-use crate::stores::AppStores;
+use crate::{stores::AppStores, tokens::text};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -572,7 +572,7 @@ impl Render for RulesView {
                     .rounded(px(6.))
                     .bg(cx.theme().accent)
                     .text_color(cx.theme().accent_foreground)
-                    .text_xs()
+                    .text_size(text::BADGE)
                     .font_weight(FontWeight::MEDIUM)
                     .child(format!(
                         "{} {imported_count}",
@@ -590,7 +590,7 @@ impl Render for RulesView {
                     .bg(cx.theme().list_head)
                     .border_1()
                     .border_color(cx.theme().border)
-                    .text_xs()
+                    .text_size(text::CAPTION)
                     .text_color(cx.theme().muted_foreground),
             )
             .child(actions_menu);

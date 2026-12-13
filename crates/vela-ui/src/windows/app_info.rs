@@ -1,5 +1,5 @@
 use super::{Locale, Text, bytes, column, dashboard_open, data_text, muted, row, t};
-use crate::stores::AppStores;
+use crate::{stores::AppStores, tokens::text};
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable, WindowExt,
@@ -181,7 +181,7 @@ pub fn open_shortcuts(window: &mut Window, cx: &mut App) {
                                 .py(px(2.))
                                 .rounded(px(5.))
                                 .bg(theme.muted)
-                                .text_size(px(12.))
+                                .text_size(text::BADGE)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.foreground),
                         ),
@@ -193,7 +193,7 @@ pub fn open_shortcuts(window: &mut Window, cx: &mut App) {
                     .gap_1p5()
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(text::CAPTION)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.muted_foreground)
                             .child(title.to_uppercase()),

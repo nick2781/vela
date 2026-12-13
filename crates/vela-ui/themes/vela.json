@@ -7,8 +7,8 @@
       "mode": "light",
       "font.family": ".SystemUIFont",
       "mono_font.family": ".SystemUIFont",
-      "font.size": 14.0,
-      "mono_font.size": 13.0,
+      "font.size": 16.0,
+      "mono_font.size": 13.5,
       "radius": 6,
       "radius.lg": 10,
       "colors": {
@@ -158,8 +158,8 @@
       "mode": "dark",
       "font.family": ".SystemUIFont",
       "mono_font.family": ".SystemUIFont",
-      "font.size": 14.0,
-      "mono_font.size": 13.0,
+      "font.size": 16.0,
+      "mono_font.size": 13.5,
       "radius": 6,
       "radius.lg": 10,
       "colors": {

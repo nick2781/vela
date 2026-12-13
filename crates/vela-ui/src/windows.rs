@@ -168,13 +168,13 @@ fn card(cx: &App) -> Div {
 }
 fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
-        .text_sm()
+        .text_size(text::COMPACT)
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
 }
 fn error_text(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
-        .text_sm()
+        .text_size(text::COMPACT)
         .text_color(cx.theme().danger)
         .child(text.into())
 }
@@ -461,8 +461,10 @@ impl MainWindow {
         let mut pages: [Option<Entity<PageView>>; 12] = Default::default();
         pages[Page::Overview as usize] = Some(overview.clone());
         let main_weak = cx.entity().downgrade();
+        let collapsed = stores.settings.read(cx).snapshot.mock
+            && std::env::var("VELA_MOCK_COLLAPSED").as_deref() == Ok("1");
         Self {
-            collapsed: false,
+            collapsed,
             page: Page::Overview,
             pages,
             content: overview,
@@ -605,15 +607,23 @@ impl Render for MainWindow {
             let selected = self.page == page;
             let mut button = Button::new(("nav", index))
                 .custom(sidebar_control(cx, selected))
-                .h(height::NAV_ITEM)
+                .h(if self.collapsed {
+                    px(38.)
+                } else {
+                    height::NAV_ITEM
+                })
                 .w_full()
                 .rounded(radius::PANEL)
                 .text_size(text::BODY)
-                .icon(page.icon())
                 .selected(selected)
                 .tooltip(t(locale, page.label()));
-            if !self.collapsed {
+            if self.collapsed {
                 button = button
+                    .accessibility_label(t(locale, page.label()))
+                    .child(Icon::new(page.icon()).size(px(20.)));
+            } else {
+                button = button
+                    .icon(page.icon())
                     .label(t(locale, page.label()))
                     .child(div().flex_1())
                     .font_weight(if selected {
@@ -686,15 +696,23 @@ impl Render for MainWindow {
         }
         let mut dashboard = Button::new("dashboard")
             .custom(sidebar_control(cx, false))
-            .h(height::NAV_ITEM)
+            .h(if self.collapsed {
+                px(38.)
+            } else {
+                height::NAV_ITEM
+            })
             .rounded(radius::PANEL)
             .text_size(text::BODY)
-            .icon(IconName::Gauge)
             .w_full()
             .tooltip(t(locale, Text::Dashboard))
             .on_click(|_, _, cx| open_dashboard(cx));
-        if !self.collapsed {
+        if self.collapsed {
             dashboard = dashboard
+                .accessibility_label(t(locale, Text::Dashboard))
+                .child(Icon::new(IconName::Gauge).size(px(20.)));
+        } else {
+            dashboard = dashboard
+                .icon(IconName::Gauge)
                 .label(t(locale, Text::Dashboard))
                 .child(div().flex_1())
                 .child(

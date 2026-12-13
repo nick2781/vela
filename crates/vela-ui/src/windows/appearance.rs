@@ -532,14 +532,14 @@ pub(super) fn service_controls(
                                 .py_0p5()
                                 .rounded(px(4.))
                                 .bg(status_color.opacity(0.16))
-                                .text_xs()
+                                .text_size(text::BADGE)
                                 .text_color(status_color)
                                 .child(t(locale, status_label)),
                         )
                         .when(!version_text.is_empty(), |r| {
                             r.child(
                                 data_text(version_text, cx)
-                                    .text_xs()
+                                    .text_size(text::CAPTION)
                                     .text_color(cx.theme().muted_foreground),
                             )
                         }),

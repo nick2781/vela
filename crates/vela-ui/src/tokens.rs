@@ -30,15 +30,15 @@ pub mod text {
     /// Top-level page heading (`Activity`, `Capture`, `Policy`, ...).
     pub const PAGE_TITLE: Pixels = px(22.);
     /// Card and section titles.
-    pub const SECTION: Pixels = px(14.5);
+    pub const SECTION: Pixels = px(15.5);
     /// Primary UI body, sidebar items, settings rows, standard buttons & inputs.
-    pub const BODY: Pixels = px(13.5);
+    pub const BODY: Pixels = px(14.);
     /// Dense table cells, KV rows, code viewer, tabs & toolbar controls.
-    pub const COMPACT: Pixels = px(13.);
+    pub const COMPACT: Pixels = px(13.5);
     /// Uppercase card eyebrows, table column headers, sidebar group labels, subtle captions.
-    pub const CAPTION: Pixels = px(11.5);
+    pub const CAPTION: Pixels = px(12.5);
     /// Inline status, method, and protocol tags.
-    pub const BADGE: Pixels = px(11.);
+    pub const BADGE: Pixels = px(12.);
 }
 
 /// Consistent component heights matched to the typography scale.
@@ -46,11 +46,11 @@ pub mod height {
     use super::*;
 
     /// Sidebar navigation item.
-    pub const NAV_ITEM: Pixels = px(32.);
+    pub const NAV_ITEM: Pixels = px(34.);
     /// Header and toolbar primary controls.
-    pub const CONTROL_MD: Pixels = px(29.);
+    pub const CONTROL_MD: Pixels = px(32.);
     /// Segmented tab items, compact buttons, filter pills.
-    pub const CONTROL_SM: Pixels = px(27.);
+    pub const CONTROL_SM: Pixels = px(29.);
     /// Column header bar across all data tables.
     pub const TABLE_HEADER: Pixels = px(30.);
     /// Standard single-line data table row.

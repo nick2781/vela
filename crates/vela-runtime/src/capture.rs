@@ -432,9 +432,7 @@ impl CaptureManager {
     async fn refresh_endpoints(&self, port: u16) {
         let lan_ip = detect_lan_ipv4().await;
         let lan_addr = lan_ip.map(|ip| format!("{ip}:{port}"));
-        let ca_url = lan_ip
-            .map(|ip| format!("http://{ip}:{port}/ca"))
-            .or_else(|| Some(format!("http://127.0.0.1:{port}/ca")));
+        let ca_url = Some("http://vela.ca".to_owned());
         let ca_qr = ca_url.as_deref().map(build_qr).unwrap_or_default();
 
         if let Ok(mut guard) = self.state.listen_addr.lock() {
@@ -2824,7 +2822,7 @@ pub(super) fn demo_snapshot(
             break_response: false,
         });
     }
-    let ca_url = "http://192.168.1.24:9098/ca".to_owned();
+    let ca_url = "http://vela.ca".to_owned();
     let exchanges = vec![
         CapturedExchange {
             id: 9,

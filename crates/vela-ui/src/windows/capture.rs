@@ -2575,8 +2575,9 @@ impl CaptureView {
         let ca_url = snap
             .ca_url
             .clone()
-            .unwrap_or_else(|| format!("{proxy_url_display}/ca"));
+            .unwrap_or_else(|| "http://vela.ca".to_owned());
         let ca_url_copy = ca_url.clone();
+        let direct_lan_ca_url = format!("{proxy_url_display}/ca");
         let cfg_start = snap.config.clone();
         let stores_start = self.stores.clone();
 
@@ -2855,7 +2856,13 @@ impl CaptureView {
                                                     ),
                                             ),
                                     )
-                                    .child(muted(t(locale, Text::MobileCaShortcutHint), cx)),
+                                    .child(muted(
+                                        format!(
+                                            "{} {direct_lan_ca_url}",
+                                            t(locale, Text::MobileCaShortcutHint)
+                                        ),
+                                        cx,
+                                    )),
                             )
                             .child(
                                 row()
@@ -3358,7 +3365,7 @@ impl CaptureView {
                             )
                             .child(
                                 data_text(phase_desc, cx)
-                                    .text_size(px(12.))
+                                    .text_size(text::CAPTION)
                                     .text_color(theme.muted_foreground),
                             ),
                     )
@@ -3549,7 +3556,7 @@ impl CaptureView {
                     )
                     .child(
                         data_text(desc, cx)
-                            .text_size(px(12.))
+                            .text_size(text::CAPTION)
                             .text_color(theme.muted_foreground),
                     ),
             );

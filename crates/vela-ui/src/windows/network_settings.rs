@@ -2,7 +2,7 @@ use super::{
     Locale, Text, card, column, data_text, error_text, muted, row, segment_control, segment_group,
     t,
 };
-use crate::stores::AppStores;
+use crate::{stores::AppStores, tokens::text};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -245,7 +245,7 @@ impl Render for NetworkSettingsView {
                             .child(muted(t(locale, Text::EffectiveBypassCount), cx))
                             .child(
                                 data_text(effective_count.to_string(), cx)
-                                    .text_xs()
+                                    .text_size(text::CAPTION)
                                     .text_color(cx.theme().accent_foreground),
                             ),
                     ),
@@ -447,7 +447,7 @@ impl Render for NetworkSettingsView {
                                         .rounded(px(4.))
                                         .bg(cx.theme().accent)
                                         .text_color(cx.theme().accent_foreground)
-                                        .text_xs()
+                                        .text_size(text::BADGE)
                                         .child(format!(
                                             "{}: {active}",
                                             t(locale, Text::MatchedRuleActive)
@@ -573,7 +573,7 @@ impl Render for NetworkSettingsView {
                                 .py_0p5()
                                 .rounded(px(4.))
                                 .bg(cx.theme().muted)
-                                .text_xs()
+                                .text_size(text::BADGE)
                                 .text_color(cx.theme().muted_foreground)
                                 .child(t(locale, match_kind_label(rule.match_kind))),
                         )
@@ -590,7 +590,7 @@ impl Render for NetworkSettingsView {
                         .child(div().flex_1())
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(text::CAPTION)
                                 .text_color(cx.theme().accent_foreground)
                                 .child(actions_summary.join(" · ")),
                         )

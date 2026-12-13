@@ -208,7 +208,7 @@ fn protocol_chip(protocol: ConnectionProtocol, cx: &App) -> Div {
         .px_1p5()
         .py(px(1.5))
         .rounded(px(4.))
-        .text_size(px(11.5))
+        .text_size(text::BADGE)
         .font_weight(FontWeight::SEMIBOLD)
         .bg(bg)
         .text_color(fg)
