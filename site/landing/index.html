@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="A native macOS workbench for network traffic analysis, request rewriting, and debugging.">
+    <meta name="color-scheme" content="light dark">
+    <link rel="canonical" href="{{homepage}}">
+    <link rel="icon" type="image/png" href="./docs/assets/vela-app.png">
+    <title>Vela — Network debugging for macOS</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --page: #f7f8f6;
+        --text: #1d251f;
+        --muted: #505b54;
+        --accent: #14644b;
+        --on-accent: #fff;
+        --line: #c9d3cc;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --page: #151b18;
+          --text: #edf1ee;
+          --muted: #bbc7be;
+          --accent: #a0ddba;
+          --on-accent: #14231a;
+          --line: #3d4d44;
+        }
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--page); color: var(--text); }
+      main { width: min(72rem, calc(100% - 3rem)); margin-inline: auto; }
+      a { color: inherit; text-underline-offset: .2em; }
+      a:hover { color: var(--accent); }
+      a:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+      .header { display: flex; align-items: center; justify-content: space-between; padding-block: 2rem; }
+      .identity { display: flex; align-items: center; gap: .6rem; font-weight: 700; }
+      .hero { padding: clamp(2rem, 6vw, 5rem) 0; }
+      h1 { max-width: 14ch; margin: 0; font-size: clamp(2.4rem, 7vw, 5.3rem); letter-spacing: -.065em; line-height: 1.03; }
+      p { max-width: 38rem; color: var(--muted); font-size: clamp(1.06rem, 2.8vw, 1.32rem); line-height: 1.65; }
+      nav { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin-top: 1.75rem; }
+      .button { display: inline-block; padding: .7rem 1rem; border: 1px solid var(--line); border-radius: .65rem; font-weight: 650; text-decoration: none; }
+      .primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+      .primary:hover { color: var(--on-accent); opacity: .88; }
+      .screenshot { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 1rem; }
+      footer { padding-block: 2rem; color: var(--muted); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header class="header">
+        <span class="identity"><img src="./docs/assets/vela-app.png" width="40" height="40" alt=""> Vela</span>
+        <a href="https://github.com/nick2781/vela">GitHub</a>
+      </header>
+      <section class="hero" aria-labelledby="title">
+        <h1 id="title">Network debugging for macOS</h1>
+        <p>Inspect app traffic, rewrite requests and responses, and trace how connections are routed. Vela brings these tools together in a native macOS app with a CLI for automation.</p>
+        <nav aria-label="Vela links">
+          <a class="button primary" href="https://github.com/nick2781/vela/releases/latest">Download for macOS</a>
+          <a class="button" href="./docs/">Documentation</a>
+        </nav>
+      </section>
+      <picture>
+        <source srcset="./docs/assets/capture-dark.png" media="(prefers-color-scheme: dark)">
+        <img class="screenshot" src="./docs/assets/capture-light.png" width="2560" height="1602" alt="Vela request capture and inspector">
+      </picture>
+      <footer><a href="./docs/zh-CN/" lang="zh-CN">中文文档</a></footer>
+    </main>
+  </body>
+</html>

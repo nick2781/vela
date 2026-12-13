@@ -5,6 +5,7 @@ import nimbus, {
 } from "@cloudflare/nimbus-docs";
 import { tableScroll } from "@cloudflare/nimbus-docs/markdown";
 import type { SidebarConfigItem } from "@cloudflare/nimbus-docs/types";
+import { docsBase, docsSite } from "./pages-target.mjs";
 
 const sidebarItems = [
   // ---- English (docs) ----
@@ -60,7 +61,7 @@ const sidebarItems = [
 ] satisfies SidebarConfigItem[];
 
 const nimbusConfig = defineNimbusConfig({
-  site: "https://nick2781.github.io/vela",
+  site: docsSite,
   title: "Vela",
   description:
     "Native macOS network traffic analyzer, HTTPS/gRPC/Protobuf MITM debugger, declarative YAML rewrite engine, and extensible plugin platform with full CLI and AI Agent parity.",
@@ -74,7 +75,7 @@ const nimbusConfig = defineNimbusConfig({
 
 export default defineConfig({
   output: "static",
-  base: "/vela",
+  base: docsBase,
   vite: {
     plugins: [tailwindcss()],
   },
@@ -99,7 +100,21 @@ export default defineConfig({
         "nimbus/single-h1": "error",
       },
       markdown: {
-        hastPlugins: [tableScroll()],
+        hastPlugins: [
+          tableScroll(),
+          {
+            name: "vela:docs-image-base",
+            element: {
+              filter: ["img"],
+              visit(node) {
+                const src = node.properties.src;
+                if (typeof src === "string" && src.startsWith("/assets/")) {
+                  return { ...node, properties: { ...node.properties, src: `${docsBase}${src}` } };
+                }
+              },
+            },
+          },
+        ],
       },
     }),
   ],

@@ -26,7 +26,7 @@
 
 <p align="center">
   <a href="https://github.com/nick2781/vela/releases/latest"><strong>Download Latest Release</strong></a> ·
-  <a href="https://nick2781.github.io/vela/"><strong>Documentation</strong></a> ·
+  <a href="https://nick2781.github.io/vela/docs/"><strong>Documentation</strong></a> ·
   <a href="https://github.com/nick2781/vela/releases">Release Notes</a> ·
   <a href="docs/PLUGINS.md">Plugin Spec</a> ·
   <a href="README.zh-CN.md">简体中文</a>
