@@ -1278,7 +1278,7 @@ impl Render for PageView {
                                 .child(
                                     Button::new("browse-profile")
                                         .small()
-                                        .ghost()
+                                        .outline()
                                         .icon(IconName::Download)
                                         .label(t(locale, Text::ImportFile))
                                         .tooltip(t(locale, Text::BrowseFile))
@@ -1593,9 +1593,9 @@ impl Render for PageView {
                         h_resizable("profiles-editor-layout")
                             .child(
                                 resizable_panel()
-                                    .size(px(255.))
+                                    .size(px(275.))
                                     .fixed()
-                                    .size_range(px(205.)..px(350.))
+                                    .size_range(px(220.)..px(360.))
                                     .child(list),
                             )
                             .child(
@@ -1678,9 +1678,9 @@ impl Render for PageView {
                                         .rounded(radius::CONTROL)
                                         .icon(IconName::LayoutGrid)
                                         .label(if is_zh {
-                                            "打开插件与协议"
+                                            "打开插件管理"
                                         } else {
-                                            "Open Plugins & Proto"
+                                            "Open Plugins"
                                         })
                                         .on_click(move |_, _, cx| {
                                             nav_stores.navigate_to(Page::Plugins, cx);
@@ -1704,7 +1704,7 @@ impl Render for PageView {
                                         .child(
                                             Button::new("open-keyboard-shortcuts")
                                                 .small()
-                                                .ghost()
+                                                .outline()
                                                 .rounded(radius::CONTROL)
                                                 .label(format!(
                                                     "{} (⌘/)",

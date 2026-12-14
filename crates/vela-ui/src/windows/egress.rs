@@ -342,7 +342,7 @@ impl EgressView {
                 .child(
                     Button::new("connectivity-lan-share")
                         .small()
-                        .ghost()
+                        .outline()
                         .icon(IconName::QrCode)
                         .label(t(
                             locale,

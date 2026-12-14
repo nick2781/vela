@@ -408,8 +408,9 @@ impl PluginsView {
         };
 
         column()
-            .flex_1()
-            .min_w(px(260.))
+            .w_full()
+            .h_full()
+            .min_w_0()
             .p_4()
             .gap_3()
             .justify_between()
@@ -637,16 +638,9 @@ impl PluginsView {
                 )
         };
 
-        let mut builtin_rows = column().flex_none().w_full().gap_3();
-        for chunk in builtin.chunks(3) {
-            let mut r = row().flex_none().w_full().items_stretch().gap_3();
-            for (i, p) in chunk {
-                r = r.child(self.render_plugin_card(p, *i, is_zh, cx));
-            }
-            for _ in chunk.len()..3 {
-                r = r.child(div().flex_1().min_w(px(260.)));
-            }
-            builtin_rows = builtin_rows.child(r);
+        let mut builtin_grid = div().flex_none().w_full().grid().grid_cols(3).gap_3();
+        for (i, p) in builtin {
+            builtin_grid = builtin_grid.child(self.render_plugin_card(p, i, is_zh, cx));
         }
 
         let scaffold_cmd = "vela plugin new my-decoder --lang python --install --link";
@@ -672,7 +666,7 @@ impl PluginsView {
                 },
                 cx,
             ))
-            .child(builtin_rows)
+            .child(builtin_grid)
             .child(section_header(
                 if is_zh {
                     "自定义插件"
@@ -778,18 +772,11 @@ impl PluginsView {
                     ),
             );
         } else {
-            let mut ext_rows = column().flex_none().w_full().gap_3();
-            for chunk in external.chunks(3) {
-                let mut r = row().flex_none().w_full().items_stretch().gap_3();
-                for (i, p) in chunk {
-                    r = r.child(self.render_plugin_card(p, *i, is_zh, cx));
-                }
-                for _ in chunk.len()..3 {
-                    r = r.child(div().flex_1().min_w(px(260.)));
-                }
-                ext_rows = ext_rows.child(r);
+            let mut ext_grid = div().flex_none().w_full().grid().grid_cols(3).gap_3();
+            for (i, p) in external {
+                ext_grid = ext_grid.child(self.render_plugin_card(p, i, is_zh, cx));
             }
-            scroll = scroll.child(ext_rows);
+            scroll = scroll.child(ext_grid);
         }
 
         scroll.into_any_element()

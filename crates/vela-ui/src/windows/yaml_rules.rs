@@ -1008,7 +1008,7 @@ impl Render for YamlRulesView {
                             .child(
                                 Button::new("yaml-btn-template")
                                     .small()
-                                    .ghost()
+                                    .outline()
                                     .h(height::CONTROL_SM)
                                     .rounded(radius::CONTROL)
                                     .label(if is_zh { "模板" } else { "Template" })

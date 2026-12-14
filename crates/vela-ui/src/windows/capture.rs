@@ -1806,44 +1806,54 @@ impl CaptureView {
                 row()
                     .w_full()
                     .min_w_0()
-                    .flex_wrap()
                     .justify_between()
                     .items_center()
                     .gap_2()
                     .child(
                         row()
-                            .flex_wrap()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
                             .gap_2p5()
                             .text_size(text::CAPTION)
                             .text_color(theme.muted_foreground)
                             .child(
                                 data_text(ex.source_label(), cx)
+                                    .flex_none()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.foreground.opacity(0.8)),
                             )
                             .when(ex.client_process.is_some(), |r| {
-                                r.child(data_text(
-                                    if self.privacy_mode {
-                                        "•••.•••.•••.•••".into()
-                                    } else {
-                                        ex.client_ip.clone()
-                                    },
-                                    cx,
-                                ))
+                                r.child(
+                                    data_text(
+                                        if self.privacy_mode {
+                                            "•••.•••.•••.•••".into()
+                                        } else {
+                                            ex.client_ip.clone()
+                                        },
+                                        cx,
+                                    )
+                                    .flex_none(),
+                                )
                             })
-                            .child(data_text(ex.local_time.clone(), cx))
-                            .child(data_text(format!("{} ms", ex.elapsed_ms), cx))
-                            .child(data_text(
-                                format!(
-                                    "↑ {}  ↓ {}",
-                                    bytes(ex.request_bytes as u64),
-                                    bytes(ex.response_bytes as u64)
-                                ),
-                                cx,
-                            ))
+                            .child(data_text(ex.local_time.clone(), cx).flex_none())
+                            .child(data_text(format!("{} ms", ex.elapsed_ms), cx).flex_none())
+                            .child(
+                                data_text(
+                                    format!(
+                                        "↑ {}  ↓ {}",
+                                        bytes(ex.request_bytes as u64),
+                                        bytes(ex.response_bytes as u64)
+                                    ),
+                                    cx,
+                                )
+                                .flex_none(),
+                            )
                             .when_some(ex.note.clone(), |r, note| {
                                 r.child(
                                     data_text(format!("· {note}"), cx)
+                                        .flex_1()
+                                        .min_w_0()
                                         .text_color(badge_fg)
                                         .truncate(),
                                 )

@@ -252,10 +252,12 @@ impl Render for HistoryView {
         };
 
         // Node Stability card
-        let mut stability_grid = row().w_full().flex_wrap().gap_2p5();
-        if stability.nodes.is_empty() {
-            stability_grid = stability_grid.child(muted(t(locale, Text::NoStabilityData), cx));
+        let stability_grid = if stability.nodes.is_empty() {
+            div()
+                .w_full()
+                .child(muted(t(locale, Text::NoStabilityData), cx))
         } else {
+            let mut grid = div().w_full().grid().grid_cols(4).gap_2p5();
             for node in &stability.nodes {
                 let pct_color = if node.success_pct >= 95 {
                     theme.success
@@ -270,10 +272,11 @@ impl Render for HistoryView {
                 let jitter_label = node
                     .jitter_ms
                     .map_or_else(|| "—".into(), |ms| format!("±{ms} ms"));
-                stability_grid = stability_grid.child(
+                grid = grid.child(
                     column()
-                        .min_w(px(180.))
-                        .flex_1()
+                        .w_full()
+                        .h_full()
+                        .min_w_0()
                         .p_3()
                         .gap_1p5()
                         .rounded(px(8.))
@@ -299,11 +302,13 @@ impl Render for HistoryView {
                         .child(
                             data_text(format!("avg {avg_label} · jitter {jitter_label}"), cx)
                                 .text_size(px(12.5))
-                                .text_color(theme.muted_foreground),
+                                .text_color(theme.muted_foreground)
+                                .truncate(),
                         ),
                 );
             }
-        }
+            grid
+        };
         let stability_card = card(cx)
             .p_4()
             .gap_3()

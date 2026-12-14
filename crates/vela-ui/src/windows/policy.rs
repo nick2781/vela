@@ -127,9 +127,10 @@ impl PolicyView {
             .child(header)
             .when(!collapsed, |card| {
                 card.child(
-                    row()
-                        .items_stretch()
-                        .flex_wrap()
+                    div()
+                        .w_full()
+                        .grid()
+                        .grid_cols(if self.compact { 4 } else { 3 })
                         .gap_2()
                         .children(names.into_iter().map(|node| {
                             node_card(&self.stores, group, node, self.compact, locale, cx)
@@ -405,8 +406,8 @@ fn node_card(
         .map_or("—".into(), |delay| format!("{delay} ms"));
     row()
         .gap_1p5()
-        .w(px(if compact { 212. } else { 264. }))
-        .max_w_full()
+        .w_full()
+        .min_w_0()
         .overflow_hidden()
         .p_1p5()
         .rounded(px(7.))

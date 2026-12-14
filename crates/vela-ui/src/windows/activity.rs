@@ -379,8 +379,9 @@ impl Render for ActivityView {
         };
 
         let total_card = card(cx)
-            .flex_1()
-            .min_w(px(210.))
+            .w_full()
+            .h_full()
+            .min_w_0()
             .p_3p5()
             .gap_2p5()
             .justify_between()
@@ -456,8 +457,9 @@ impl Render for ActivityView {
         };
 
         let sessions_card = card(cx)
-            .flex_1()
-            .min_w(px(210.))
+            .w_full()
+            .h_full()
+            .min_w_0()
             .p_3p5()
             .gap_2p5()
             .justify_between()
@@ -502,8 +504,9 @@ impl Render for ActivityView {
             );
 
         let env_card = card(cx)
-            .flex_1()
-            .min_w(px(210.))
+            .w_full()
+            .h_full()
+            .min_w_0()
             .p_3p5()
             .gap_2()
             .justify_between()
@@ -549,9 +552,10 @@ impl Render for ActivityView {
                     ),
             );
 
-        let mid_row = row()
+        let mid_row = div()
             .w_full()
-            .items_stretch()
+            .grid()
+            .grid_cols(3)
             .gap_3()
             .child(total_card)
             .child(sessions_card)
