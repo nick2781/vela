@@ -1,6 +1,6 @@
 //! Native OS packaging icon and menu. Construct and poll only on the UI thread.
 //! This icon never renders inside an application window.
-use muda::{
+use tray_icon::menu::{
     CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
     accelerator::{Accelerator, Code, Modifiers},
 };
