@@ -7,7 +7,9 @@
     <meta name="color-scheme" content="light dark">
     <link rel="canonical" href="{{homepage}}">
     <link rel="icon" type="image/png" href="./docs/assets/vela-app.png">
+    <link rel="stylesheet" href="./docs/assets/site-controls.css">
     <title>Vela — Network debugging for macOS</title>
+    <script src="./docs/theme-mode.js"></script>
     <style>
       :root {
         color-scheme: light dark;
@@ -22,25 +24,23 @@
         --shadow: #223c2f26;
         font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
       }
-      @media (prefers-color-scheme: dark) {
-        :root {
-          --page: #151b18;
-          --surface: #1d2721;
-          --text: #edf1ee;
-          --muted: #bbc7be;
-          --accent: #a0ddba;
-          --on-accent: #14231a;
-          --line: #3d4d44;
-          --tint: #263c30;
-          --shadow: #090e0b80;
-        }
+      :root[data-mode="dark"] {
+        --page: #151b18;
+        --surface: #1d2721;
+        --text: #edf1ee;
+        --muted: #bbc7be;
+        --accent: #a0ddba;
+        --on-accent: #14231a;
+        --line: #3d4d44;
+        --tint: #263c30;
+        --shadow: #090e0b80;
       }
       * { box-sizing: border-box; }
       body { margin: 0; background: var(--page); color: var(--text); }
       .wrap { width: min(75rem, calc(100% - 3rem)); margin-inline: auto; }
       a { color: inherit; text-underline-offset: .2em; }
       a:hover { color: var(--accent); }
-      a:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: .15em; }
+      a:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
       .header { border-bottom: 1px solid var(--line); }
       .header-inner {
         display: flex;
@@ -70,6 +70,7 @@
         text-decoration: none;
       }
       .top-nav a:hover { color: var(--accent); text-decoration: underline; }
+      .preferences { display: flex; gap: .4rem; }
       .hero {
         display: grid;
         grid-template-columns: minmax(0, .82fr) minmax(0, 1.18fr);
@@ -79,6 +80,7 @@
       }
       h1, h2, h3 { margin: 0; line-height: 1.1; letter-spacing: -.04em; }
       h1 { font-size: clamp(2.95rem, 6.1vw, 5.75rem); letter-spacing: -.065em; max-width: 11ch; }
+      :lang(zh-CN) h1 { font-size: clamp(2.4rem, 5.3vw, 4.7rem); max-width: none; letter-spacing: -.035em; }
       h2 { font-size: clamp(2rem, 4vw, 3.2rem); }
       h3 { font-size: 1.26rem; }
       p { color: var(--muted); line-height: 1.65; margin: .6rem 0 0; }
@@ -174,6 +176,10 @@
         h1 { max-width: 15ch; }
         .summary { max-width: 55ch; }
       }
+      @media (max-width: 675px) {
+        .preferences { order: 1; }
+        .top-nav { order: 2; flex-basis: 100%; }
+      }
       @media (max-width: 630px) {
         .wrap { width: min(75rem, calc(100% - 2rem)); }
         .features, .start-panel { grid-template-columns: minmax(0, 1fr); }
@@ -185,100 +191,108 @@
   <body>
     <header class="header">
       <div class="wrap header-inner">
-        <a class="identity" href="./" aria-label="Vela home"><img src="./docs/assets/vela-app.png" width="38" height="38" alt=""> Vela</a>
-        <nav class="top-nav" aria-label="Main navigation">
-          <a href="#features">Features</a>
-          <a href="#workflow">Workflow</a>
-          <a href="./docs/">Docs</a>
+        <a class="identity" href="./" aria-label="Vela home" data-zh-label="Vela 首页" id="landing-home"><img src="./docs/assets/vela-app.png" width="38" height="38" alt=""> Vela</a>
+        <nav class="top-nav" aria-label="Main navigation" data-zh-label="主导航">
+          <a href="#features" data-zh="功能">Features</a>
+          <a href="#workflow" data-zh="工作流程">Workflow</a>
+          <a href="./docs/" data-docs="" data-zh="文档">Docs</a>
           <a href="https://github.com/nick2781/vela">GitHub</a>
         </nav>
+        <div class="preferences">
+          <a class="site-control" href="./?lang=zh-CN" hreflang="zh-CN" data-site-language aria-label="Switch to Simplified Chinese" data-tooltip="Switch to Simplified Chinese">
+            <span class="site-symbol" aria-hidden="true">translate</span>
+          </a>
+          <button type="button" class="site-control" data-site-theme data-theme-mode="system" aria-label="Theme: System. Switch to Light" data-tooltip="Switch to Light">
+            <span class="site-symbol" data-theme-icon aria-hidden="true">desktop_windows</span>
+          </button>
+        </div>
       </div>
     </header>
 
     <main class="wrap">
       <section class="hero" aria-labelledby="title">
         <div>
-          <h1 id="title">Network debugging for macOS</h1>
-          <p class="summary">See what your apps send, reproduce failures with local responses, and trace which rules route each connection. Vela brings a network inspector, rule editor, and CLI together in a native macOS app.</p>
+          <h1 id="title" data-zh="macOS 网络调试工具">Network debugging for macOS</h1>
+          <p class="summary" data-zh="查看应用发出了哪些请求，用本地响应复现故障，追踪每条连接命中的路由规则。Vela 是 macOS 原生应用，集成了流量分析、规则编辑和命令行工具。">See what your apps send, reproduce failures with local responses, and trace which rules route each connection. Vela brings a network inspector, rule editor, and CLI together in a native macOS app.</p>
           <div class="actions">
-            <a class="button primary" href="https://github.com/nick2781/vela/releases/latest">Download for macOS</a>
-            <a class="button secondary" href="./docs/">Documentation</a>
+            <a class="button primary" href="https://github.com/nick2781/vela/releases/latest" data-zh="下载 macOS 版">Download for macOS</a>
+            <a class="button secondary" href="./docs/" data-docs="" data-zh="项目文档">Documentation</a>
           </div>
         </div>
         <figure>
           <picture>
-            <source srcset="./docs/assets/capture-dark.png" media="(prefers-color-scheme: dark)">
-            <img class="screenshot" src="./docs/assets/capture-light.png" width="2560" height="1602" fetchpriority="high" alt="Vela Capture showing the request list and response inspector">
+            <source srcset="./docs/assets/capture-dark.png" media="(prefers-color-scheme: dark)" data-theme-image>
+            <img class="screenshot" src="./docs/assets/capture-light.png" width="2560" height="1602" fetchpriority="high" alt="Vela Capture showing the request list and response inspector" data-zh-alt="Vela 抓包界面中的请求列表与响应详情">
           </picture>
-          <figcaption>Vela Capture shows requests and their details side by side.</figcaption>
+          <figcaption data-zh="抓包界面并排显示请求列表和详情。">Vela Capture shows requests and their details side by side.</figcaption>
         </figure>
       </section>
 
       <section class="section" id="features" aria-labelledby="features-title">
-        <h2 id="features-title">Key features</h2>
-        <p class="section-intro">Inspect an individual exchange or follow the connections and routing decisions behind it.</p>
+        <h2 id="features-title" data-zh="主要功能">Key features</h2>
+        <p class="section-intro" data-zh="从一条请求入手，也可以继续查看相关连接和路由决策。">Inspect an individual exchange or follow the connections and routing decisions behind it.</p>
         <div class="features">
           <article class="feature">
-            <h3>Inspect traffic</h3>
-            <p>Filter by host or protocol, inspect HTTPS headers and bodies, and read SSE or WebSocket messages. Load a <code>.proto</code> schema to inspect decoded gRPC payloads.</p>
-            <a class="docs-link" href="./docs/guides/capture/">Traffic capture guide</a>
+            <h3 data-zh="抓包与流量分析">Inspect traffic</h3>
+            <p><span data-zh="按主机或协议筛选请求，检查 HTTPS 的头部和正文，查看 SSE 或 WebSocket 消息。载入 ">Filter by host or protocol, inspect HTTPS headers and bodies, and read SSE or WebSocket messages. Load a </span><code>.proto</code><span data-zh=" 描述文件后，可以查看解码后的 gRPC 消息。"> schema to inspect decoded gRPC payloads.</span></p>
+            <a class="docs-link" href="./docs/guides/capture/" data-docs="guides/capture/" data-zh="抓包指南">Traffic capture guide</a>
           </article>
           <article class="feature">
-            <h3>Rewrite and mock responses</h3>
-            <p>Replay a captured request or use a YAML rule to change headers and response fields. Serve a local mock when you need an API response the service cannot reproduce reliably.</p>
-            <a class="docs-link" href="./docs/guides/rewrite/">YAML rewrite guide</a>
+            <h3 data-zh="改写与模拟响应">Rewrite and mock responses</h3>
+            <p data-zh="重放抓到的请求，或通过 YAML 规则修改头部和响应字段。如果某种响应在服务端难以复现，可以让 Vela 在本地返回模拟结果。">Replay a captured request or use a YAML rule to change headers and response fields. Serve a local mock when you need an API response the service cannot reproduce reliably.</p>
+            <a class="docs-link" href="./docs/guides/rewrite/" data-docs="guides/rewrite/" data-zh="YAML 改写指南">YAML rewrite guide</a>
           </article>
           <article class="feature">
-            <h3>Understand routing</h3>
-            <p>See connections by process, check their policy matches, and investigate DNS results. Switch between routing modes and configure system proxy or TUN from the app.</p>
-            <a class="docs-link" href="./docs/guides/routing/">Routing guide</a>
+            <h3 data-zh="查看路由与分流">Understand routing</h3>
+            <p data-zh="按进程查看连接、核对命中的分流规则和 DNS 结果，也可以在界面中切换路由模式、设置系统代理或 TUN。">See connections by process, check their policy matches, and investigate DNS results. Switch between routing modes and configure system proxy or TUN from the app.</p>
+            <a class="docs-link" href="./docs/guides/routing/" data-docs="guides/routing/" data-zh="分流指南">Routing guide</a>
           </article>
           <article class="feature">
-            <h3>Automate diagnostics</h3>
-            <p>Use the <code>vela</code> CLI to wait for a matching request, inspect it as JSON, or export a redacted diagnostic bundle. Scripts and coding agents can work with the same runtime as the desktop app.</p>
-            <a class="docs-link" href="./docs/reference/cli/">CLI reference</a>
+            <h3 data-zh="自动化诊断">Automate diagnostics</h3>
+            <p><span data-zh="用 ">Use the </span><code>vela</code><span data-zh=" CLI 等待符合条件的请求、以 JSON 查看详情，或导出已脱敏的诊断包。脚本和编程 Agent 可以调用桌面应用的同一套运行时。"> CLI to wait for a matching request, inspect it as JSON, or export a redacted diagnostic bundle. Scripts and coding agents can work with the same runtime as the desktop app.</span></p>
+            <a class="docs-link" href="./docs/reference/cli/" data-docs="reference/cli/" data-zh="CLI 参考">CLI reference</a>
           </article>
         </div>
       </section>
 
       <section class="section workflow" id="workflow" aria-labelledby="workflow-title">
         <div>
-          <h2 id="workflow-title">Reproduce an API bug</h2>
-          <p>For example, check how an app handles an error that rarely comes back from the server.</p>
+          <h2 id="workflow-title" data-zh="复现 API 故障">Reproduce an API bug</h2>
+          <p data-zh="例如，检查应用如何处理一种平时很难遇到的服务端错误。">For example, check how an app handles an error that rarely comes back from the server.</p>
           <dl class="steps">
             <div class="step">
-              <dt>Find the request</dt>
-              <dd>Capture the app’s traffic, filter to the endpoint, and inspect the request and response.</dd>
+              <dt data-zh="找到请求">Find the request</dt>
+              <dd data-zh="捕获应用的流量，筛选到目标接口，查看具体的请求和响应。">Capture the app’s traffic, filter to the endpoint, and inspect the request and response.</dd>
             </div>
             <div class="step">
-              <dt>Test with a local response</dt>
-              <dd>Match the same method and path in a YAML rule, then return the status and body you want to reproduce.</dd>
+              <dt data-zh="用本地响应测试">Test with a local response</dt>
+              <dd data-zh="用 YAML 规则匹配相同的方法与路径，再指定需要复现的状态码和响应正文。">Match the same method and path in a YAML rule, then return the status and body you want to reproduce.</dd>
             </div>
             <div class="step">
-              <dt>Verify what changed</dt>
-              <dd>Repeat the action in the app. Compare the exchanges in Capture and remove the rule when testing is done.</dd>
+              <dt data-zh="确认结果">Verify what changed</dt>
+              <dd data-zh="在应用里重试同一操作，在抓包界面对比前后的请求与响应。测试结束后移除规则。">Repeat the action in the app. Compare the exchanges in Capture and remove the rule when testing is done.</dd>
             </div>
           </dl>
         </div>
         <figure>
-          <img class="screenshot" src="./docs/assets/rewrite-light.png" width="2560" height="1602" loading="lazy" alt="Vela Rewrite workspace with a YAML rule editor">
-          <figcaption>Rewrite rules live alongside the capture tools in the desktop app.</figcaption>
+          <img class="screenshot" src="./docs/assets/rewrite-light.png" width="2560" height="1602" loading="lazy" alt="Vela Rewrite workspace with a YAML rule editor" data-zh-alt="Vela 改写界面中的 YAML 规则编辑器">
+          <figcaption data-zh="抓包和规则编辑都可以在 Vela 桌面应用里完成。">Rewrite rules live alongside the capture tools in the desktop app.</figcaption>
         </figure>
       </section>
 
       <section class="section" aria-labelledby="start-title">
         <div class="start-panel">
           <div>
-            <h2 id="start-title">Get started</h2>
-            <p>Choose the Apple Silicon or Intel DMG from GitHub Releases and move Vela to Applications. The Quick Start covers your first capture and how to set up HTTPS inspection.</p>
+            <h2 id="start-title" data-zh="快速上手">Get started</h2>
+            <p data-zh="在 GitHub Releases 选择 Apple Silicon 或 Intel 版 DMG，将 Vela 拖入「应用程序」。快速开始会带你完成第一次抓包和 HTTPS 调试配置。">Choose the Apple Silicon or Intel DMG from GitHub Releases and move Vela to Applications. The Quick Start covers your first capture and how to set up HTTPS inspection.</p>
             <div class="actions">
-              <a class="button primary" href="https://github.com/nick2781/vela/releases/latest">Get the DMG</a>
-              <a class="button secondary" href="./docs/quick-start/">Quick Start</a>
+              <a class="button primary" href="https://github.com/nick2781/vela/releases/latest" data-zh="下载 DMG">Get the DMG</a>
+              <a class="button secondary" href="./docs/quick-start/" data-docs="quick-start/" data-zh="快速开始">Quick Start</a>
             </div>
           </div>
           <div>
-            <h3>Use Vela from the terminal</h3>
-            <p>With Vela running, install the CLI from Settings and check its connection before listing captured requests.</p>
+            <h3 data-zh="在终端使用 Vela">Use Vela from the terminal</h3>
+            <p data-zh="运行 Vela 后，从设置里安装 CLI，先检查连接，再列出已捕获的请求。">With Vela running, install the CLI from Settings and check its connection before listing captured requests.</p>
             <pre class="terminal"><code>vela doctor --json
 vela capture list --json</code></pre>
           </div>
@@ -288,13 +302,61 @@ vela capture list --json</code></pre>
 
     <footer class="footer">
       <div class="wrap footer-inner">
-        <span>Vela · Open source · Built with Rust and GPUI</span>
+        <span data-zh="Vela · 开源 · 基于 Rust 与 GPUI">Vela · Open source · Built with Rust and GPUI</span>
         <div class="footer-links">
-          <a href="./docs/">Documentation</a>
-          <a href="./docs/zh-CN/" lang="zh-CN">中文文档</a>
+          <a href="./docs/" data-docs="" data-zh="项目文档">Documentation</a>
           <a href="https://github.com/nick2781/vela">GitHub</a>
         </div>
       </div>
     </footer>
+    <script>
+      (() => {
+        const control = document.querySelector("[data-site-language]");
+        const home = document.getElementById("landing-home");
+        const title = document.title;
+        const copy = Array.from(document.querySelectorAll("[data-zh]"), (element) => [element, element.textContent]);
+        const labels = Array.from(document.querySelectorAll("[data-zh-label]"), (element) => [element, element.getAttribute("aria-label")]);
+        const images = Array.from(document.querySelectorAll("[data-zh-alt]"), (element) => [element, element.alt]);
+        const docs = document.querySelectorAll("[data-docs]");
+
+        function applyLanguage() {
+          const nextUrl = new URL(location.href);
+          const chinese = nextUrl.searchParams.get("lang") === "zh-CN";
+          const lang = chinese ? "zh-CN" : "en";
+          const action = chinese ? "切换到英文" : "Switch to Simplified Chinese";
+          if (chinese) nextUrl.searchParams.delete("lang");
+          else nextUrl.searchParams.set("lang", "zh-CN");
+          document.documentElement.lang = lang;
+          document.title = chinese ? "Vela — macOS 网络调试工具" : title;
+          home.href = chinese ? "./?lang=zh-CN" : "./";
+          control.href = nextUrl.href;
+          control.hreflang = chinese ? "en" : "zh-CN";
+          control.setAttribute("aria-label", action);
+          control.dataset.tooltip = action;
+          for (const [element, original] of copy) {
+            element.textContent = chinese ? element.dataset.zh : original;
+          }
+          for (const [element, original] of labels) {
+            element.setAttribute("aria-label", chinese ? element.dataset.zhLabel : original);
+          }
+          for (const [element, original] of images) {
+            element.alt = chinese ? element.dataset.zhAlt : original;
+          }
+          for (const link of docs) {
+            link.href = `./docs/${chinese ? "zh-CN/" : ""}${link.dataset.docs}`;
+          }
+          document.dispatchEvent(new Event("site:language-change"));
+        }
+
+        control.addEventListener("click", (event) => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          history.pushState(null, "", control.href);
+          applyLanguage();
+        });
+        window.addEventListener("popstate", applyLanguage);
+        applyLanguage();
+      })();
+    </script>
   </body>
 </html>
