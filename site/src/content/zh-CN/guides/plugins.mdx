@@ -14,8 +14,42 @@ Vela 中**一切能力皆插件**：官方内置能力（抓包、分流、探�
 | `vela.capture` | HTTPS / SSE / WS / gRPC MITM 抓包、断点、限速 | 核心抓包底座（`抓包`） |
 | `vela.routing` | 策略分流、系统代理、TUN、DNS 与配置管理 | `策略`、`规则`、`配置` |
 | `vela.diagnostics` | 出口 IP/ASN 审计、实时 DNS 流与端点可达性探测 | `探测` |
-| `vela.rules.yaml` | 声明式 YAML 规则包、JSON/Protobuf 补丁、Map Local Mock | `改写` |
+| `vela.rules.yaml` | 声明式 YAML 规则包、JSON/Protobuf 补丁、Map Local 与 `delay_ms` | `改写` |
 | `vela.decoder.protobuf` | 纯 Rust `.proto` 编译、gRPC 与 HTTP+Protobuf 编解码 | `Protobuf 协议配置` 页签 |
+
+---
+
+## 官方外部插件（`plugins/`）
+
+Vela 仓库内置三款零依赖官方 Python 3 JSON-RPC 插件（位于 `plugins/` 目录）。在桌面端 **插件 → 自定义插件** 顶部的 **官方插件目录** 中点击即可一键安装，也可通过 `vela plugin install` 安装：
+
+| 插件目录 | 插件 ID | 匹配 Content-Type | 结构化解码输出 |
+| --- | --- | --- | --- |
+| `plugins/llm-sse-decoder` | `ext.llm-sse-decoder` | `text/event-stream` | 识别 OpenAI、Anthropic、Gemini 流式 SSE 分片，聚合为 `provider`、`model`、`assistant_text`、`tool_calls`、`usage` 与 `chunk_count`。 |
+| `plugins/jwt-inspector` | `ext.jwt-inspector` | `application/json`、`text/plain`、`application/jwt`、`application/x-www-form-urlencoded` | 检测 JSON / 文本 / `Bearer` 载荷中的 JWT，解码 `header`、`claims`、人类可读 UTC `exp`/`iat` 时间戳与过期状态（不校验签名）。 |
+| `plugins/graphql-inspector` | `ext.graphql-inspector` | `application/json`、`application/graphql` | 识别 GraphQL 请求体（含批量数组），提取 `operation`、`type`、顶层 `fields`、`variables` 与格式化 `query`。 |
+
+从仓库目录一键安装全部三款官方插件：
+
+```bash
+vela plugin install ./plugins/llm-sse-decoder --link --json
+vela plugin install ./plugins/jwt-inspector --link --json
+vela plugin install ./plugins/graphql-inspector --link --json
+vela plugin list --json
+```
+
+运行官方插件自动化 stdio JSON-RPC 测试套件：
+
+```bash
+python3 plugins/test_plugins.py
+```
+
+### 实时运行诊断与自动热重载
+
+每个已安装的外部插件都会在 **插件** 卡片与 `vela plugin list --json` 中汇报实时运行状态：
+
+- **运行遥测**：展示累计调用次数（`invocations`）、最近一次执行耗时（`last_duration_ms`），以及发生错误或输出日志时的紧凑/可展开 `last_stderr` 与 `last_error` 诊断信息。
+- **自动热重载**：每次调用外部插件前，Vela 会自动校验 `plugin.toml` 与入口脚本的修改时间（`mtime`）；通过 `--link` 软链开发的插件修改后立即生效，无需重启 Vela。
 
 ---
 
@@ -90,11 +124,11 @@ Vela 以进程隔离方式调用外部插件，每次调用遵循**单行请求 
 
 ```json
 {
-  "url": "https://api.example.com/custom/binary",
   "method": "POST",
-  "direction": "response",
+  "url": "https://api.example.com/custom/binary",
+  "host": "api.example.com",
+  "path": "/custom/binary",
   "content_type": "application/x-vela-custom",
-  "headers": [["content-type", "application/x-vela-custom"]],
   "payload_base64": "ZW52PXN0YWdpbmc7ZmxhZz1vbg=="
 }
 ```
@@ -112,6 +146,10 @@ Vela 以进程隔离方式调用外部插件，每次调用遵循**单行请求 
 }
 ```
 
+#### `describe`（推荐自描述方法）
+
+官方插件同时实现 `"method": "describe"`，返回插件元信息（`id`、`name`、`version`、`description`、`hooks`、`content_types`），方便自动化测试与 `vela plugin test <id> --method describe` 验证。
+
 #### `rewrite_request`
 
 在捕获的请求转发给上游前触发。
@@ -122,6 +160,8 @@ Vela 以进程隔离方式调用外部插件，每次调用遵循**单行请求 
 {
   "method": "POST",
   "url": "https://api.example.com/v1/orders",
+  "host": "api.example.com",
+  "path": "/v1/orders",
   "headers": {"content-type": "application/json"},
   "body_base64": "eyJpdGVtIjoiYm9vayJ9"
 }
@@ -131,9 +171,10 @@ Vela 以进程隔离方式调用外部插件，每次调用遵循**单行请求 
 
 ```json
 {
+  "url": "https://staging.example.com/v1/orders",
   "set_headers": {"X-Plugin-Trace": "enabled"},
   "del_headers": ["X-Unwanted"],
-  "set_body_base64": "eyJpdGVtIjoiYm9vayIsInZpcCI6dHJ1ZX0="
+  "body_base64": "eyJpdGVtIjoiYm9vayIsInZpcCI6dHJ1ZX0="
 }
 ```
 
@@ -147,6 +188,8 @@ Vela 以进程隔离方式调用外部插件，每次调用遵循**单行请求 
 {
   "method": "POST",
   "url": "https://api.example.com/custom/binary",
+  "host": "api.example.com",
+  "path": "/custom/binary",
   "status": 200,
   "headers": {"content-type": "application/x-vela-custom"},
   "body_base64": "ZW52PXN0YWdpbmc7ZmxhZz1vbg=="
@@ -157,10 +200,10 @@ Vela 以进程隔离方式调用外部插件，每次调用遵循**单行请求 
 
 ```json
 {
-  "set_status": 200,
+  "status": 200,
   "set_headers": {"X-Vela-Example-Plugin": "custom-header-decoder"},
   "del_headers": ["Server"],
-  "set_body_base64": null
+  "body": "{\"ok\":true}"
 }
 ```
 

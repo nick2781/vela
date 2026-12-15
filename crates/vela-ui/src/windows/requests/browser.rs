@@ -1,11 +1,11 @@
 use super::{super::process_icon, Locale, RequestsView, Text, bytes, column, data_text, row, t};
-use crate::tokens::text;
+use crate::{stores::AppStores, tokens::text};
 use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme, Icon, Selectable, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
-        menu::ContextMenuExt as _,
+        menu::{ContextMenuExt as _, PopupMenuItem},
     },
     prelude::FluentBuilder as _,
     *,
@@ -680,6 +680,59 @@ impl DetailedColumns {
             .bg(theme.colors.list)
             .child(inner)
     }
+}
+
+pub(super) fn with_connection_context_menu(
+    item: Stateful<Div>,
+    host: String,
+    address: String,
+    stores: AppStores,
+    locale: Locale,
+) -> impl IntoElement {
+    item.context_menu(move |menu, _, _| {
+        let clean_host = host
+            .trim()
+            .trim_start_matches('[')
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let can_mitm = !clean_host.is_empty();
+        let stores_mitm = stores.clone();
+        let addr_copy = address.clone();
+        menu.item(
+            PopupMenuItem::new(t(locale, Text::AddHostToMitmCapture))
+                .disabled(!can_mitm)
+                .on_click(move |_, _, cx| {
+                    let mut cfg = stores_mitm.capture.read(cx).0.config.clone();
+                    let already = cfg
+                        .mitm_hosts
+                        .iter()
+                        .any(|h| h.eq_ignore_ascii_case(&clean_host));
+                    if !already {
+                        cfg.mitm_hosts.push(clean_host.clone());
+                    }
+                    cfg.mitm_enabled = true;
+                    cfg.enabled = true;
+                    stores_mitm.update_capture_config(cfg, cx);
+                    let msg = match locale {
+                        Locale::ZhCn => {
+                            format!("已将 {clean_host} 加入 MITM 白名单并开启抓包。")
+                        }
+                        Locale::En => {
+                            format!("Added {clean_host} to MITM allowlist & enabled Capture.")
+                        }
+                    };
+                    stores_mitm.push_success_toast(msg, cx);
+                }),
+        )
+        .item(
+            PopupMenuItem::new(t(locale, Text::CopyAddress)).on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(addr_copy.clone()));
+            }),
+        )
+    })
 }
 
 pub(super) fn elapsed(duration: Duration) -> String {

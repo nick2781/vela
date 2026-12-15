@@ -165,6 +165,7 @@ impl YamlRulePackEngine {
         let mut final_status = input.status;
         let mut res = ResponseContext {
             status: input.status.unwrap_or(200),
+            delay_ms: 0,
             headers: req.headers.clone(),
             body: input.response_body.as_bytes().to_vec(),
             hits: Vec::new(),
@@ -407,6 +408,23 @@ fn compile_pack_from_yaml(
         if rule.id.trim().is_empty() {
             rule.id = format!("rule-{}", idx + 1);
         }
+        if let Some(map_local) = rule.map_local.as_ref()
+            && map_local.path.trim().is_empty()
+        {
+            return Err(VelaError::Configuration(format!(
+                "map_local.path cannot be empty in rule `{}`",
+                rule.id
+            )));
+        }
+        if let Some(mock) = rule.mock.as_ref()
+            && let Some(file_ref) = mock.body_file.as_deref()
+            && file_ref.trim().is_empty()
+        {
+            return Err(VelaError::Configuration(format!(
+                "mock.file / mock.body_file cannot be empty in rule `{}`",
+                rule.id
+            )));
+        }
         let matcher = CompiledMatcher::compile(&rule.matcher)?;
         let req_url_re = rule
             .request
@@ -536,9 +554,9 @@ fn check_pack_mock(
         if !cr.rule.enabled {
             continue;
         }
-        let Some(mock) = cr.rule.mock.as_ref() else {
+        if cr.rule.map_local.is_none() && cr.rule.mock.is_none() {
             continue;
-        };
+        }
         let body_text = req.body_text();
         let target = MatchTarget {
             method: &req.method,
@@ -567,62 +585,182 @@ fn check_pack_mock(
         }
 
         let base_dir = pack.file_path.as_deref().and_then(Path::parent);
-        let body = if let Some(file_ref) = mock.body_file.as_deref() {
-            let resolved = resolve_relative_path(base_dir, file_ref);
-            std::fs::read(&resolved).map_err(|e| {
-                VelaError::Io(format!(
-                    "Failed to read mock body_file `{}`: {e}",
-                    resolved.display()
-                ))
-            })?
-        } else {
-            mock.body.as_deref().unwrap_or("").as_bytes().to_vec()
-        };
 
-        let mut headers = Vec::new();
-        let mut has_ct = false;
-        for (k, v) in &mock.headers {
-            if k.eq_ignore_ascii_case("content-type") {
-                has_ct = true;
+        if let Some(map_local) = cr.rule.map_local.as_ref() {
+            let resolved = resolve_relative_path(base_dir, &map_local.path);
+            let body = read_local_response_file(&resolved)?;
+            let mut headers = Vec::new();
+            let mut has_ct = false;
+            for (k, v) in &map_local.headers {
+                if k.eq_ignore_ascii_case("content-type") {
+                    has_ct = true;
+                }
+                headers.push(CaptureHeader {
+                    name: k.clone(),
+                    value: v.clone(),
+                });
             }
-            headers.push(CaptureHeader {
-                name: k.clone(),
-                value: v.clone(),
-            });
-        }
-        if !has_ct {
-            headers.push(CaptureHeader {
-                name: "Content-Type".into(),
-                value: mock
+            if !has_ct {
+                let ct = map_local
                     .content_type
-                    .clone()
-                    .unwrap_or_else(|| "application/json".into()),
-            });
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| detect_mime_type(&resolved).to_owned());
+                headers.push(CaptureHeader {
+                    name: "Content-Type".into(),
+                    value: ct,
+                });
+            }
+            let file_label = resolved
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&map_local.path);
+            pack.hit_count.fetch_add(1, Ordering::Relaxed);
+            return Ok(Some(MockResponse {
+                status: map_local.status,
+                delay_ms: map_local.delay_ms,
+                headers,
+                body,
+                hit: RuleHitRecord {
+                    pack: pack.pack.name.clone(),
+                    rule_id: cr.rule.id.clone(),
+                    stage: RuleHitStage::Mock,
+                    summary: format!(
+                        "Map Local HTTP {} ({}){}",
+                        map_local.status,
+                        file_label,
+                        if map_local.delay_ms > 0 {
+                            format!(" (+{}ms)", map_local.delay_ms)
+                        } else {
+                            String::new()
+                        }
+                    ),
+                },
+            }));
         }
 
-        pack.hit_count.fetch_add(1, Ordering::Relaxed);
-        return Ok(Some(MockResponse {
-            status: mock.status,
-            delay_ms: mock.delay_ms,
-            headers,
-            body,
-            hit: RuleHitRecord {
-                pack: pack.pack.name.clone(),
-                rule_id: cr.rule.id.clone(),
-                stage: RuleHitStage::Mock,
-                summary: format!(
-                    "Mock HTTP {}{}",
-                    mock.status,
-                    if mock.delay_ms > 0 {
-                        format!(" (+{}ms)", mock.delay_ms)
-                    } else {
-                        String::new()
-                    }
-                ),
-            },
-        }));
+        if let Some(mock) = cr.rule.mock.as_ref() {
+            let (body, detected_mime) = if let Some(file_ref) = mock.body_file.as_deref() {
+                let resolved = resolve_relative_path(base_dir, file_ref);
+                let data = read_local_response_file(&resolved)?;
+                (data, Some(detect_mime_type(&resolved)))
+            } else {
+                (mock.body.as_deref().unwrap_or("").as_bytes().to_vec(), None)
+            };
+
+            let mut headers = Vec::new();
+            let mut has_ct = false;
+            for (k, v) in &mock.headers {
+                if k.eq_ignore_ascii_case("content-type") {
+                    has_ct = true;
+                }
+                headers.push(CaptureHeader {
+                    name: k.clone(),
+                    value: v.clone(),
+                });
+            }
+            if !has_ct {
+                let ct = mock
+                    .content_type
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| detected_mime.unwrap_or("application/json").to_owned());
+                headers.push(CaptureHeader {
+                    name: "Content-Type".into(),
+                    value: ct,
+                });
+            }
+
+            pack.hit_count.fetch_add(1, Ordering::Relaxed);
+            return Ok(Some(MockResponse {
+                status: mock.status,
+                delay_ms: mock.delay_ms,
+                headers,
+                body,
+                hit: RuleHitRecord {
+                    pack: pack.pack.name.clone(),
+                    rule_id: cr.rule.id.clone(),
+                    stage: RuleHitStage::Mock,
+                    summary: format!(
+                        "Mock HTTP {}{}",
+                        mock.status,
+                        if mock.delay_ms > 0 {
+                            format!(" (+{}ms)", mock.delay_ms)
+                        } else {
+                            String::new()
+                        }
+                    ),
+                },
+            }));
+        }
     }
     Ok(None)
+}
+
+const MAX_LOCAL_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+
+fn read_local_response_file(path: &Path) -> Result<Vec<u8>, VelaError> {
+    let meta = std::fs::metadata(path).map_err(|e| {
+        VelaError::Io(format!(
+            "Failed to access local response file `{}`: {e}",
+            path.display()
+        ))
+    })?;
+    if !meta.is_file() {
+        return Err(VelaError::Configuration(format!(
+            "Local response path `{}` is not a regular file",
+            path.display()
+        )));
+    }
+    if meta.len() > MAX_LOCAL_RESPONSE_BYTES {
+        return Err(VelaError::Configuration(format!(
+            "Local response file `{}` exceeds {} byte limit",
+            path.display(),
+            MAX_LOCAL_RESPONSE_BYTES
+        )));
+    }
+    std::fs::read(path).map_err(|e| {
+        VelaError::Io(format!(
+            "Failed to read local response file `{}`: {e}",
+            path.display()
+        ))
+    })
+}
+
+pub fn detect_mime_type(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("json") => "application/json; charset=utf-8",
+        Some("js" | "mjs" | "cjs") => "application/javascript; charset=utf-8",
+        Some("ts") => "text/typescript; charset=utf-8",
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("txt" | "log") => "text/plain; charset=utf-8",
+        Some("csv") => "text/csv; charset=utf-8",
+        Some("xml") => "application/xml; charset=utf-8",
+        Some("yaml" | "yml") => "application/yaml; charset=utf-8",
+        Some("toml") => "application/toml; charset=utf-8",
+        Some("md") => "text/markdown; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("ico") => "image/x-icon",
+        Some("woff") => "font/woff",
+        Some("woff2") => "font/woff2",
+        Some("pdf") => "application/pdf",
+        Some("wasm") => "application/wasm",
+        Some("pb" | "binpb") => "application/x-protobuf",
+        _ => "application/octet-stream",
+    }
 }
 
 fn apply_pack_response(
@@ -782,6 +920,10 @@ fn apply_response_mutation(
     if let Some(code) = mutation.set_status {
         res.status = code;
         actions.push(format!("status→{code}"));
+    }
+    if mutation.delay_ms > 0 {
+        res.delay_ms = res.delay_ms.saturating_add(mutation.delay_ms);
+        actions.push(format!("delay+{}ms", mutation.delay_ms));
     }
     for del in &mutation.del_headers {
         if res.remove_header(del) {
@@ -1097,6 +1239,109 @@ rules:
         assert_eq!(decoded_after.json["name"], "Bob");
         assert_eq!(decoded_after.json["isVip"], true);
         assert_eq!(decoded_after.json["quota"], 999);
+        Ok(())
+    }
+
+    #[test]
+    fn yaml_map_local_mock_file_and_response_delay() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let html_file = dir.path().join("landing.html");
+        std::fs::write(&html_file, "<h1>Vela Map Local</h1>")?;
+        let svg_file = dir.path().join("badge.svg");
+        std::fs::write(&svg_file, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")?;
+
+        let yaml = format!(
+            r#"
+version: 1
+name: local-fixtures
+rules:
+  - id: map-html
+    match:
+      path: "/landing"
+    map_local:
+      path: "{}"
+      status: 201
+      delay_ms: 45
+  - id: mock-svg-file
+    match:
+      path: "/badge.svg"
+    mock:
+      file: "{}"
+      delay_ms: 30
+  - id: slow-api
+    match:
+      path: "/slow"
+    response:
+      delay_ms: 120
+      set_headers:
+        X-Delayed: "yes"
+"#,
+            html_file.display(),
+            svg_file.display()
+        );
+
+        let engine = YamlRulePackEngine::new(dir.path().join("rules.d"));
+        engine.apply_yaml(&yaml, true, Some(60))?;
+
+        // 1. map_local with MIME auto-detection + custom status + delay_ms
+        let req_html = RequestContext {
+            method: "GET".into(),
+            url: "https://example.test/landing".into(),
+            host: "example.test".into(),
+            path: "/landing".into(),
+            ..RequestContext::default()
+        };
+        let mock_html = engine.on_mock(&req_html)?.ok_or("expected map_local hit")?;
+        assert_eq!(mock_html.status, 201);
+        assert_eq!(mock_html.delay_ms, 45);
+        assert_eq!(mock_html.body, b"<h1>Vela Map Local</h1>");
+        assert!(mock_html.headers.iter().any(|h| {
+            h.name.eq_ignore_ascii_case("content-type") && h.value == "text/html; charset=utf-8"
+        }));
+
+        // 2. mock.file alias with safe SVG MIME detection
+        let req_svg = RequestContext {
+            method: "GET".into(),
+            url: "https://example.test/badge.svg".into(),
+            host: "example.test".into(),
+            path: "/badge.svg".into(),
+            ..RequestContext::default()
+        };
+        let mock_svg = engine.on_mock(&req_svg)?.ok_or("expected mock.file hit")?;
+        assert_eq!(mock_svg.status, 200);
+        assert_eq!(mock_svg.delay_ms, 30);
+        assert!(mock_svg.headers.iter().any(|h| {
+            h.name.eq_ignore_ascii_case("content-type") && h.value == "image/svg+xml"
+        }));
+
+        // 3. response.delay_ms
+        let req_slow = RequestContext {
+            method: "GET".into(),
+            url: "https://example.test/slow".into(),
+            host: "example.test".into(),
+            path: "/slow".into(),
+            ..RequestContext::default()
+        };
+        let mut res_slow = ResponseContext {
+            status: 200,
+            ..ResponseContext::default()
+        };
+        engine.on_response(&req_slow, &mut res_slow, &[])?;
+        assert!(res_slow.mutated);
+        assert_eq!(res_slow.delay_ms, 120);
+        assert!(res_slow.hits[0].summary.contains("delay+120ms"));
+
+        // 4. Reject empty map_local path & unknown MIME falls back safely to octet-stream
+        assert!(
+            YamlRulePackEngine::validate_yaml(
+                "version: 1\nname: bad\nrules:\n  - id: r1\n    match:\n      path: \"/x\"\n    map_local:\n      path: \"\"\n"
+            )
+            .is_err()
+        );
+        assert_eq!(
+            detect_mime_type(Path::new("unknown.bin")),
+            "application/octet-stream"
+        );
         Ok(())
     }
 }

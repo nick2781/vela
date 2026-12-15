@@ -1,9 +1,84 @@
 ---
 title: CLI 与 AI Agent 参考
-description: vela 命令行工具完整参考，涵盖抓包过滤、声明式 YAML 规则、插件生命周期、Protobuf Schema 与 AI Agent Skill。
+description: vela 命令行工具完整参考，涵盖抓包过滤、声明式 YAML 规则、官方插件、Protobuf Schema 与原生 stdio MCP Server（vela mcp）。
 ---
 
-`vela`（二进制名 `vela-cli`）是零 UI 依赖的轻量原生命令行工具，通过私有本地 Unix Socket（`vela-ctl.sock`，支持 `VELA_SOCKET` 环境变量覆写）直接控制运行中的 `vela-runtime`。所有命令均支持 `--json` 结构化输出。
+`vela`（二进制名 `vela-cli`）是零 UI 依赖的轻量原生命令行工具，通过私有本地 Unix Socket（`vela-ctl.sock`，支持 `VELA_SOCKET` 环境变量覆写）直接控制运行中的 `vela-runtime`。所有命令均支持 `--json` 结构化输出，并内置 `vela mcp` 原生 stdio MCP Server 供 AI 编程助手直接调用。
+
+## 原生 MCP Server（`vela mcp`）
+
+`vela mcp` 启动基于换行分隔 stdin/stdout 的 JSON-RPC 2.0 MCP 服务（`protocolVersion: "2024-11-05"`），直连本地 `vela-ctl.sock` 运行时，且绝不向 `stdout` 输出任何无关日志。
+
+### 内置 MCP 工具列表（共 11 项）
+
+| 工具名称 | 功能说明 |
+| --- | --- |
+| `vela_status` | 返回运行时状态、分流模式、监听端口与系统代理 / TUN / 抓包状态。 |
+| `vela_capture_list` | 列出捕获的 HTTP/HTTPS/H2/gRPC/SSE/WebSocket 请求，支持 `host`、`method`、`status`、`protocol`、`body_query` 与 `limit` 过滤。 |
+| `vela_capture_inspect` | 按 `id` 查看完整请求/响应头、HTTP/2 Trailers、正文、解码后的 Protobuf/插件载荷及 WS/SSE 帧。 |
+| `vela_capture_replay` | 按 `id` 重放历史捕获请求并返回新记录。 |
+| `vela_client_http` | 通过 Vela 发起 HTTP/HTTPS 请求（必填 `url`，可选 `method`、`headers`、`body`）并记录到抓包列表。 |
+| `vela_client_grpc` | 发起原生 HTTP/2 gRPC Unary 调用（必填 `endpoint`，传入 `service` + `method` 或 `service_method`，可选 `headers`、`body_json`、`timeout_ms`），自动完成 `.proto` 编解码。 |
+| `vela_rule_apply_ttl` | 校验并向内存注入带自动过期时间（默认 `15m`）的临时 YAML 改写 / Map Local / 延迟规则包。 |
+| `vela_rule_list` | 列出当前生效的持久化与临时 YAML 规则包。 |
+| `vela_rule_clear_ephemeral` | 立即清空所有内存中的 Agent 临时规则包。 |
+| `vela_proto_decode` | 使用已加载 Schema（或无 Schema 线缆解析）解码 base64 Protobuf / gRPC 帧载荷。 |
+| `vela_route_check` | 执行连通性与出口诊断（可选探测指定 `url` 或 `proxy` 策略）。 |
+
+### 客户端配置（Claude Code / Cursor / Antigravity）
+
+在 **Claude Code**（`.mcp.json` 或 `~/.claude.json`）、**Cursor**（`.cursor/mcp.json`）或 **Antigravity** 的 MCP 配置中加入：
+
+```json
+{
+  "mcpServers": {
+    "vela": {
+      "command": "vela",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+也可以通过 **Claude Code** CLI 一行注册：
+
+```bash
+claude mcp add vela -- vela mcp
+```
+
+## 无头守护进程模式（`vela daemon`）
+
+无需启动桌面 GUI，直接以无头方式拉起完整 `vela-runtime`（包含 `vela-ctl.sock` IPC、抓包代理、YAML 规则引擎、Protobuf Schema 与外部插件），适合 CI 流水线、远程开发机与自主运行的 AI Agent：
+
+```bash
+# 启动无头运行时并开启抓包代理与 HTTPS MITM
+vela daemon --capture-port 9098 --mitm --json
+
+# 可选参数：关闭抓包代理或使用隔离数据目录
+vela daemon --no-capture --data-dir /tmp/vela-ci
+```
+
+传入 `--json` 时，就绪后向 `stdout` 输出单行 JSON（默认人类可读日志输出至 `stderr`），收到 `Ctrl-C` 或 `SIGTERM` 时优雅退出。
+
+## HTTP 与 gRPC 客户端（`vela call`）
+
+直接从终端发起 HTTP/HTTPS 与原生 HTTP/2 gRPC Unary 调用，并自动记录至抓包列表：
+
+```bash
+# HTTP/HTTPS 请求（支持内联正文或 @file）
+vela call http POST https://api.example.com/v1/orders \
+  -H "Content-Type: application/json" \
+  -d '{"sku":"VELA-PRO","qty":1}' --json
+
+# 列出已加载 .proto 中的 gRPC Service/Method 及示例请求 JSON
+vela call grpc-methods --json
+
+# 原生 HTTP/2 gRPC Unary 调用（支持 TLS+ALPN h2 与 h2c，自动按 .proto 编解码）
+vela call grpc https://rpc.example.test:443 user.v1.UserService/GetProfile \
+  -H "authorization: Bearer token" \
+  -d '{"userId":"u_42"}' \
+  --timeout-ms 5000 --json
+```
 
 ## 健康检查与 Skill
 
@@ -32,11 +107,20 @@ vela capture show 1 --format curl
 vela capture show 1 --diff
 vela capture diff 1 2 --json
 
-# 重放、构造请求、导出脱敏诊断包、导入 HAR
-vela capture replay 1 --json
+# 重放并附带 CI 断言（任一断言失败即返回非 0 退出码）
+vela capture replay 1 \
+  --assert "status=200" \
+  --assert "max_ms=500" \
+  --assert "header.content-type=application/json" \
+  --assert "body.contains=ok" \
+  --assert "json.user.isVip=true" --json
+
+# 构造请求、导出脱敏诊断包，以及保存/导入 .vela 会话归档与 HAR
 vela capture compose --method POST --url https://api.example.com/v1/test \
   -H "Content-Type: application/json" --body '{"ok":true}' --json
 vela capture bundle 1 --json
+vela capture export-session ./incident.vela --json
+vela capture import-session ./incident.vela --json
 vela capture import ./trace.har --json
 
 # MITM 域名、断点与 iOS 模拟器证书
@@ -74,12 +158,13 @@ vela plugin enable vela.routing --json
 vela plugin disable vela.routing --json
 vela plugin reload --json
 
-# 外部 JSON-RPC 插件
+# 外部 JSON-RPC 插件（官方插件与自定义脚手架）
+vela plugin install ./plugins/llm-sse-decoder --link --json
+vela plugin install ./plugins/jwt-inspector --link --json
+vela plugin install ./plugins/graphql-inspector --link --json
 vela plugin new my-decoder --lang python --install --link --json
-vela plugin install ./examples/plugins/custom-header-decoder --link --json
-vela plugin test ext.custom-header-decoder --method decode_payload \
-  --input '{"content_type":"application/x-vela-custom","payload_base64":"YT0xO2I9Mg=="}' --json
-vela plugin remove ext.custom-header-decoder --json
+vela plugin test ext.jwt-inspector --method describe --json
+vela plugin remove ext.my-decoder --json
 
 # Protobuf Schema 注册表
 vela plugin protobuf status --json

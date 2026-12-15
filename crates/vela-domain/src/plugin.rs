@@ -80,6 +80,14 @@ pub struct PluginInfo {
     pub source_path: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<String>,
+    #[serde(default)]
+    pub invocations: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_stderr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +108,17 @@ impl PluginPreferences {
             self.disabled_plugins.insert(id.to_owned());
         }
     }
+}
+
+/// Metadata & sample JSON skeleton for a compiled `.proto` gRPC service method.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtoMethodInfo {
+    pub service: String,
+    pub method: String,
+    pub full_path: String,
+    pub input_type: String,
+    pub output_type: String,
+    pub sample_request_json: String,
 }
 
 /// Maps HTTP+Protobuf endpoints to request/response Protobuf message full names.

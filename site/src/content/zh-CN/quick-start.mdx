@@ -62,16 +62,29 @@ vela capture list --rule quickstart-demo --json
 vela capture show 1 --diff
 ```
 
-## 安装 AI Agent Skill
+## 接入 AI 编程助手（`vela mcp` 与 Skill）
 
-Vela 内置 Skill 描述文件，安装后 AI 编程助手即可自动利用 `vela` CLI 排查线上请求、临时 Mock 和管理插件：
+Vela 内置原生 stdio Model Context Protocol 服务（`vela mcp`），可直接接入 Claude Code、Cursor 与 Antigravity，同时也提供一键安装的 Agent Skill：
 
 ```bash
+# 安装 Agent Skill
 vela skill install
+
+# 或在 AI 客户端中注册原生 stdio MCP Server
+vela mcp
+```
+
+你还可以一键安装仓库 `plugins/` 目录下的三款零依赖官方 Python 3 插件：
+
+```bash
+vela plugin install ./plugins/llm-sse-decoder --link
+vela plugin install ./plugins/jwt-inspector --link
+vela plugin install ./plugins/graphql-inspector --link
 ```
 
 ## 下一步
 
-- 查阅完整的 [声明式 YAML 改写与 Mock](/zh-CN/guides/rewrite/) 规范。
+- 查阅完整的 [声明式 YAML 改写与 Mock](/zh-CN/guides/rewrite/) 规范（含 `map_local` 与 `delay_ms`）。
 - 配置 `.proto` 源文件实现 [Protobuf 与 gRPC 解码](/zh-CN/guides/protobuf/)。
-- 按照 [插件体系与外部插件规范](/zh-CN/guides/plugins/) 编写自定义插件。
+- 了解官方插件并按照 [插件体系与外部插件规范](/zh-CN/guides/plugins/) 编写自定义插件。
+- 前往 [CLI 与 AI Agent 参考](/zh-CN/reference/cli/) 获取 Claude Code / Cursor / Antigravity 的 MCP 配置片段。

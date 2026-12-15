@@ -45,6 +45,19 @@ build_icns "assets/macos/vela-dashboard-dark.png" "$dash_app/Contents/Resources/
 
 python3 scripts/prepare-mihomo.py "$core" "$app/Contents/Resources"
 python3 scripts/prepare-macos-service.py "$arch" "$app/Contents/Resources"
+mkdir -p "$app/Contents/Resources/plugins"
+for official_plugin in llm-sse-decoder jwt-inspector graphql-inspector; do
+    if [[ -d "plugins/$official_plugin" ]]; then
+        mkdir -p "$app/Contents/Resources/plugins/$official_plugin"
+        for src_file in "plugins/$official_plugin"/*; do
+            [[ -f "$src_file" ]] || continue
+            case "$(basename "$src_file")" in
+                .DS_Store|*.pyc) continue ;;
+            esac
+            cp -p "$src_file" "$app/Contents/Resources/plugins/$official_plugin/"
+        done
+    fi
+done
 if [[ "$arch" == "$(uname -m)" ]]; then
     "$app/Contents/Resources/mihomo" -v
 fi

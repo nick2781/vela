@@ -166,6 +166,7 @@ impl RequestContext {
 #[derive(Clone, Debug, Default)]
 pub struct ResponseContext {
     pub status: u16,
+    pub delay_ms: u64,
     pub headers: Vec<CaptureHeader>,
     pub body: Vec<u8>,
     pub hits: Vec<RuleHitRecord>,

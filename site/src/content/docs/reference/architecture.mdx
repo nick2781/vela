@@ -7,20 +7,20 @@ Vela is organized as a multi-crate Rust workspace with strict architectural boun
 
 ## Unified Runtime Model
 
-Both the macOS desktop app (`vela-app` + `vela-ui`) and the CLI (`vela-cli`) share **one single runtime implementation (`vela-runtime`)**:
+Both the macOS desktop app (`vela-app` + `vela-ui`) and the headless CLI / MCP server / daemon (`vela-cli`) share **one single runtime implementation (`vela-runtime`)**:
 
 ```text
-  Desktop GUI (vela-app / vela-ui)      CLI / AI Agents (vela-cli)
+  Desktop GUI (vela-app / vela-ui)   CLI / MCP / Daemon (vela-cli)
                 │                                    │
-   in-process RuntimeHandle                 vela-ctl.sock (Unix IPC)
+   in-process RuntimeHandle          vela-ctl.sock (Unix IPC) / vela daemon
                 │                                    │
                 └──────────────► vela-runtime ◄──────┘
                                       │
           ┌───────────────────────────┼───────────────────────────┐
           ▼                           ▼                           ▼
     CaptureManager             PluginRegistry               Routing Core
-  (MITM / HTTP / WS /      (YAML Rules / Protobuf /      (Policies / TUN /
-   gRPC / Breakpoints)       External JSON-RPC)           System Proxy / DNS)
+  (MITM / H2 / gRPC /      (YAML Rules / Protobuf /      (Policies / TUN /
+   Client / Breakpoints)    External JSON-RPC)            System Proxy / DNS)
 ```
 
 - **Zero duplicated business logic**: Every operation exposed to the GUI (`RuntimeHandle` commands + `tokio::sync::watch` snapshots) is routed through the exact same `RuntimeHandle` when invoked over `vela-ctl.sock` by `vela-cli`.
@@ -35,13 +35,13 @@ Both the macOS desktop app (`vela-app` + `vela-ui`) and the CLI (`vela-cli`) sha
 | `vela-config` | Core (UI-free) | Atomic profile storage, YAML merge/override pipeline, isolated data directory management |
 | `vela-platform` | Core (UI-free) | macOS/Windows system proxy ownership & recovery, bypass management, network environment probing |
 | `vela-service` | Core (UI-free) | Managed routing sidecar lifecycle, privileged TUN service integration, core updates |
-| `vela-mihomo` | Core (UI-free) | Controller HTTP/WebSocket client and stream decoding |
-| `vela-runtime` | Runtime (UI-free) | Unified async runtime, `CaptureManager` MITM proxy, local Unix IPC server (`vela-ctl.sock`) |
-| `vela-cli` | Interface (UI-free) | Lightweight native CLI binary talking to `vela-runtime` over IPC |
+| Routing Controller Client | Core (UI-free) | Controller HTTP/WebSocket client and stream decoding |
+| `vela-runtime` | Runtime (UI-free) | Unified async runtime, `CaptureManager` HTTP/1.1 & HTTP/2 MITM proxy, gRPC/HTTP client, local Unix IPC server (`vela-ctl.sock`) |
+| `vela-cli` | Interface (UI-free) | Lightweight native CLI, headless `vela daemon`, and stdio `vela mcp` server talking to `vela-runtime` over IPC |
 | `vela-ui` | Interface (GPUI) | Native macOS GPUI views, theme system, i18n (`en` / `zh-CN`), strictly I/O-free |
 | `vela-app` | Application | Desktop binary shell, window management, menu bar tray, and embedded runtime bootstrap |
 
 ## Boundary Rules
 
-1. Core crates (`vela-domain`, `vela-plugin`, `vela-config`, `vela-platform`, `vela-service`, `vela-mihomo`, `vela-runtime`) must never depend on `gpui` or `gpui-kit`.
+1. All six UI-free core crates (`vela-domain`, `vela-plugin`, `vela-config`, `vela-platform`, `vela-service`, the routing controller client) plus `vela-runtime` must never depend on `gpui` or `gpui-kit`.
 2. `vela-ui` may only depend on `vela-domain`, `vela-runtime`, and `gpui-kit` — keeping all disk, socket, and process I/O cleanly inside `vela-runtime`.

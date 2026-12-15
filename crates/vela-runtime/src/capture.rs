@@ -1,21 +1,32 @@
+use bytes::Bytes;
 use flate2::read::GzDecoder;
+use http_body_util::{BodyExt, Full};
+use hyper::{
+    HeaderMap, Method, Request, Response, StatusCode, Uri,
+    body::{Body as HyperBody, Frame as HyperFrame, Incoming},
+    header::{HeaderName, HeaderValue},
+    service::service_fn,
+};
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use qrcode::{Color, QrCode};
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
     KeyPair, KeyUsagePurpose, SanType,
 };
 use reqwest::Client;
-use rustls::ServerConfig;
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
 use std::{
     collections::{HashMap, VecDeque},
     io::Read as _,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicU64, Ordering},
     },
+    task::{Context, Poll},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -23,13 +34,14 @@ use tokio::{
     net::{TcpListener, TcpStream, UdpSocket},
     sync::{oneshot, watch},
 };
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
 use vela_domain::{
     BreakpointDecision, BreakpointPhase, BreakpointRule, CAPTURE_CAPACITY, CaptureAction,
     CaptureConfig, CaptureHeader, CaptureSnapshot, CapturedExchange, ComposeRequest,
-    FrameDirection, MAX_CAPTURED_BODY_BYTES, MAX_CAPTURED_FRAMES, PendingBreakpoint, RewriteKind,
-    RuleHitRecord, RuleHitStage, RulePackSummary, SimulatorDevice, StreamFrame, StreamKind,
-    VelaError, encode_base64, glob_match, host_matches_mitm, parse_sse_frames,
+    FrameDirection, GrpcClientRequest, MAX_CAPTURED_BODY_BYTES, MAX_CAPTURED_FRAMES,
+    PendingBreakpoint, RewriteKind, RuleHitRecord, RuleHitStage, RulePackSummary, SimulatorDevice,
+    StreamFrame, StreamKind, VelaError, encode_base64, glob_match, host_matches_mitm,
+    parse_sse_frames,
 };
 use vela_plugin::{PayloadMeta, PluginRegistry, RequestContext, ResponseContext};
 
@@ -38,6 +50,7 @@ struct CaAuthority {
     key_pem: String,
     fingerprint: String,
     leaf_cache: Mutex<HashMap<String, Arc<ServerConfig>>>,
+    upstream_client_cfg: Mutex<Option<Arc<ClientConfig>>>,
 }
 
 fn build_ca_params() -> CertificateParams {
@@ -82,7 +95,41 @@ impl CaAuthority {
             key_pem,
             fingerprint,
             leaf_cache: Mutex::new(HashMap::new()),
+            upstream_client_cfg: Mutex::new(None),
         })
+    }
+
+    fn upstream_client_config(&self) -> Result<Arc<ClientConfig>, VelaError> {
+        if let Ok(guard) = self.upstream_client_cfg.lock()
+            && let Some(cached) = guard.as_ref()
+        {
+            return Ok(cached.clone());
+        }
+
+        let mut roots = RootCertStore::empty();
+        let native = rustls_native_certs::load_native_certs();
+        for cert in native.certs {
+            let _ = roots.add(cert);
+        }
+        if !self.cert_pem.is_empty()
+            && let Ok(ca_der) = CertificateDer::from_pem_slice(self.cert_pem.as_bytes())
+        {
+            let _ = roots.add(ca_der);
+        }
+
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut config = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|_| VelaError::Response)?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let config = Arc::new(config);
+        if let Ok(mut guard) = self.upstream_client_cfg.lock() {
+            *guard = Some(config.clone());
+        }
+        Ok(config)
     }
 
     fn server_config_for(&self, host: &str) -> Result<Arc<ServerConfig>, VelaError> {
@@ -126,7 +173,7 @@ impl CaAuthority {
             .with_no_client_auth()
             .with_single_cert(vec![leaf_der, ca_der], key_der)
             .map_err(|_| VelaError::Response)?;
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         let config = Arc::new(config);
 
         if let Ok(mut guard) = self.leaf_cache.lock() {
@@ -360,6 +407,7 @@ impl CaptureManager {
                 key_pem: String::new(),
                 fingerprint: "unavailable".into(),
                 leaf_cache: Mutex::new(HashMap::new()),
+                upstream_client_cfg: Mutex::new(None),
             }),
         );
         let state = Arc::new(SharedState {
@@ -706,6 +754,7 @@ async fn handle_client(
                 headers,
                 body: body_bytes,
                 default_action: CaptureAction::Passthrough,
+                close_connection: true,
             },
             &state,
         )
@@ -728,10 +777,22 @@ async fn handle_mitm_tls(
         .accept(stream)
         .await
         .map_err(|_| VelaError::Transport)?;
+    let negotiated_alpn = tls_stream.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
+    if negotiated_alpn.as_deref() == Some(b"h2") {
+        return handle_mitm_h2(
+            tls_stream,
+            client_ip.to_owned(),
+            client_process,
+            host.to_owned(),
+            port,
+            state,
+        )
+        .await;
+    }
     let mut reader = BufReader::new(tls_stream);
 
     // Handle up to 16 keep-alive requests on one MITM TLS connection.
-    for _ in 0..16 {
+    for req_idx in 0..16 {
         let mut request_line = String::new();
         let n = reader
             .read_line(&mut request_line)
@@ -779,6 +840,7 @@ async fn handle_mitm_tls(
         let keep_alive = !headers.iter().any(|h| {
             h.name.eq_ignore_ascii_case("connection") && h.value.eq_ignore_ascii_case("close")
         });
+        let close_connection = !keep_alive || req_idx == 15;
         let was_sse = execute_http_exchange(
             reader.get_mut(),
             HttpExchangeInput {
@@ -792,6 +854,7 @@ async fn handle_mitm_tls(
                 headers,
                 body,
                 default_action: CaptureAction::Mitm,
+                close_connection,
             },
             &state,
         )
@@ -801,6 +864,1091 @@ async fn handle_mitm_tls(
         }
     }
     Ok(())
+}
+
+struct ResponseBodyWithTrailers {
+    data: Option<Bytes>,
+    trailers: Option<HeaderMap>,
+}
+
+impl ResponseBodyWithTrailers {
+    fn new(data: Vec<u8>, trailers: Vec<CaptureHeader>) -> Self {
+        let data = if data.is_empty() {
+            None
+        } else {
+            Some(Bytes::from(data))
+        };
+        let mut map = HeaderMap::new();
+        for h in trailers {
+            if let (Ok(name), Ok(val)) = (
+                HeaderName::from_bytes(h.name.as_bytes()),
+                HeaderValue::from_str(&h.value),
+            ) {
+                map.append(name, val);
+            }
+        }
+        let trailers = if map.is_empty() { None } else { Some(map) };
+        Self { data, trailers }
+    }
+}
+
+impl HyperBody for ResponseBodyWithTrailers {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<HyperFrame<Self::Data>, Self::Error>>> {
+        if let Some(data) = self.data.take() {
+            return Poll::Ready(Some(Ok(HyperFrame::data(data))));
+        }
+        if let Some(trailers) = self.trailers.take() {
+            return Poll::Ready(Some(Ok(HyperFrame::trailers(trailers))));
+        }
+        Poll::Ready(None)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.data.is_none() && self.trailers.is_none()
+    }
+}
+
+fn build_h2_response(
+    status: u16,
+    headers: &[CaptureHeader],
+    body: Vec<u8>,
+    trailers: Vec<CaptureHeader>,
+) -> Response<ResponseBodyWithTrailers> {
+    let status_code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+    let mut builder = Response::builder().status(status_code);
+    for h in headers {
+        let lower = h.name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "connection"
+                | "keep-alive"
+                | "proxy-connection"
+                | "transfer-encoding"
+                | "upgrade"
+                | "content-length"
+        ) {
+            continue;
+        }
+        if let (Ok(name), Ok(val)) = (
+            HeaderName::from_bytes(h.name.as_bytes()),
+            HeaderValue::from_str(&h.value),
+        ) {
+            builder = builder.header(name, val);
+        }
+    }
+    builder
+        .body(ResponseBodyWithTrailers::new(body, trailers))
+        .unwrap_or_else(|_| Response::new(ResponseBodyWithTrailers::new(Vec::new(), Vec::new())))
+}
+
+struct H2PeerInfo {
+    client_ip: String,
+    client_process: Option<String>,
+    host: String,
+    host_port: String,
+}
+
+async fn handle_mitm_h2(
+    tls_stream: tokio_rustls::server::TlsStream<TcpStream>,
+    client_ip: String,
+    client_process: Option<String>,
+    host: String,
+    port: u16,
+    state: Arc<SharedState>,
+) -> Result<(), VelaError> {
+    let io = TokioIo::new(tls_stream);
+    let host_port = if port == 443 {
+        host.clone()
+    } else {
+        format!("{host}:{port}")
+    };
+    let service = service_fn(move |req: Request<Incoming>| {
+        let peer = H2PeerInfo {
+            client_ip: client_ip.clone(),
+            client_process: client_process.clone(),
+            host: host.clone(),
+            host_port: host_port.clone(),
+        };
+        let state = state.clone();
+        async move {
+            let resp = execute_h2_exchange(req, peer, state).await;
+            Ok::<_, std::convert::Infallible>(resp)
+        }
+    });
+    hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+        .serve_connection(io, service)
+        .await
+        .map_err(|_| VelaError::Transport)
+}
+
+struct UpstreamHttpResponse {
+    status: u16,
+    headers: Vec<CaptureHeader>,
+    trailers: Vec<CaptureHeader>,
+    body: Vec<u8>,
+}
+
+async fn forward_upstream_h2_or_h1(
+    state: &Arc<SharedState>,
+    method: &str,
+    url: &str,
+    headers: &[CaptureHeader],
+    body: &[u8],
+) -> Result<UpstreamHttpResponse, String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("invalid URL `{url}`: {e}"))?;
+    let scheme = parsed.scheme();
+    let target_host = parsed
+        .host_str()
+        .ok_or_else(|| format!("missing host in URL `{url}`"))?
+        .to_owned();
+    let target_port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| format!("unsupported scheme `{scheme}`"))?;
+    let mut path_and_query = parsed.path().to_owned();
+    if let Some(q) = parsed.query() {
+        path_and_query.push('?');
+        path_and_query.push_str(q);
+    }
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let authority = if target_port == default_port {
+        target_host.clone()
+    } else {
+        format!("{target_host}:{target_port}")
+    };
+
+    let upstream_port = state.upstream_port.load(Ordering::Relaxed) as u16;
+    let tcp = if upstream_port != 0 {
+        let mut s = tokio::time::timeout(
+            Duration::from_secs(15),
+            TcpStream::connect((Ipv4Addr::LOCALHOST, upstream_port)),
+        )
+        .await
+        .map_err(|_| "upstream proxy connect timeout".to_owned())?
+        .map_err(|e| format!("upstream proxy connect error: {e}"))?;
+        let connect_req = format!(
+            "CONNECT {target_host}:{target_port} HTTP/1.1\r\nHost: {target_host}:{target_port}\r\n\r\n"
+        );
+        s.write_all(connect_req.as_bytes())
+            .await
+            .map_err(|e| format!("upstream CONNECT write failed: {e}"))?;
+        let mut buf = [0u8; 1024];
+        let n = s
+            .read(&mut buf)
+            .await
+            .map_err(|e| format!("upstream CONNECT read failed: {e}"))?;
+        if !String::from_utf8_lossy(&buf[..n]).contains("200") {
+            return Err("upstream proxy rejected CONNECT tunnel".into());
+        }
+        s
+    } else {
+        let connect_host = target_host.trim_matches(['[', ']']);
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            TcpStream::connect((connect_host, target_port)),
+        )
+        .await
+        .map_err(|_| "upstream TCP connect timeout".to_owned())?
+        .map_err(|e| format!("upstream TCP connect failed: {e}"))?
+    };
+
+    let hyper_method = Method::from_bytes(method.as_bytes()).unwrap_or(Method::GET);
+
+    if scheme == "https" {
+        let client_cfg = state
+            .ca
+            .upstream_client_config()
+            .map_err(|e| format!("upstream TLS config error: {e}"))?;
+        let server_name = ServerName::try_from(target_host.trim_matches(['[', ']']).to_owned())
+            .map_err(|_| format!("invalid TLS server name `{target_host}`"))?;
+        let tls = TlsConnector::from(client_cfg)
+            .connect(server_name, tcp)
+            .await
+            .map_err(|e| format!("upstream TLS handshake failed: {e}"))?;
+        let negotiated_h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
+
+        if negotiated_h2 {
+            let uri = Uri::try_from(parsed.as_str())
+                .map_err(|e| format!("invalid HTTP/2 URI `{url}`: {e}"))?;
+            let mut req_builder = Request::builder().method(hyper_method).uri(uri);
+            for h in headers {
+                let lower = h.name.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "host"
+                        | "connection"
+                        | "keep-alive"
+                        | "proxy-connection"
+                        | "transfer-encoding"
+                        | "upgrade"
+                        | "content-length"
+                ) {
+                    continue;
+                }
+                if lower == "te" && !h.value.trim().eq_ignore_ascii_case("trailers") {
+                    continue;
+                }
+                if let (Ok(name), Ok(val)) = (
+                    HeaderName::from_bytes(h.name.as_bytes()),
+                    HeaderValue::from_str(&h.value),
+                ) {
+                    req_builder = req_builder.header(name, val);
+                }
+            }
+            let h2_req = req_builder
+                .body(Full::new(Bytes::copy_from_slice(body)))
+                .map_err(|e| format!("failed to build upstream HTTP/2 request: {e}"))?;
+            let (mut sender, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+                .handshake(TokioIo::new(tls))
+                .await
+                .map_err(|e| format!("upstream HTTP/2 handshake failed: {e}"))?;
+            tokio::spawn(async move {
+                let _ = conn.await;
+            });
+            let resp = sender
+                .send_request(h2_req)
+                .await
+                .map_err(|e| format!("upstream HTTP/2 request failed: {e}"))?;
+            collect_hyper_response(resp).await
+        } else {
+            send_hyper_http1(
+                tls,
+                hyper_method,
+                &path_and_query,
+                &authority,
+                headers,
+                body,
+            )
+            .await
+        }
+    } else {
+        send_hyper_http1(
+            tcp,
+            hyper_method,
+            &path_and_query,
+            &authority,
+            headers,
+            body,
+        )
+        .await
+    }
+}
+
+async fn send_hyper_http1<T>(
+    io_stream: T,
+    method: Method,
+    path_and_query: &str,
+    authority: &str,
+    headers: &[CaptureHeader],
+    body: &[u8],
+) -> Result<UpstreamHttpResponse, String>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let uri = Uri::try_from(path_and_query)
+        .map_err(|e| format!("invalid HTTP/1.1 path `{path_and_query}`: {e}"))?;
+    let mut req_builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", authority);
+    for h in headers {
+        let lower = h.name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "host" | "connection" | "proxy-connection" | "transfer-encoding" | "content-length"
+        ) {
+            continue;
+        }
+        if let (Ok(name), Ok(val)) = (
+            HeaderName::from_bytes(h.name.as_bytes()),
+            HeaderValue::from_str(&h.value),
+        ) {
+            req_builder = req_builder.header(name, val);
+        }
+    }
+    let h1_req = req_builder
+        .body(Full::new(Bytes::copy_from_slice(body)))
+        .map_err(|e| format!("failed to build upstream HTTP/1.1 request: {e}"))?;
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(io_stream))
+        .await
+        .map_err(|e| format!("upstream HTTP/1.1 handshake failed: {e}"))?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let resp = sender
+        .send_request(h1_req)
+        .await
+        .map_err(|e| format!("upstream HTTP/1.1 request failed: {e}"))?;
+    collect_hyper_response(resp).await
+}
+
+async fn collect_hyper_response(resp: Response<Incoming>) -> Result<UpstreamHttpResponse, String> {
+    let status = resp.status().as_u16();
+    let mut headers = Vec::new();
+    for (k, v) in resp.headers() {
+        if let Ok(val) = v.to_str() {
+            headers.push(CaptureHeader {
+                name: k.as_str().to_owned(),
+                value: val.to_owned(),
+            });
+        }
+    }
+    let collected = resp
+        .into_body()
+        .collect()
+        .await
+        .map_err(|e| format!("failed to read upstream response body: {e}"))?;
+    let mut trailers = Vec::new();
+    if let Some(map) = collected.trailers() {
+        for (k, v) in map {
+            if let Ok(val) = v.to_str() {
+                trailers.push(CaptureHeader {
+                    name: k.as_str().to_owned(),
+                    value: val.to_owned(),
+                });
+            }
+        }
+    }
+    let body = collected.to_bytes().to_vec();
+    Ok(UpstreamHttpResponse {
+        status,
+        headers,
+        trailers,
+        body,
+    })
+}
+
+fn is_grpc_headers(
+    req_headers: &[CaptureHeader],
+    resp_headers: &[CaptureHeader],
+    resp_trailers: &[CaptureHeader],
+) -> bool {
+    req_headers.iter().chain(resp_headers.iter()).any(|h| {
+        h.name.eq_ignore_ascii_case("content-type")
+            && h.value.to_ascii_lowercase().starts_with("application/grpc")
+    }) || resp_trailers
+        .iter()
+        .any(|h| h.name.eq_ignore_ascii_case("grpc-status"))
+}
+
+async fn execute_h2_exchange(
+    req: Request<Incoming>,
+    peer: H2PeerInfo,
+    state: Arc<SharedState>,
+) -> Response<ResponseBodyWithTrailers> {
+    let start = Instant::now();
+    let (started_at_ms, local_time) = now_ms_and_hms();
+    let config = state.config.read().map(|c| c.clone()).unwrap_or_default();
+
+    let method = req.method().as_str().to_owned();
+    let path = req
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.as_str().to_owned())
+        .unwrap_or_else(|| "/".into());
+    let authority = req
+        .uri()
+        .authority()
+        .map(|a| a.as_str().to_owned())
+        .unwrap_or_else(|| peer.host_port.clone());
+    let host = req
+        .uri()
+        .host()
+        .map(str::to_owned)
+        .unwrap_or_else(|| peer.host.clone());
+    let url = format!("https://{authority}{path}");
+
+    let mut headers = Vec::new();
+    let mut has_host = false;
+    for (k, v) in req.headers() {
+        if k.as_str().eq_ignore_ascii_case("host") {
+            has_host = true;
+        }
+        if let Ok(val) = v.to_str() {
+            headers.push(CaptureHeader {
+                name: k.as_str().to_owned(),
+                value: val.to_owned(),
+            });
+        }
+    }
+    if !has_host {
+        headers.insert(
+            0,
+            CaptureHeader {
+                name: "host".into(),
+                value: authority,
+            },
+        );
+    }
+
+    let body = req
+        .into_body()
+        .collect()
+        .await
+        .map(|c| c.to_bytes().to_vec())
+        .unwrap_or_default();
+
+    // 1. Network throttle: latency + simulated packet drop
+    let throttled = config.throttle.applies_to(&peer.client_ip);
+    if throttled {
+        if config.throttle.latency_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(config.throttle.latency_ms)).await;
+        }
+        if should_drop(started_at_ms, config.throttle.packet_loss_pct) {
+            let drop_body = b"Vela simulated packet drop (network throttling enabled)".to_vec();
+            let resp_headers = vec![CaptureHeader {
+                name: "content-type".into(),
+                value: "text/plain; charset=utf-8".into(),
+            }];
+            state.record(CapturedExchange {
+                id: 0,
+                started_at_ms,
+                local_time,
+                client_ip: peer.client_ip,
+                client_process: peer.client_process,
+                method,
+                scheme: "https".into(),
+                host,
+                path,
+                url,
+                status: Some(503),
+                elapsed_ms: start.elapsed().as_millis() as u64,
+                request_headers: headers,
+                response_headers: resp_headers.clone(),
+                http_version: Some("HTTP/2".into()),
+                request_body: decode_preview(&body, None),
+                response_body: String::from_utf8_lossy(&drop_body).into_owned(),
+                request_bytes: body.len(),
+                response_bytes: drop_body.len(),
+                action: CaptureAction::Dropped,
+                protocol_tag: Some("H2".into()),
+                note: Some("Simulated packet drop".into()),
+                ..CapturedExchange::default()
+            });
+            return build_h2_response(503, &resp_headers, drop_body, Vec::new());
+        }
+    }
+
+    // 1.5 Layer 2 Plugin Request Pipeline
+    let original_url_before = url.clone();
+    let pre_req_bytes = body.clone();
+    let pre_req_headers = headers.clone();
+    let mut plugin_req = RequestContext {
+        method: method.clone(),
+        url: url.clone(),
+        original_url: None,
+        host: host.clone(),
+        path: path.clone(),
+        client_ip: peer.client_ip.clone(),
+        client_process: peer.client_process.clone(),
+        headers: headers.clone(),
+        body: body.clone(),
+        hits: Vec::new(),
+        mutated: false,
+    };
+    let _ = state.plugins.run_request_pipeline(&mut plugin_req);
+    let original_req_body_opt = if plugin_req.mutated && plugin_req.body != pre_req_bytes {
+        let pre_meta = PayloadMeta::from_request(
+            &method,
+            &original_url_before,
+            &host,
+            &path,
+            &pre_req_headers,
+        );
+        Some(
+            state
+                .plugins
+                .decode_payload(&pre_meta, &pre_req_bytes)
+                .map(|d| d.pretty_text)
+                .unwrap_or_else(|| decode_preview(&pre_req_bytes, None)),
+        )
+    } else {
+        None
+    };
+    let mut matched_rules: Vec<RuleHitRecord> = plugin_req.hits.clone();
+
+    // 1.8 Layer 2 Plugin Short-Circuit Mock (including map_local & mock.file & delay_ms)
+    if let Ok(Some(plugin_mock)) = state.plugins.run_mock_pipeline(&plugin_req) {
+        if plugin_mock.delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(plugin_mock.delay_ms)).await;
+        }
+        let mut resp_headers = plugin_mock.headers;
+        upsert_header(
+            &mut resp_headers,
+            "x-vela-mock",
+            &format!("{}:{}", plugin_mock.hit.pack, plugin_mock.hit.rule_id),
+        );
+        let mock_note = format!(
+            "Rule Mock · {}/{} ({})",
+            plugin_mock.hit.pack, plugin_mock.hit.rule_id, plugin_mock.hit.summary
+        );
+        matched_rules.push(plugin_mock.hit);
+        let req_meta = PayloadMeta::from_request(
+            &plugin_req.method,
+            &plugin_req.url,
+            &plugin_req.host,
+            &plugin_req.path,
+            &plugin_req.headers,
+        );
+        let req_decoded = state.plugins.decode_payload(&req_meta, &plugin_req.body);
+        let is_grpc = is_grpc_headers(&plugin_req.headers, &resp_headers, &[]);
+        let protocol_tag = req_decoded
+            .as_ref()
+            .map(|d| d.protocol.clone())
+            .or_else(|| Some(if is_grpc { "gRPC" } else { "H2" }.into()));
+        let resp_body_clone = plugin_mock.body.clone();
+        state.record(CapturedExchange {
+            id: 0,
+            started_at_ms,
+            local_time,
+            client_ip: peer.client_ip,
+            client_process: peer.client_process,
+            method: plugin_req.method,
+            scheme: "https".into(),
+            host: plugin_req.host,
+            path: plugin_req.path,
+            url: plugin_req.url.clone(),
+            status: Some(plugin_mock.status),
+            elapsed_ms: start.elapsed().as_millis() as u64,
+            request_headers: plugin_req.headers,
+            response_headers: resp_headers.clone(),
+            http_version: Some("HTTP/2".into()),
+            request_body: decode_preview(&plugin_req.body, None),
+            response_body: decode_preview(&plugin_mock.body, None),
+            request_bytes: plugin_req.body.len(),
+            response_bytes: plugin_mock.body.len(),
+            action: CaptureAction::Mocked,
+            matched_rules,
+            original_url: (plugin_req.url != original_url_before).then_some(original_url_before),
+            original_request_body: original_req_body_opt,
+            protocol_tag,
+            decoded_request_body: req_decoded.as_ref().map(|d| d.pretty_text.clone()),
+            decoded_request_type: req_decoded.and_then(|d| d.message_type),
+            note: Some(mock_note),
+            ..CapturedExchange::default()
+        });
+        return build_h2_response(
+            plugin_mock.status,
+            &resp_headers,
+            resp_body_clone,
+            Vec::new(),
+        );
+    }
+
+    // 2. Legacy Map Local / Mock Response check
+    if let Some(mock) = config
+        .mock_rules
+        .iter()
+        .find(|rule| rule.enabled && glob_match(&rule.url_pattern, &plugin_req.url))
+    {
+        let resp_headers = vec![
+            CaptureHeader {
+                name: "content-type".into(),
+                value: if mock.content_type.trim().is_empty() {
+                    "application/json; charset=utf-8".into()
+                } else {
+                    mock.content_type.clone()
+                },
+            },
+            CaptureHeader {
+                name: "x-vela-mock".into(),
+                value: mock.url_pattern.clone(),
+            },
+        ];
+        let body_bytes = mock.body.as_bytes().to_vec();
+        state.record(CapturedExchange {
+            id: 0,
+            started_at_ms,
+            local_time,
+            client_ip: peer.client_ip,
+            client_process: peer.client_process,
+            method: plugin_req.method,
+            scheme: "https".into(),
+            host: plugin_req.host,
+            path: plugin_req.path,
+            url: plugin_req.url,
+            status: Some(mock.status_code),
+            elapsed_ms: start.elapsed().as_millis() as u64,
+            request_headers: plugin_req.headers,
+            response_headers: resp_headers.clone(),
+            http_version: Some("HTTP/2".into()),
+            request_body: decode_preview(&plugin_req.body, None),
+            response_body: truncate_str(&mock.body),
+            request_bytes: plugin_req.body.len(),
+            response_bytes: body_bytes.len(),
+            action: CaptureAction::Mocked,
+            matched_rules,
+            protocol_tag: Some("H2".into()),
+            note: Some(format!("Map Local: {}", mock.url_pattern)),
+            ..CapturedExchange::default()
+        });
+        return build_h2_response(mock.status_code, &resp_headers, body_bytes, Vec::new());
+    }
+
+    // 3. Apply legacy Rewrite rules
+    let mut final_method = plugin_req.method.clone();
+    let mut final_url = plugin_req.url.clone();
+    let mut req_headers = plugin_req.headers.clone();
+    let mut req_body_bytes = plugin_req.body.clone();
+    let mut extra_resp_headers: Vec<(String, String)> = Vec::new();
+    let mut rewritten = plugin_req.mutated;
+    let mut rewrite_note = matched_rules
+        .last()
+        .map(|h| format!("Rule {}/{}: {}", h.pack, h.rule_id, h.summary));
+
+    for rule in &config.rewrite_rules {
+        if !rule.enabled || !glob_match(&rule.url_pattern, &final_url) {
+            continue;
+        }
+        match &rule.kind {
+            RewriteKind::Redirect { target } if !target.trim().is_empty() => {
+                final_url = target.trim().to_owned();
+                rewritten = true;
+                rewrite_note = Some(format!("Redirect → {final_url}"));
+            }
+            RewriteKind::SetRequestHeader { name, value } if !name.trim().is_empty() => {
+                upsert_header(&mut req_headers, name.trim(), value);
+                rewritten = true;
+                rewrite_note = Some(format!("Set Req Header {name}"));
+            }
+            RewriteKind::SetResponseHeader { name, value } if !name.trim().is_empty() => {
+                extra_resp_headers.push((name.trim().to_owned(), value.clone()));
+                rewritten = true;
+                rewrite_note = Some(format!("Set Resp Header {name}"));
+            }
+            _ => {}
+        }
+    }
+
+    // 3.5 Interactive Request Breakpoint check
+    if let Some(bp_rule) = config
+        .breakpoints
+        .iter()
+        .find(|r| r.matches(&final_method, &final_url, BreakpointPhase::Request))
+    {
+        let initial_body = decode_preview(&req_body_bytes, None);
+        if let Some(decision) = state
+            .pause_at_breakpoint(PendingBreakpoint {
+                id: 0,
+                phase: BreakpointPhase::Request,
+                client_ip: peer.client_ip.clone(),
+                client_process: peer.client_process.clone(),
+                method: final_method.clone(),
+                url: final_url.clone(),
+                status: None,
+                headers: req_headers.clone(),
+                body: initial_body,
+                matched_rule: bp_rule.url_pattern.clone(),
+                created_at_ms: started_at_ms,
+            })
+            .await
+        {
+            match decision {
+                BreakpointDecision::Continue {
+                    method,
+                    url,
+                    headers,
+                    body,
+                    ..
+                } => {
+                    if let Some(m) = method.filter(|s| !s.trim().is_empty()) {
+                        final_method = m.trim().to_ascii_uppercase();
+                    }
+                    if let Some(u) = url.filter(|s| !s.trim().is_empty()) {
+                        final_url = u.trim().to_owned();
+                    }
+                    req_headers = headers;
+                    req_body_bytes = body.into_bytes();
+                    rewritten = true;
+                    rewrite_note = Some(format!("Breakpoint (Req): {}", bp_rule.url_pattern));
+                }
+                BreakpointDecision::Abort => {
+                    let abort_body = b"Request aborted at Vela Breakpoint".to_vec();
+                    let resp_headers = vec![CaptureHeader {
+                        name: "content-type".into(),
+                        value: "text/plain; charset=utf-8".into(),
+                    }];
+                    state.record(CapturedExchange {
+                        id: 0,
+                        started_at_ms,
+                        local_time,
+                        client_ip: peer.client_ip,
+                        client_process: peer.client_process,
+                        method: final_method,
+                        scheme: "https".into(),
+                        host,
+                        path,
+                        url: final_url,
+                        status: Some(502),
+                        elapsed_ms: start.elapsed().as_millis() as u64,
+                        request_headers: req_headers,
+                        response_headers: resp_headers.clone(),
+                        http_version: Some("HTTP/2".into()),
+                        request_body: decode_preview(&req_body_bytes, None),
+                        response_body: String::from_utf8_lossy(&abort_body).into_owned(),
+                        request_bytes: req_body_bytes.len(),
+                        response_bytes: abort_body.len(),
+                        action: CaptureAction::Dropped,
+                        protocol_tag: Some("H2".into()),
+                        note: Some("Aborted at request breakpoint".into()),
+                        ..CapturedExchange::default()
+                    });
+                    return build_h2_response(502, &resp_headers, abort_body, Vec::new());
+                }
+            }
+        }
+    }
+
+    let mut action = if rewritten {
+        CaptureAction::Rewritten
+    } else if throttled {
+        CaptureAction::Throttled
+    } else {
+        CaptureAction::Mitm
+    };
+
+    // 4. Forward upstream via HTTP/2 (with automatic HTTP/1.1 fallback)
+    match forward_upstream_h2_or_h1(
+        &state,
+        &final_method,
+        &final_url,
+        &req_headers,
+        &req_body_bytes,
+    )
+    .await
+    {
+        Ok(upstream) => {
+            let mut status_code = upstream.status;
+            let mut resp_headers = upstream.headers;
+            let resp_trailers = upstream.trailers;
+            let mut resp_bytes = upstream.body;
+
+            for (name, value) in extra_resp_headers {
+                upsert_header(&mut resp_headers, &name, &value);
+            }
+
+            // 4.2 Layer 2 Plugin Response Pipeline (YAML rules, Protobuf JSON-patch, delay_ms)
+            let pre_resp_encoding = resp_headers
+                .iter()
+                .find(|h| h.name.eq_ignore_ascii_case("content-encoding"))
+                .map(|h| h.value.clone());
+            let mut original_response_body: Option<String> = None;
+            {
+                let pre_plain_body = if pre_resp_encoding
+                    .as_deref()
+                    .is_some_and(|e| e.to_ascii_lowercase().contains("gzip"))
+                {
+                    let mut gz = GzDecoder::new(resp_bytes.as_slice());
+                    let mut plain = Vec::new();
+                    if gz.read_to_end(&mut plain).is_ok() {
+                        plain
+                    } else {
+                        resp_bytes.clone()
+                    }
+                } else {
+                    resp_bytes.clone()
+                };
+                let pre_resp_headers = resp_headers.clone();
+                let mut res_ctx = ResponseContext {
+                    status: status_code,
+                    delay_ms: 0,
+                    headers: resp_headers.clone(),
+                    body: pre_plain_body.clone(),
+                    hits: Vec::new(),
+                    mutated: false,
+                };
+                if state
+                    .plugins
+                    .run_response_pipeline(&plugin_req, &mut res_ctx)
+                    .is_ok()
+                    && res_ctx.mutated
+                {
+                    if res_ctx.delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(res_ctx.delay_ms)).await;
+                    }
+                    let body_changed = res_ctx.body != pre_plain_body;
+                    status_code = res_ctx.status;
+                    resp_headers = res_ctx.headers;
+                    resp_headers.retain(|h| {
+                        !h.name.eq_ignore_ascii_case("content-encoding")
+                            && !h.name.eq_ignore_ascii_case("content-length")
+                    });
+                    resp_bytes = res_ctx.body;
+                    action = CaptureAction::Rewritten;
+                    if body_changed {
+                        let pre_meta = PayloadMeta::from_response(
+                            &final_method,
+                            &final_url,
+                            &host,
+                            &path,
+                            &pre_resp_headers,
+                        );
+                        original_response_body = Some(
+                            state
+                                .plugins
+                                .decode_payload(&pre_meta, &pre_plain_body)
+                                .map(|d| d.pretty_text)
+                                .unwrap_or_else(|| decode_preview(&pre_plain_body, None)),
+                        );
+                    }
+                    if let Some(last) = res_ctx.hits.last() {
+                        rewrite_note = Some(format!(
+                            "Rule {}/{}: {}",
+                            last.pack, last.rule_id, last.summary
+                        ));
+                    }
+                    matched_rules.extend(res_ctx.hits);
+                }
+            }
+
+            // 4.5 Interactive Response Breakpoint check
+            if let Some(bp_rule) = config
+                .breakpoints
+                .iter()
+                .find(|r| r.matches(&final_method, &final_url, BreakpointPhase::Response))
+            {
+                let content_encoding = resp_headers
+                    .iter()
+                    .find(|h| h.name.eq_ignore_ascii_case("content-encoding"))
+                    .map(|h| h.value.as_str());
+                let decoded_resp = decode_preview(&resp_bytes, content_encoding);
+                if let Some(decision) = state
+                    .pause_at_breakpoint(PendingBreakpoint {
+                        id: 0,
+                        phase: BreakpointPhase::Response,
+                        client_ip: peer.client_ip.clone(),
+                        client_process: peer.client_process.clone(),
+                        method: final_method.clone(),
+                        url: final_url.clone(),
+                        status: Some(status_code),
+                        headers: resp_headers.clone(),
+                        body: decoded_resp,
+                        matched_rule: bp_rule.url_pattern.clone(),
+                        created_at_ms: started_at_ms,
+                    })
+                    .await
+                {
+                    match decision {
+                        BreakpointDecision::Continue {
+                            status,
+                            headers,
+                            body,
+                            ..
+                        } => {
+                            if let Some(s) = status {
+                                status_code = s;
+                            }
+                            resp_headers = headers;
+                            resp_headers
+                                .retain(|h| !h.name.eq_ignore_ascii_case("content-encoding"));
+                            resp_bytes = body.into_bytes();
+                            action = CaptureAction::Rewritten;
+                            rewrite_note =
+                                Some(format!("Breakpoint (Resp): {}", bp_rule.url_pattern));
+                        }
+                        BreakpointDecision::Abort => {
+                            let abort_body = b"Response aborted at Vela Breakpoint".to_vec();
+                            let abort_headers = vec![CaptureHeader {
+                                name: "content-type".into(),
+                                value: "text/plain; charset=utf-8".into(),
+                            }];
+                            state.record(CapturedExchange {
+                                id: 0,
+                                started_at_ms,
+                                local_time,
+                                client_ip: peer.client_ip,
+                                client_process: peer.client_process,
+                                method: final_method,
+                                scheme: "https".into(),
+                                host,
+                                path,
+                                url: final_url,
+                                status: Some(502),
+                                elapsed_ms: start.elapsed().as_millis() as u64,
+                                request_headers: req_headers,
+                                response_headers: resp_headers,
+                                response_trailers: resp_trailers,
+                                http_version: Some("HTTP/2".into()),
+                                request_body: decode_preview(&req_body_bytes, None),
+                                response_body: String::from_utf8_lossy(&abort_body).into_owned(),
+                                request_bytes: req_body_bytes.len(),
+                                response_bytes: abort_body.len(),
+                                action: CaptureAction::Dropped,
+                                protocol_tag: Some("H2".into()),
+                                note: Some("Aborted at response breakpoint".into()),
+                                ..CapturedExchange::default()
+                            });
+                            return build_h2_response(502, &abort_headers, abort_body, Vec::new());
+                        }
+                    }
+                }
+            }
+
+            let is_image = resp_headers.iter().any(|h| {
+                h.name.eq_ignore_ascii_case("content-type")
+                    && h.value.to_ascii_lowercase().starts_with("image/")
+            });
+            let is_sse = resp_headers.iter().any(|h| {
+                h.name.eq_ignore_ascii_case("content-type")
+                    && h.value.to_ascii_lowercase().contains("text/event-stream")
+            });
+            let response_image_base64 = if is_image && resp_bytes.len() <= MAX_CAPTURED_BODY_BYTES {
+                Some(encode_base64(&resp_bytes))
+            } else {
+                None
+            };
+            let content_encoding = resp_headers
+                .iter()
+                .find(|h| h.name.eq_ignore_ascii_case("content-encoding"))
+                .map(|h| h.value.as_str());
+            let decoded_req_payload = {
+                let req_meta = PayloadMeta::from_request(
+                    &final_method,
+                    &final_url,
+                    &host,
+                    &path,
+                    &req_headers,
+                );
+                state.plugins.decode_payload(&req_meta, &req_body_bytes)
+            };
+            let decoded_res_payload = if !is_image {
+                let res_meta = PayloadMeta::from_response(
+                    &final_method,
+                    &final_url,
+                    &host,
+                    &path,
+                    &resp_headers,
+                );
+                state.plugins.decode_payload(&res_meta, &resp_bytes)
+            } else {
+                None
+            };
+            let is_grpc = is_grpc_headers(&req_headers, &resp_headers, &resp_trailers);
+            let protocol_tag = decoded_res_payload
+                .as_ref()
+                .or(decoded_req_payload.as_ref())
+                .map(|d| d.protocol.clone())
+                .or_else(|| Some(if is_grpc { "gRPC" } else { "H2" }.into()));
+            let req_encoding = req_headers
+                .iter()
+                .find(|h| h.name.eq_ignore_ascii_case("content-encoding"))
+                .map(|h| h.value.as_str());
+            let request_body = if decoded_req_payload.is_some() {
+                format!(
+                    "<{} binary · {} bytes>",
+                    protocol_tag.as_deref().unwrap_or("protobuf"),
+                    req_body_bytes.len()
+                )
+            } else {
+                decode_preview(&req_body_bytes, req_encoding)
+            };
+            let response_body = if is_image {
+                format!("<image binary · {} bytes>", resp_bytes.len())
+            } else if decoded_res_payload.is_some() {
+                format!(
+                    "<{} binary · {} bytes>",
+                    protocol_tag.as_deref().unwrap_or("protobuf"),
+                    resp_bytes.len()
+                )
+            } else {
+                decode_preview(&resp_bytes, content_encoding)
+            };
+            let frames = if is_sse {
+                parse_sse_frames(&response_body)
+            } else {
+                Vec::new()
+            };
+            let response_for_client = build_h2_response(
+                status_code,
+                &resp_headers,
+                resp_bytes.clone(),
+                resp_trailers.clone(),
+            );
+            state.record(CapturedExchange {
+                id: 0,
+                started_at_ms,
+                local_time,
+                client_ip: peer.client_ip,
+                client_process: peer.client_process,
+                method: final_method,
+                scheme: "https".into(),
+                host,
+                path,
+                url: final_url.clone(),
+                status: Some(status_code),
+                elapsed_ms: start.elapsed().as_millis() as u64,
+                request_headers: req_headers,
+                response_headers: resp_headers,
+                response_trailers: resp_trailers,
+                http_version: Some("HTTP/2".into()),
+                request_body,
+                response_body,
+                request_bytes: req_body_bytes.len(),
+                response_bytes: resp_bytes.len(),
+                action,
+                stream_kind: if is_sse {
+                    StreamKind::Sse
+                } else {
+                    StreamKind::None
+                },
+                frames,
+                response_image_base64,
+                matched_rules,
+                original_url: (final_url != original_url_before).then_some(original_url_before),
+                original_request_body: original_req_body_opt,
+                original_response_body,
+                protocol_tag,
+                decoded_request_body: decoded_req_payload.as_ref().map(|d| d.pretty_text.clone()),
+                decoded_request_type: decoded_req_payload.and_then(|d| d.message_type),
+                decoded_response_body: decoded_res_payload.as_ref().map(|d| d.pretty_text.clone()),
+                decoded_response_type: decoded_res_payload.and_then(|d| d.message_type),
+                note: rewrite_note,
+            });
+            response_for_client
+        }
+        Err(err) => {
+            let msg = format!("Vela capture H2 upstream error: {err}").into_bytes();
+            let mut resp_headers = vec![CaptureHeader {
+                name: "content-type".into(),
+                value: "text/plain; charset=utf-8".into(),
+            }];
+            for (name, value) in extra_resp_headers {
+                upsert_header(&mut resp_headers, &name, &value);
+            }
+            state.record(CapturedExchange {
+                id: 0,
+                started_at_ms,
+                local_time,
+                client_ip: peer.client_ip,
+                client_process: peer.client_process,
+                method: final_method,
+                scheme: "https".into(),
+                host,
+                path,
+                url: final_url,
+                status: Some(502),
+                elapsed_ms: start.elapsed().as_millis() as u64,
+                request_headers: req_headers,
+                response_headers: resp_headers.clone(),
+                http_version: Some("HTTP/2".into()),
+                request_body: decode_preview(&req_body_bytes, None),
+                response_body: String::from_utf8_lossy(&msg).into_owned(),
+                request_bytes: req_body_bytes.len(),
+                response_bytes: msg.len(),
+                action,
+                matched_rules,
+                protocol_tag: Some("H2".into()),
+                note: rewrite_note.or(Some(err)),
+                ..CapturedExchange::default()
+            });
+            build_h2_response(502, &resp_headers, msg, Vec::new())
+        }
+    }
 }
 
 struct HttpExchangeInput<'a> {
@@ -814,6 +1962,7 @@ struct HttpExchangeInput<'a> {
     headers: Vec<CaptureHeader>,
     body: Vec<u8>,
     default_action: CaptureAction,
+    close_connection: bool,
 }
 
 async fn execute_http_exchange<S: AsyncWrite + Unpin>(
@@ -842,6 +1991,7 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                 }],
                 body,
                 0,
+                input.close_connection,
             )
             .await?;
             state.record(CapturedExchange {
@@ -933,6 +2083,7 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
             } else {
                 0
             },
+            input.close_connection,
         )
         .await?;
         let mock_note = format!(
@@ -1014,6 +2165,7 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
             } else {
                 0
             },
+            input.close_connection,
         )
         .await?;
         state.record(CapturedExchange {
@@ -1134,6 +2286,7 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                         }],
                         body,
                         0,
+                        input.close_connection,
                     )
                     .await?;
                     state.record(CapturedExchange {
@@ -1335,6 +2488,7 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                 let pre_resp_headers = resp_headers.clone();
                 let mut res_ctx = ResponseContext {
                     status: status_code,
+                    delay_ms: 0,
                     headers: resp_headers.clone(),
                     body: pre_plain_body.clone(),
                     hits: Vec::new(),
@@ -1346,6 +2500,9 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                     .is_ok()
                     && res_ctx.mutated
                 {
+                    if res_ctx.delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(res_ctx.delay_ms)).await;
+                    }
                     let body_changed = res_ctx.body != pre_plain_body;
                     status_code = res_ctx.status;
                     resp_headers = res_ctx.headers;
@@ -1437,6 +2594,7 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                                 }],
                                 body,
                                 0,
+                                input.close_connection,
                             )
                             .await?;
                             state.record(CapturedExchange {
@@ -1481,6 +2639,7 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                 } else {
                     0
                 },
+                input.close_connection,
             )
             .await?;
             let is_image = resp_headers.iter().any(|h| {
@@ -1548,6 +2707,8 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                 elapsed_ms: start.elapsed().as_millis() as u64,
                 request_headers: req_headers,
                 response_headers: resp_headers,
+                response_trailers: Vec::new(),
+                http_version: Some("HTTP/1.1".into()),
                 request_body,
                 response_body,
                 request_bytes: req_body_bytes.len(),
@@ -1578,7 +2739,8 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
             for (name, value) in extra_resp_headers {
                 upsert_header(&mut resp_headers, &name, &value);
             }
-            write_http_response(writer, 502, &resp_headers, &msg, 0).await?;
+            write_http_response(writer, 502, &resp_headers, &msg, 0, input.close_connection)
+                .await?;
             state.record(CapturedExchange {
                 id: 0,
                 started_at_ms,
@@ -2190,6 +3352,7 @@ async fn write_http_response<S: AsyncWrite + Unpin>(
     headers: &[CaptureHeader],
     body: &[u8],
     bandwidth_kbps: u64,
+    close_connection: bool,
 ) -> Result<(), VelaError> {
     let reason = match status {
         200 => "OK",
@@ -2217,6 +3380,9 @@ async fn write_http_response<S: AsyncWrite + Unpin>(
             continue;
         }
         head.push_str(&format!("{}: {}\r\n", header.name, header.value));
+    }
+    if close_connection {
+        head.push_str("Connection: close\r\n");
     }
     head.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
     writer
@@ -2273,7 +3439,7 @@ code{{background:#f3f4f6;padding:2px 6px;border-radius:4px;font-size:13px}}</sty
         name: "Content-Type".into(),
         value: "text/html; charset=utf-8".into(),
     }];
-    write_http_response(stream, 200, &headers, html.as_bytes(), 0).await
+    write_http_response(stream, 200, &headers, html.as_bytes(), 0, true).await
 }
 
 async fn serve_ca_cert(stream: &mut TcpStream, cert_pem: &str) -> Result<(), VelaError> {
@@ -2287,7 +3453,7 @@ async fn serve_ca_cert(stream: &mut TcpStream, cert_pem: &str) -> Result<(), Vel
             value: "attachment; filename=\"vela-root-ca.crt\"".into(),
         },
     ];
-    write_http_response(stream, 200, &headers, cert_pem.as_bytes(), 0).await
+    write_http_response(stream, 200, &headers, cert_pem.as_bytes(), 0, true).await
 }
 
 async fn serve_ca_cert_der(stream: &mut TcpStream, cert_pem: &str) -> Result<(), VelaError> {
@@ -2304,7 +3470,7 @@ async fn serve_ca_cert_der(stream: &mut TcpStream, cert_pem: &str) -> Result<(),
             value: "attachment; filename=\"vela-root-ca.cer\"".into(),
         },
     ];
-    write_http_response(stream, 200, &headers, &der, 0).await
+    write_http_response(stream, 200, &headers, &der, 0, true).await
 }
 
 fn upsert_header(headers: &mut Vec<CaptureHeader>, name: &str, value: &str) {
@@ -2603,6 +3769,294 @@ pub(super) async fn compose_exchange(
     Ok(recorded)
 }
 
+/// Invokes a native HTTP/2 unary gRPC call (supports both `https://` TLS+ALPN `h2` and `http://` h2c),
+/// encodes/decodes Protobuf payloads using compiled `.proto` schemas, preserves HTTP/2 response trailers
+/// (`grpc-status`, `grpc-message`), and records the exchange in Capture.
+pub(super) async fn invoke_grpc_client(
+    state: Arc<SharedState>,
+    req: GrpcClientRequest,
+) -> Result<CapturedExchange, VelaError> {
+    let endpoint = req.endpoint.trim().trim_end_matches('/').to_owned();
+    if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
+        return Err(VelaError::Configuration(
+            "gRPC endpoint must start with http:// or https://".into(),
+        ));
+    }
+    let raw_service = req.service.trim().trim_start_matches('/');
+    let raw_method = req.method.trim().trim_start_matches('/');
+    let (service, method) = if raw_method.is_empty()
+        && let Some((svc, m)) = raw_service.split_once('/')
+    {
+        (svc.trim().to_owned(), m.trim().to_owned())
+    } else {
+        (raw_service.to_owned(), raw_method.to_owned())
+    };
+    if service.is_empty() || method.is_empty() {
+        return Err(VelaError::Configuration(
+            "gRPC service and method must be non-empty".into(),
+        ));
+    }
+
+    let req_frame = state
+        .plugins
+        .encode_grpc_request(&service, &method, &req.body_json)?;
+    let full_path = format!("/{service}/{method}");
+    let full_url = format!("{endpoint}{full_path}");
+    let parsed = reqwest::Url::parse(&full_url)
+        .map_err(|e| VelaError::Configuration(format!("Invalid gRPC URL `{full_url}`: {e}")))?;
+    let scheme = parsed.scheme().to_owned();
+    let target_host = parsed
+        .host_str()
+        .ok_or_else(|| VelaError::Configuration("gRPC endpoint is missing a host".into()))?
+        .to_owned();
+    let target_port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| VelaError::Configuration("Unsupported gRPC endpoint scheme".into()))?;
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let authority = if target_port == default_port {
+        target_host.clone()
+    } else {
+        format!("{target_host}:{target_port}")
+    };
+
+    let mut req_headers = vec![
+        CaptureHeader {
+            name: "host".into(),
+            value: authority,
+        },
+        CaptureHeader {
+            name: "content-type".into(),
+            value: "application/grpc".into(),
+        },
+        CaptureHeader {
+            name: "te".into(),
+            value: "trailers".into(),
+        },
+    ];
+    for h in &req.headers {
+        let lower = h.name.trim().to_ascii_lowercase();
+        if lower.is_empty()
+            || matches!(
+                lower.as_str(),
+                "host"
+                    | "content-type"
+                    | "te"
+                    | "connection"
+                    | "keep-alive"
+                    | "proxy-connection"
+                    | "transfer-encoding"
+                    | "upgrade"
+                    | "content-length"
+            )
+        {
+            continue;
+        }
+        req_headers.push(CaptureHeader {
+            name: lower,
+            value: h.value.clone(),
+        });
+    }
+
+    let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(15_000).clamp(100, 120_000));
+    let start = Instant::now();
+    let (started_at_ms, local_time) = now_ms_and_hms();
+
+    let upstream = tokio::time::timeout(
+        timeout,
+        send_grpc_h2_request(
+            &state,
+            &parsed,
+            &target_host,
+            target_port,
+            &req_headers,
+            &req_frame,
+        ),
+    )
+    .await
+    .map_err(|_| {
+        VelaError::Unavailable(format!(
+            "gRPC call timed out after {}ms",
+            timeout.as_millis()
+        ))
+    })?
+    .map_err(VelaError::Unavailable)?;
+
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    let method_meta = state
+        .plugins
+        .list_grpc_methods()
+        .into_iter()
+        .find(|m| m.service == service && m.method == method);
+    let decoded_response_body = state
+        .plugins
+        .decode_grpc_response(&service, &method, &upstream.body)
+        .ok();
+    let pretty_req_json = {
+        let trimmed = req.body_json.trim();
+        let src = if trimmed.is_empty() { "{}" } else { trimmed };
+        serde_json::from_str::<serde_json::Value>(src)
+            .ok()
+            .and_then(|v| serde_json::to_string_pretty(&v).ok())
+            .unwrap_or_else(|| src.to_owned())
+    };
+    let grpc_status = upstream
+        .trailers
+        .iter()
+        .chain(upstream.headers.iter())
+        .find(|h| h.name.eq_ignore_ascii_case("grpc-status"))
+        .map(|h| h.value.as_str());
+    let grpc_message = upstream
+        .trailers
+        .iter()
+        .chain(upstream.headers.iter())
+        .find(|h| h.name.eq_ignore_ascii_case("grpc-message"))
+        .map(|h| h.value.as_str());
+    let note = match (grpc_status, grpc_message) {
+        (Some(code), Some(msg)) if !msg.is_empty() => Some(format!("gRPC status {code} ({msg})")),
+        (Some(code), _) => Some(format!("gRPC status {code}")),
+        _ => Some("Sent from Vela gRPC Client".into()),
+    };
+
+    let recorded = state.record(CapturedExchange {
+        id: 0,
+        started_at_ms,
+        local_time,
+        client_ip: "127.0.0.1".into(),
+        client_process: Some("Vela gRPC Client".into()),
+        method: "POST".into(),
+        scheme: scheme.clone(),
+        host: target_host,
+        path: full_path,
+        url: full_url,
+        status: Some(upstream.status),
+        elapsed_ms,
+        request_headers: req_headers,
+        response_headers: upstream.headers,
+        response_trailers: upstream.trailers,
+        http_version: Some("HTTP/2".into()),
+        request_body: format!("<gRPC binary · {} bytes>", req_frame.len()),
+        response_body: format!("<gRPC binary · {} bytes>", upstream.body.len()),
+        request_bytes: req_frame.len(),
+        response_bytes: upstream.body.len(),
+        action: if scheme == "https" {
+            CaptureAction::Mitm
+        } else {
+            CaptureAction::Passthrough
+        },
+        protocol_tag: Some("gRPC".into()),
+        decoded_request_body: Some(pretty_req_json),
+        decoded_request_type: method_meta.as_ref().map(|m| m.input_type.clone()),
+        decoded_response_body,
+        decoded_response_type: method_meta.map(|m| m.output_type),
+        note,
+        ..CapturedExchange::default()
+    });
+    Ok(recorded)
+}
+
+async fn send_grpc_h2_request(
+    state: &Arc<SharedState>,
+    parsed: &reqwest::Url,
+    target_host: &str,
+    target_port: u16,
+    headers: &[CaptureHeader],
+    req_frame: &[u8],
+) -> Result<UpstreamHttpResponse, String> {
+    let upstream_port = state.upstream_port.load(Ordering::Relaxed) as u16;
+    let tcp = if upstream_port != 0 {
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, upstream_port))
+            .await
+            .map_err(|e| format!("upstream proxy connect error: {e}"))?;
+        let connect_req = format!(
+            "CONNECT {target_host}:{target_port} HTTP/1.1\r\nHost: {target_host}:{target_port}\r\n\r\n"
+        );
+        s.write_all(connect_req.as_bytes())
+            .await
+            .map_err(|e| format!("upstream CONNECT write failed: {e}"))?;
+        let mut buf = [0u8; 1024];
+        let n = s
+            .read(&mut buf)
+            .await
+            .map_err(|e| format!("upstream CONNECT read failed: {e}"))?;
+        if !String::from_utf8_lossy(&buf[..n]).contains("200") {
+            return Err("upstream proxy rejected CONNECT tunnel".into());
+        }
+        s
+    } else {
+        let connect_host = target_host.trim_matches(['[', ']']);
+        TcpStream::connect((connect_host, target_port))
+            .await
+            .map_err(|e| format!("gRPC TCP connect failed: {e}"))?
+    };
+
+    let uri = Uri::try_from(parsed.as_str())
+        .map_err(|e| format!("invalid HTTP/2 URI `{}`: {e}", parsed.as_str()))?;
+    let mut req_builder = Request::builder().method(Method::POST).uri(uri);
+    for h in headers {
+        let lower = h.name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "host"
+                | "connection"
+                | "keep-alive"
+                | "proxy-connection"
+                | "transfer-encoding"
+                | "upgrade"
+                | "content-length"
+        ) {
+            continue;
+        }
+        if let (Ok(name), Ok(val)) = (
+            HeaderName::from_bytes(h.name.as_bytes()),
+            HeaderValue::from_str(&h.value),
+        ) {
+            req_builder = req_builder.header(name, val);
+        }
+    }
+    let h2_req = req_builder
+        .body(Full::new(Bytes::copy_from_slice(req_frame)))
+        .map_err(|e| format!("failed to build gRPC HTTP/2 request: {e}"))?;
+
+    if parsed.scheme() == "https" {
+        let client_cfg = state
+            .ca
+            .upstream_client_config()
+            .map_err(|e| format!("gRPC TLS config error: {e}"))?;
+        let server_name = ServerName::try_from(target_host.trim_matches(['[', ']']).to_owned())
+            .map_err(|_| format!("invalid TLS server name `{target_host}`"))?;
+        let tls = TlsConnector::from(client_cfg)
+            .connect(server_name, tcp)
+            .await
+            .map_err(|e| format!("gRPC TLS handshake failed: {e}"))?;
+        let (mut sender, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+            .handshake(TokioIo::new(tls))
+            .await
+            .map_err(|e| format!("gRPC HTTP/2 handshake failed: {e}"))?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let resp = sender
+            .send_request(h2_req)
+            .await
+            .map_err(|e| format!("gRPC HTTP/2 request failed: {e}"))?;
+        collect_hyper_response(resp).await
+    } else {
+        // Plaintext HTTP/2 prior knowledge (h2c) for local/internal gRPC endpoints.
+        let (mut sender, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+            .handshake(TokioIo::new(tcp))
+            .await
+            .map_err(|e| format!("gRPC h2c handshake failed: {e}"))?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let resp = sender
+            .send_request(h2_req)
+            .await
+            .map_err(|e| format!("gRPC h2c request failed: {e}"))?;
+        collect_hyper_response(resp).await
+    }
+}
+
 pub async fn list_booted_simulators() -> Vec<SimulatorDevice> {
     #[cfg(target_os = "macos")]
     {
@@ -2861,6 +4315,13 @@ pub(super) fn demo_snapshot(
                     value: "0".into(),
                 },
             ],
+            response_trailers: vec![
+                CaptureHeader {
+                    name: "grpc-status".into(),
+                    value: "0".into(),
+                },
+            ],
+            http_version: Some("HTTP/2".into()),
             request_body: "<gRPC binary · 18 bytes>".into(),
             response_body: "<gRPC binary · 46 bytes>".into(),
             request_bytes: 18,
@@ -3356,7 +4817,11 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let ca = CaAuthority::load_or_create(dir.path())?;
         assert!(ca.cert_pem.contains("BEGIN CERTIFICATE"));
-        let _server_cfg = ca.server_config_for("api.example.com")?;
+        let server_cfg = ca.server_config_for("api.example.com")?;
+        assert_eq!(
+            server_cfg.alpn_protocols,
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+        );
         // Reload from disk preserves fingerprint
         let reloaded = CaAuthority::load_or_create(dir.path())?;
         assert_eq!(ca.fingerprint, reloaded.fingerprint);

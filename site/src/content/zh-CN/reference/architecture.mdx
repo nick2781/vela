@@ -7,20 +7,20 @@ Vela 采用多 Crate Rust 工作区设计，并在 CI 中通过 `scripts/check-b
 
 ## GUI 与 CLI 统一 Runtime 架构
 
-桌面应用（`vela-app` + `vela-ui`）与命令行工具（`vela-cli`）共用**唯一一套运行时核心（`vela-runtime`）**：
+桌面应用（`vela-app` + `vela-ui`）与无头命令行 / MCP Server / 守护进程（`vela-cli`）共用**唯一一套运行时核心（`vela-runtime`）**：
 
 ```text
-  桌面端 GUI (vela-app / vela-ui)       CLI / AI Agent (vela-cli)
+  桌面端 GUI (vela-app / vela-ui)   CLI / MCP / Daemon (vela-cli)
                 │                                    │
-       进程内 RuntimeHandle                 vela-ctl.sock (Unix IPC)
+       进程内 RuntimeHandle         vela-ctl.sock (Unix IPC) / vela daemon
                 │                                    │
                 └──────────────► vela-runtime ◄──────┘
                                       │
           ┌───────────────────────────┼───────────────────────────┐
           ▼                           ▼                           ▼
     CaptureManager             PluginRegistry                路由控制引擎
-  (MITM / HTTP / WS /      (YAML Rules / Protobuf /      (策略分流 / TUN /
-   gRPC / Breakpoints)       External JSON-RPC)           系统代理 / DNS)
+  (MITM / H2 / gRPC /      (YAML Rules / Protobuf /      (策略分流 / TUN /
+   Client / Breakpoints)    External JSON-RPC)            系统代理 / DNS)
 ```
 
 - **零重复逻辑**：桌面端通过 `RuntimeHandle` 发送命令并订阅 `tokio::sync::watch` 快照；CLI 经 `vela-ctl.sock` 路由到**同一个 `RuntimeHandle`**，行为完全一致。
@@ -35,13 +35,13 @@ Vela 采用多 Crate Rust 工作区设计，并在 CI 中通过 `scripts/check-b
 | `vela-config` | 内核（无 UI） | 原子化配置仓库、YAML 合并与覆写流水线、隔离数据目录 |
 | `vela-platform` | 内核（无 UI） | macOS / Windows 系统代理接管与恢复、忽略列表、网络环境探测 |
 | `vela-service` | 内核（无 UI） | 受管路由进程生命周期、特权 TUN 服务集成、内核更新 |
-| `vela-mihomo` | 内核（无 UI） | 控制器 HTTP/WebSocket 客户端与数据流解码 |
-| `vela-runtime` | 运行时（无 UI） | 统一异步运行时、`CaptureManager` MITM 代理、本地 Unix IPC 服务 |
-| `vela-cli` | 接口（无 UI） | 轻量原生 CLI 二进制，经 IPC 驱动 `vela-runtime` |
+| 路由控制器客户端 | 内核（无 UI） | 控制器 HTTP/WebSocket 客户端与数据流解码 |
+| `vela-runtime` | 运行时（无 UI） | 统一异步运行时、`CaptureManager` HTTP/1.1 & HTTP/2 MITM 代理、HTTP/gRPC 客户端、本地 Unix IPC 服务 |
+| `vela-cli` | 接口（无 UI） | 轻量原生 CLI、无头守护进程 `vela daemon` 与 stdio `vela mcp` 服务，经 IPC 驱动 `vela-runtime` |
 | `vela-ui` | 接口（GPUI） | 原生 macOS GPUI 界面、主题系统与双语国际化，严格无 I/O |
 | `vela-app` | 应用壳 | 桌面端入口、窗口管理、菜单栏托盘与内嵌运行时启动 |
 
 ## 依赖边界约束
 
-1. 所有核心与运行时 Crate（`vela-domain`、`vela-plugin`、`vela-config`、`vela-platform`、`vela-service`、`vela-mihomo`、`vela-runtime`）严禁依赖 `gpui` 或 `gpui-kit`。
+1. 所有六个无 UI 核心 Crate（`vela-domain`、`vela-plugin`、`vela-config`、`vela-platform`、`vela-service` 及路由控制器客户端）与 `vela-runtime` 严禁依赖 `gpui` 或 `gpui-kit`。
 2. `vela-ui` 仅允许依赖 `vela-domain`、`vela-runtime` 与 `gpui-kit`，所有文件、网络和进程 I/O 均收口在 `vela-runtime` 内。

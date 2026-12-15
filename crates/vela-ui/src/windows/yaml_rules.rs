@@ -1,6 +1,6 @@
 use super::{column, data_text, muted, row};
 use crate::{
-    i18n::Locale,
+    i18n::{Locale, Text, t},
     stores::AppStores,
     tokens::{height, radius, text},
 };
@@ -10,6 +10,7 @@ use gpui_kit::{
         ActiveTheme, Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
         input::{Editor, EditorState, Input, InputState},
+        menu::{DropdownMenu, PopupMenuItem},
         resizable::{h_resizable, resizable_panel},
         switch::Switch,
     },
@@ -36,6 +37,33 @@ rules:
         vela_patched: true
         feature_flags:
           dark_mode: true
+"#;
+
+const MAP_LOCAL_DELAY_YAML_RULE_PACK: &str = r#"version: 1
+name: map-local-latency-demo
+description: Serve a local fixture with simulated latency & response delay
+enabled: true
+priority: 40
+rules:
+  - id: map-local-feature-flags
+    match:
+      method: GET
+      url: "*api.example.com/v1/feature-flags*"
+    map_local:
+      path: "./fixtures/feature-flags.json"
+      status: 200
+      content_type: "application/json"
+      delay_ms: 350
+      headers:
+        X-Vela-Map-Local: "1"
+  - id: slow-checkout-response
+    match:
+      method: POST
+      url: "*api.example.com/v1/checkout*"
+    response:
+      delay_ms: 800
+      set_headers:
+        X-Vela-Latency: "800ms"
 "#;
 
 pub(super) struct YamlRulesView {
@@ -156,15 +184,17 @@ impl YamlRulesView {
         cx.notify();
     }
 
-    fn new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn load_template(&mut self, yaml: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_pack = None;
         self.test_result = None;
         if let Some(editor) = self.yaml_editor.clone() {
-            editor.update(cx, |ed, cx| {
-                ed.set_value(DEFAULT_YAML_RULE_PACK.to_owned(), window, cx)
-            });
+            editor.update(cx, |ed, cx| ed.set_value(yaml.to_owned(), window, cx));
         }
         cx.notify();
+    }
+
+    fn new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_template(DEFAULT_YAML_RULE_PACK, window, cx);
     }
 
     fn validate_yaml(&mut self, cx: &mut Context<Self>) {
@@ -361,7 +391,8 @@ impl Render for YamlRulesView {
         self.ensure_inputs(window, cx);
         self.consume_pending_draft(window, cx);
 
-        let is_zh = matches!(self.stores.locale(cx), Locale::ZhCn);
+        let locale = self.stores.locale(cx);
+        let is_zh = matches!(locale, Locale::ZhCn);
         let capture = self.stores.capture.read(cx).0.clone();
         let plugins_snap = self.stores.settings.read(cx).snapshot.plugins.clone();
         let yaml_plugin_enabled = plugins_snap.is_enabled(vela_domain::PLUGIN_YAML_RULES);
@@ -1005,17 +1036,49 @@ impl Render for YamlRulesView {
                         row()
                             .flex_none()
                             .gap_1p5()
-                            .child(
+                            .child({
+                                let weak_tpl = cx.weak_entity();
                                 Button::new("yaml-btn-template")
                                     .small()
                                     .outline()
                                     .h(height::CONTROL_SM)
                                     .rounded(radius::CONTROL)
-                                    .label(if is_zh { "模板" } else { "Template" })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.new_draft(window, cx);
-                                    })),
-                            )
+                                    .label(t(locale, Text::TemplatesLabel))
+                                    .dropdown_menu(move |menu, _, _| {
+                                        let w_default = weak_tpl.clone();
+                                        let w_map = weak_tpl.clone();
+                                        menu.item(
+                                            PopupMenuItem::new(t(
+                                                locale,
+                                                Text::TemplateHeaderPatch,
+                                            ))
+                                            .on_click(move |_, window, cx| {
+                                                let _ = w_default.update(cx, |this, cx| {
+                                                    this.load_template(
+                                                        DEFAULT_YAML_RULE_PACK,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new(t(
+                                                locale,
+                                                Text::TemplateMapLocalDelay,
+                                            ))
+                                            .on_click(move |_, window, cx| {
+                                                let _ = w_map.update(cx, |this, cx| {
+                                                    this.load_template(
+                                                        MAP_LOCAL_DELAY_YAML_RULE_PACK,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                        )
+                                    })
+                            })
                             .child(
                                 Button::new("yaml-btn-validate")
                                     .small()
@@ -1125,5 +1188,24 @@ impl Render for YamlRulesView {
                 )
                 .child(resizable_panel().child(right_pane)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFAULT_YAML_RULE_PACK, MAP_LOCAL_DELAY_YAML_RULE_PACK};
+
+    #[test]
+    fn yaml_templates_are_valid_rule_packs() -> Result<(), String> {
+        let default_pack = vela_runtime::validate_rule_pack_yaml(DEFAULT_YAML_RULE_PACK)
+            .map_err(|e| format!("default template invalid: {e}"))?;
+        assert_eq!(default_pack.name, "api-rewrite-demo");
+        assert_eq!(default_pack.rules.len(), 1);
+
+        let map_pack = vela_runtime::validate_rule_pack_yaml(MAP_LOCAL_DELAY_YAML_RULE_PACK)
+            .map_err(|e| format!("map_local + delay_ms template invalid: {e}"))?;
+        assert_eq!(map_pack.name, "map-local-latency-demo");
+        assert_eq!(map_pack.rules.len(), 2);
+        Ok(())
     }
 }

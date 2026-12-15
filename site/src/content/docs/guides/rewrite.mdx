@@ -1,6 +1,6 @@
 ---
 title: Declarative YAML Rewrite and Mock
-description: Configure automated request/response rewrites, JSON and binary Protobuf patches, short-circuit Map Local mocks, and TTL-expiring Agent rule packs.
+description: Configure automated request/response rewrites, Map Local file serving, latency injection with delay_ms, JSON and binary Protobuf patches, and TTL-expiring Agent rule packs.
 ---
 
 Vela's **Rewrite** engine (`vela.rules.yaml` plugin) uses declarative YAML Rule Packs stored under `~/.vela/rules.d/*.yaml` plus in-memory ephemeral packs with automatic TTL expiration.
@@ -12,7 +12,7 @@ Vela's **Rewrite** engine (`vela.rules.yaml` plugin) uses declarative YAML Rule 
 ```yaml
 version: 1
 name: checkout-debug
-description: Inject canary header, patch gRPC Protobuf response, and mock feature flags
+description: Inject canary header, patch gRPC Protobuf response, mock local fixtures, and simulate latency
 enabled: true
 priority: 10
 rules:
@@ -33,11 +33,24 @@ rules:
     match:
       path: "*/user.v1.UserService/GetProfile*"
     response:
+      delay_ms: 150
       set_headers:
         X-Vela-Patched: "grpc-vip"
       json_patch:
         isVip: true
         quota: 9999
+
+  - id: map-local-config
+    enabled: true
+    match:
+      method: GET
+      path: "/v1/app-config.json"
+    map_local:
+      path: "~/fixtures/app-config.json"
+      status: 200
+      delay_ms: 80
+      headers:
+        X-Served-By: "vela-map-local"
 
   - id: mock-flags
     enabled: true
@@ -46,10 +59,46 @@ rules:
       path: "/v1/feature-flags"
     mock:
       status: 200
+      delay_ms: 50
       headers:
         Content-Type: "application/json"
       body: '{"beta":true,"darkMode":true}'
 ```
+
+## Map Local and Latency Injection
+
+Vela supports first-class local file mocking (`map_local`) and deterministic latency simulation (`delay_ms`) across HTTP/1.1, HTTP/2, and gRPC rules:
+
+### `map_local` Fields
+
+| Field | Required | Default | Description |
+| --- | --- | --- | --- |
+| `path` (alias: `file`) | Yes | — | Local file path (absolute, `~/...`, or relative to the rule pack directory). |
+| `status` | No | `200` | HTTP status code returned to the client. |
+| `content_type` | No | Auto-detected | MIME type override. When omitted, Vela safely infers `Content-Type` from the file extension (falling back to `application/octet-stream`). |
+| `delay_ms` | No | `0` | Artificial latency in milliseconds injected before sending the local file response. |
+| `headers` | No | `{}` | Additional HTTP response headers merged into the response. |
+
+You can also serve a local fixture file directly from a `mock` block via `file` (or `body_file`):
+
+```yaml
+- id: mock-fixture-file
+  enabled: true
+  match:
+    path: "/assets/banner.svg"
+  mock:
+    status: 200
+    file: "./fixtures/banner.svg"
+    delay_ms: 120
+```
+
+### Latency Injection (`delay_ms`)
+
+Add `delay_ms: <milliseconds>` to any `map_local`, `mock`, or `response` action to reproduce slow backends, loading states, race conditions, or client timeout handling without touching upstream services:
+
+- **`map_local.delay_ms`**: Delays returning the mapped local file.
+- **`mock.delay_ms`**: Delays returning an inline or file-backed short-circuit mock response.
+- **`response.delay_ms`**: Delays forwarding an upstream response back to the client (accumulates cleanly when multiple response rules match).
 
 ## Matcher Fields
 
@@ -66,8 +115,8 @@ All fields inside `match` are optional and combined with logical AND:
 ## Mutation Pipeline Order
 
 1. **Request rewrite** (`request`): Mutates headers (`set_headers`, `del_headers`), performs regex/text `body_replace`, applies `json_patch`, or replaces the body (`set_body`) before forwarding upstream.
-2. **Short-circuit mock** (`mock`): If matched, Vela immediately returns the configured `status`, `headers`, and `body` without contacting the upstream server.
-3. **Response rewrite** (`response`): Modifies upstream status (`set_status`), headers, text body, or applies RFC 7396 `json_patch`.
+2. **Short-circuit Map Local / Mock** (`map_local`, `mock`): If matched, Vela immediately serves the local file or configured `status`, `headers`, and `body` (after any configured `delay_ms`) without contacting the upstream server.
+3. **Response rewrite** (`response`): Modifies upstream status (`set_status`), headers, text body, applies RFC 7396 `json_patch`, and waits for `delay_ms` before delivering the response to the client.
 
 ### Automatic Protobuf Binary Patching
 
@@ -81,7 +130,7 @@ When a response is a decoded `gRPC` or `HTTP+Protobuf` payload (see [Protobuf & 
 ## Persistent vs Ephemeral Packs
 
 - **Persistent Packs**: Saved as `~/.vela/rules.d/<name>.yaml` and reloaded across restarts.
-- **Ephemeral Agent Packs**: Applied with `--ephemeral --ttl <duration>` (e.g., `15m`, `1h`, `300s`). They stay in memory only, expire automatically, and can be cleared at once with `vela rules clear-ephemeral`.
+- **Ephemeral Agent Packs**: Applied with `--ephemeral --ttl <duration>` (e.g., `15m`, `1h`, `300s`), or via the `vela_rule_apply_ttl` MCP tool. They stay in memory only, expire automatically, and can be cleared at once with `vela rules clear-ephemeral`.
 
 ```bash
 vela rules validate ./mock.yaml --json

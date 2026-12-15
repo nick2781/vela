@@ -2,6 +2,7 @@ mod activity;
 mod app_info;
 mod appearance;
 mod capture;
+mod capture_helpers;
 mod dashboard;
 mod egress;
 mod history;

@@ -1,0 +1,9 @@
+id = "ext.jwt-inspector"
+name = "JWT Token Inspector"
+version = "1.2.0"
+description = "Detects JWT tokens in JSON, text, or Bearer payloads and decodes headers, claims, human-readable exp/iat timestamps, and expiration status without verifying signatures."
+command = "python3"
+args = ["main.py"]
+hooks = ["decode_payload"]
+content_types = ["application/json", "text/plain", "application/jwt", "application/x-www-form-urlencoded"]
+timeout_ms = 2000

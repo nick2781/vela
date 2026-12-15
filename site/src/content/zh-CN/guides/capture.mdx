@@ -1,42 +1,72 @@
 ---
 title: 抓包与 MITM
-description: 使用统一正则过滤栏、独立协议列、断点、限速、重放与移动端证书配置调试 HTTPS、gRPC、Protobuf、GraphQL、SSE 和 WebSocket 流量。
+description: 使用原生 HTTP/2 与 gRPC Trailers MITM、全文正文与正则过滤、SSE/LLM 帧检视、断点、限速、重放与移动端证书配置调试网络流量。
 ---
 
 **抓包** 页面提供宽敞的流量分析工作区，支持上下分栏（默认）与左右分栏自由切换、独立的 `Protocol` 协议列，以及一体化的请求/响应详情检视器。
 
 ![Vela 抓包深色主题](/assets/capture-dark.png)
 
-## 统一过滤与正则搜索
+## 原生 HTTP/2 与 gRPC MITM 抓包
 
-过滤栏支持结构化语法与原生正则表达式（点击 `.*` 按钮或在 CLI 中传入 `--regex`）：
+Vela 的纯 Rust MITM 代理在签发的叶子 TLS 证书上同时通告 ALPN `h2` 与 `http/1.1`，在完全保持 HTTP/1.1、WebSocket 与 SSE 抓包路径的同时，提供完整的 HTTP/2 与 gRPC 可见性：
+
+- **ALPN `h2` 协商与透传**：客户端协商为 HTTP/2 后，代理端到端通过 HTTP/2 与上游通信（若上游仅支持 HTTP/1.1 则自动回退），并在 `Protocol` 列标记 `H2` 或 `gRPC`。
+- **完整保留 HTTP/2 Trailers**：响应体结束后发送的尾随头（特别是 `grpc-status` 与 `grpc-message`）会被完整记录到 `response_trailers` 中，并在抓包详情与 CLI JSON 输出中直接呈现。
+- **全管线一致能力**：声明式 YAML 请求改写、`map_local`、Mock、响应改写（含 `delay_ms` 延迟注入）与内置纯 Rust Protobuf/gRPC 解码器对 HTTP/2 与 gRPC 请求完全生效。
+
+## 结构化过滤 DSL、列排序与全文正文检索
+
+过滤栏支持可组合的结构化过滤 DSL、原生正则表达式（点击 `.*` 按钮或在 CLI 中传入 `--regex`）、取反条件（`!`），以及一键开启 **全文（Body）** 开关同时检索请求正文、响应正文与解码后的 Protobuf/插件载荷：
 
 | 过滤条件 | 含义 | 示例 |
 | --- | --- | --- |
-| `host:` | 匹配请求域名 | `host:api.example.com` |
+| `host:` | 匹配请求域名（支持通配符） | `host:*.openai.com` |
 | `path:` | 匹配请求路径 | `path:/v1/checkout` |
 | `method:` | 匹配 HTTP 方法 | `method:POST` |
-| `status:` | 精确状态码或状态段 | `status:5xx`、`status:200` |
-| `proto:` | 协议标签 | `proto:grpc`、`proto:graphql`、`proto:sse`、`proto:ws` |
+| `status:` | 精确状态码、状态段或数值比较 | `status:200`、`status:5xx`、`status:>=400` |
+| `protocol:` / `proto:` | 协议标签 | `protocol:grpc`、`proto:h2`、`proto:graphql`、`proto:sse`、`proto:ws` |
+| `duration:` | 响应耗时阈值（支持 `ms` / `s`） | `duration:>500ms` |
+| `has:` | 按管线命中元数据过滤 | `has:rewrite`、`has:mock` |
 | `rule:` | 命中的 YAML 规则包或规则 ID | `rule:checkout-debug` |
 | `body:` | 正文子串或 `/正则/` | `body:/"quota":\s*9999/` |
 | `process:` | 客户端进程名 | `process:Safari` |
+| `!<条件>` | 对任意过滤条件取反 | `!host:telemetry.*`、`!status:200` |
 
-CLI 使用完全一致的查询语法：
+点击抓包表格中的 **`Status`**、**`Size`**、**`Duration`** 或 **`URL`** 列头，即可在升序、降序与默认时间序之间切换排序。
+
+在 CLI 中可使用一致的查询语法与重放断言：
 
 ```bash
 vela capture list --query "host:rpc.example.test proto:grpc status:200" --json
 vela capture watch --protocol grpc --body-regex "vip|quota" --json
 vela capture wait --query "method:POST path:/v1/checkout" --timeout 30 --json
+vela capture replay 1 --assert "status=200" --assert "max_ms=500" --assert "json.isVip=true" --json
 ```
 
-## 详情检视与操作
+## 内置 HTTP 与 gRPC 客户端
 
-- **重放与构造请求**：一键重放任意历史请求，或自由构造新的 HTTP / HTTPS 请求直发观测。
+打开 **抓包 → 客户端（Client）**，无需离开 Vela 即可直接调试 HTTP/HTTPS 与原生 HTTP/2 gRPC 接口（每次调用都会自动写入抓包列表，便于留档与 Diff）：
+
+- **HTTP 模式**：选择方法（`GET`/`POST`/`PUT`/`PATCH`/`DELETE`）、填写 URL、请求头与 Body，发送后即时呈现状态码、耗时、体积、响应头及可折叠 JSON 树 / 原始正文。
+- **gRPC 模式**：输入 `https://`（TLS + ALPN `h2`）或 `http://`（h2c）端点，从已加载 `.proto` 自动发现的 Service / Method 下拉列表中选择接口并自动生成请求 JSON 骨架，附带自定义 Metadata 后发送，查看 `grpc-status`、`grpc-message`、Trailers、耗时与自动解码的 JSON 树响应。
+- **在客户端中打开**：在 **请求列表** 右键任意 HTTP 或 gRPC 记录并选择 **在客户端中打开**，即可预填全部参数跳转至 **客户端** 页签。
+- **CLI 与 MCP 对等能力**：终端与 CI 可直接执行 `vela call http`、`vela call grpc` 与 `vela call grpc-methods`；AI 编程助手可调用 MCP 工具 `vela_client_http` 与 `vela_client_grpc`。
+
+## `.vela` 会话归档与连接列表一键联动
+
+- **无损 `.vela` 会话归档**：在抓包工具栏点击 **保存 `.vela`** / **打开 `.vela`**（或使用 `vela capture export-session trace.vela` / `vela capture import-session trace.vela`），以带版本号的归档完整保留 SSE/WebSocket `frames`、HTTP/2 `response_trailers`、`http_version`、解码正文与 YAML 规则追踪记录。
+- **连接列表一键加入 MITM**：在 **连接（Connections）** 列表右键任意活跃或历史连接，点击 **加入 MITM 抓包**，即可一步将该域名加入 MITM 白名单并确保抓包与 MITM 已启用。
+
+## 流式帧、LLM SSE 对话视图与详情操作
+
+- **SSE / WebSocket 帧时间线与 LLM 视图**：逐帧展示 `text/event-stream` 与 WebSocket 报文（序号、事件类型/方向、时间戳与载荷预览）；对于 OpenAI、Anthropic、Gemini 流式响应，可切换至 **LLM Transcript** 聚合视图，直接查看模型、完整回复文本、工具调用与 Token 用量。
+- **键盘导航与右键菜单**：支持上下方向键快速浏览抓包列表；右键任意记录可直接执行 **在客户端中打开**、**加入 MITM 域名**、**生成 YAML 改写规则**、**重放**、**复制 URL** 或 **复制为 cURL**。
+- **重放与断言**：在界面一键重放历史请求，或在 CI 中通过 `vela capture replay <id> --assert ...` 校验状态码、耗时、响应头、正文文本与 JSON/Protobuf 字段。
 - **一键生成 YAML 规则**：点击详情栏 **YAML Rule**（或运行 `vela rules from-capture <id>`）自动生成针对当前接口的 YAML 规则草稿。
 - **Before / After 对比**：当规则或插件修改了请求/响应（包含解码后的 Protobuf JSON）时，可一键对比改写前后差异（CLI：`vela capture show <id> --diff`）。
 - **代码导出与脱敏诊断包**：支持复制为 `cURL`、`fetch`、`Python`、原始 HTTP，或导出自动脱敏的诊断包（`vela capture bundle <id> --json`）。
-- **HAR 1.2**：支持导入导出标准 `.har` 抓包归档文件。
+- **HAR 1.2**：支持标准 `.har` 归档与无损 `.vela` 会话归档互为补充。
 
 ## 手机与 iOS 模拟器调试
 

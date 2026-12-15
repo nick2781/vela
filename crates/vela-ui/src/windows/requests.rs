@@ -459,11 +459,13 @@ impl Render for RequestsView {
         let rail = (!self.dashboard && self.show_facets)
             .then(|| browser::facets(self, snapshot.clone(), total, locale, cx));
         let owner = cx.entity().downgrade();
+        let stores_for_rows = self.stores.clone();
         let dashboard = self.dashboard;
         let detailed_columns = DetailedColumns::new(&self.columns);
         let list = container_query(move |size, _, cx| {
             let columns = Columns::new(size.width);
             let detailed = detailed_columns.clone();
+            let stores_list = stores_for_rows.clone();
             let header_el = if dashboard {
                 detailed.header(owner.clone(), locale, cx)
             } else {
@@ -512,7 +514,8 @@ impl Render for RequestsView {
                             } else {
                                 columns.connection(connection, index, selected, closed, cx)
                             };
-                            item.cursor_pointer()
+                            let row_el = item
+                                .cursor_pointer()
                                 .when(!dashboard, |item| {
                                     item.hover(
                                         move |row| {
@@ -527,7 +530,14 @@ impl Render for RequestsView {
                                         cx.notify();
                                     });
                                 })
-                                .test_support()
+                                .test_support();
+                            browser::with_connection_context_menu(
+                                row_el,
+                                connection.host.clone(),
+                                connection.address(),
+                                stores_list.clone(),
+                                locale,
+                            )
                         })
                         .collect::<Vec<_>>()
                 })

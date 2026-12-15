@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use tokio::sync::watch;
 use vela_domain::{
     AppCommand, BreakpointDecision, BreakpointRule, CaptureHeader, ComposeRequest, DnsRecordType,
-    MockRule, OutboundMode, ResolverCache, ThrottleConfig, ThrottlePreset, VelaError,
-    build_incident_bundle, diff_exchanges, export_har,
+    GrpcClientRequest, MockRule, OutboundMode, ResolverCache, ThrottleConfig, ThrottlePreset,
+    VelaError, build_incident_bundle, diff_exchanges, export_har, export_session,
 };
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -109,31 +109,68 @@ name: vela
 description: Control Vela network proxy, inspect live HTTPS/SSE/WebSocket captures, compose & replay requests, diff responses, manage mocks/rules/DNS, and run network diagnostics using the `vela` CLI.
 ---
 
-# Vela CLI Skill
+# Vela CLI & MCP Skill
 
-Use the `vela` CLI with `--json` to inspect live traffic and control the running Vela desktop app over its private local socket (`vela-ctl.sock`).
+Use Vela either as a **native stdio MCP server (`vela mcp`)** or via the **`vela` CLI (`--json`)** to inspect live HTTPS/gRPC/SSE/WebSocket traffic, apply temporary YAML Rewrite/Mock rules, decode Protobuf payloads, and control the running Vela desktop app over its private local socket (`vela-ctl.sock`).
 
-## Core Commands
+## Native MCP Server (`vela mcp`)
 
-- **Health check & environment diagnostics**:
+Vela ships a zero-config JSON-RPC 2.0 stdio MCP server (`protocolVersion: "2024-11-05"`). Add it to Claude Code, Cursor, or Antigravity:
+
+```json
+{
+  "mcpServers": {
+    "vela": {
+      "command": "vela",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Exposed MCP tools:
+- `vela_status` — Runtime status, routing mode, ports, proxy/TUN/capture state
+- `vela_capture_list` — List captured exchanges (`host`, `method`, `status`, `protocol`, `body_query`, `limit`)
+- `vela_capture_inspect` — Full request/response headers, bodies, decoded Protobuf/plugin payloads, and WS/SSE frames by `id`
+- `vela_capture_replay` — Replay a captured exchange by `id`
+- `vela_rule_apply_ttl` — Validate and apply an ephemeral YAML Rewrite/Mock rule pack with `ttl` (default `15m`)
+- `vela_rule_list` — List active YAML rule packs
+- `vela_rule_clear_ephemeral` — Remove all ephemeral agent rule packs
+- `vela_proto_decode` — Decode base64 Protobuf/gRPC payload using a configured message type
+- `vela_route_check` — Run connectivity / egress probe (optional `url` or `proxy`)
+- `vela_client_http` — Send an HTTP/HTTPS request through Vela (recorded in Capture)
+- `vela_client_grpc` — Send a native HTTP/2 gRPC unary request using loaded `.proto` schemas
+
+## Core CLI Commands
+
+- **Headless Daemon & Health Diagnostics**:
+  - `vela daemon --capture-port 9098 --mitm` (run Capture Proxy, IPC, YAML Rules & Plugins headlessly; add `--no-capture` for IPC-only, `--json` for machine-readable ready banner)
   - `vela doctor --json`
   - `vela status --json`
 
+- **Built-in HTTP & gRPC Client (`vela call`)**:
+  - `vela call http POST https://api.example.com/v1/test -H "Content-Type: application/json" -d '{"ok":true}' --json` (supports `-d @payload.json`)
+  - `vela call grpc https://rpc.example.test user.v1.UserService/GetProfile -H "authorization: Bearer token" -d '{"userId":"u_1"}' --json`
+  - `vela call grpc-methods --json` (list loaded `.proto` gRPC services, methods & sample JSON)
+
 - **Capture & HTTPS / gRPC / Protobuf / SSE / WebSocket Debugging**:
   - Start / stop capture: `vela capture on --takeover --json` / `vela capture off`
-  - Unified filter bar (`--query`, `--regex`, `--protocol`, `--rule`, `--body-regex`) works on `list`, `watch`, and `wait`:
+  - Unified filter bar (`--query`, `--regex`, `--protocol`, `--rule`, `--body-query`, `--body-regex`) works on `list`, `watch`, and `wait`:
     - `vela capture list --query "host:rpc.example.test proto:grpc status:200" --json`
+    - `vela capture list --body-query "checkout" --json`
     - `vela capture watch --protocol grpc --body-regex "vip|quota" --json`
     - `vela capture wait --query "method:POST path:/v1/checkout" --timeout 30 --json`
   - Export redacted incident bundle (headers/tokens masked + DNS + matched rule): `vela capture bundle <id> --json`
   - Interactive breakpoints: `vela capture breakpoint list|add|remove|pending|resume|abort`
-  - Import HAR 1.2 file into capture view: `vela capture import <file.har> --json`
+  - Export/import HAR 1.2 or full `.vela` capture session archives (preserving frames, trailers & decoded bodies):
+    - `vela capture export <file.har>` / `vela capture import <file.har> --json`
+    - `vela capture export-session <session.vela> --json` / `vela capture import-session <session.vela> --json`
   - Inspect headers, body, decoded Protobuf/gRPC, cURL/Fetch/Python, raw HTTP, or before/after rewrite diff:
     - `vela capture show <id> --json`
     - `vela capture show <id> --format curl|fetch|python|raw|decoded`
     - `vela capture show <id> --diff`
-  - Replay or compose modified requests:
-    - `vela capture replay <id> --json`
+  - Replay with CI assertions or compose modified requests:
+    - `vela capture replay <id> --assert status=200 --assert max_ms=500 --assert json.ok=true --json`
     - `vela capture compose --method POST --url https://api.example.com/v1/test -H "Content-Type: application/json" --body '{"ok":true}' --json`
   - Diff two captured requests (headers + JSON body paths): `vela capture diff <id_a> <id_b> --json`
   - Manage Map Local mocks & MITM hosts:
@@ -665,6 +702,47 @@ fn matches_status_filter(status: Option<u16>, filter: &str) -> bool {
     filter.parse::<u16>().is_ok_and(|exact| code == exact)
 }
 
+enum BodyQueryMatcher {
+    Substring(String),
+    Regex(regex::Regex),
+}
+
+impl BodyQueryMatcher {
+    fn parse(raw: &str, regex_mode: bool) -> Result<Self, VelaError> {
+        let trimmed = raw.trim();
+        let regex_literal =
+            if trimmed.len() >= 3 && trimmed.starts_with('/') && trimmed.ends_with("/i") {
+                Some(&trimmed[1..trimmed.len() - 2])
+            } else if trimmed.len() >= 2 && trimmed.starts_with('/') && trimmed.ends_with('/') {
+                Some(&trimmed[1..trimmed.len() - 1])
+            } else {
+                None
+            };
+        if let Some(inner) = regex_literal {
+            let re = regex::RegexBuilder::new(inner)
+                .case_insensitive(true)
+                .build()
+                .map_err(|e| VelaError::Configuration(format!("invalid body_query regex: {e}")))?;
+            return Ok(Self::Regex(re));
+        }
+        if regex_mode {
+            let re = regex::RegexBuilder::new(trimmed)
+                .case_insensitive(true)
+                .build()
+                .map_err(|e| VelaError::Configuration(format!("invalid body_query regex: {e}")))?;
+            return Ok(Self::Regex(re));
+        }
+        Ok(Self::Substring(trimmed.to_lowercase()))
+    }
+
+    fn matches(&self, text: &str) -> bool {
+        match self {
+            Self::Substring(needle) => text.to_lowercase().contains(needle),
+            Self::Regex(re) => re.is_match(text),
+        }
+    }
+}
+
 struct CaptureFilterSpec {
     host: Option<String>,
     path: Option<String>,
@@ -679,6 +757,7 @@ struct CaptureFilterSpec {
     protocol: Option<String>,
     rule: Option<String>,
     body_regex: Option<regex::Regex>,
+    body_query: Option<BodyQueryMatcher>,
 }
 
 impl CaptureFilterSpec {
@@ -708,6 +787,15 @@ impl CaptureFilterSpec {
                 regex::Regex::new(pattern)
                     .map_err(|e| VelaError::Configuration(format!("invalid body_regex: {e}")))?,
             ),
+            None => None,
+        };
+        let body_query = match params
+            .get("body_query")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => Some(BodyQueryMatcher::parse(raw, regex_mode)?),
             None => None,
         };
         Ok(Self {
@@ -759,6 +847,7 @@ impl CaptureFilterSpec {
                 .filter(|s| !s.is_empty())
                 .map(str::to_ascii_lowercase),
             body_regex,
+            body_query,
         })
     }
 
@@ -834,6 +923,21 @@ impl CaptureFilterSpec {
                     .decoded_response_body
                     .as_deref()
                     .is_some_and(|b| re.is_match(b));
+            if !hit {
+                return false;
+            }
+        }
+        if let Some(bq) = &self.body_query {
+            let hit = bq.matches(&ex.request_body)
+                || bq.matches(&ex.response_body)
+                || ex
+                    .decoded_request_body
+                    .as_deref()
+                    .is_some_and(|b| bq.matches(b))
+                || ex
+                    .decoded_response_body
+                    .as_deref()
+                    .is_some_and(|b| bq.matches(b));
             if !hit {
                 return false;
             }
@@ -1075,7 +1179,7 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
                 "exchange": replayed,
             }))
         }
-        "capture.compose" => {
+        "capture.compose" | "client.http" => {
             let method = params
                 .get("method")
                 .and_then(Value::as_str)
@@ -1091,28 +1195,7 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            let headers: Vec<CaptureHeader> = params
-                .get("headers")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|item| {
-                            if let Some(raw) = item.as_str() {
-                                let (k, v) = raw.split_once(':')?;
-                                Some(CaptureHeader {
-                                    name: k.trim().to_owned(),
-                                    value: v.trim().to_owned(),
-                                })
-                            } else {
-                                Some(CaptureHeader {
-                                    name: item["name"].as_str()?.to_owned(),
-                                    value: item["value"].as_str().unwrap_or("").to_owned(),
-                                })
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            let headers = parse_capture_headers(params.get("headers"));
             let composed = handle
                 .compose_capture(ComposeRequest {
                     method,
@@ -1122,6 +1205,72 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
                 })
                 .await?;
             Ok(json!({ "exchange": composed }))
+        }
+        "client.grpc" => {
+            let endpoint = params
+                .get("endpoint")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| VelaError::Configuration("missing gRPC endpoint".into()))?
+                .to_owned();
+            let (service, method) = if let (Some(svc), Some(meth)) = (
+                params
+                    .get("service")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+                params
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+            ) {
+                (svc.to_owned(), meth.to_owned())
+            } else if let Some(combined) = params
+                .get("service_method")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let trimmed = combined.trim_start_matches('/');
+                let (svc, meth) = trimmed.split_once('/').ok_or_else(|| {
+                    VelaError::Configuration(format!(
+                        "invalid service_method `{combined}` (expected `package.Service/Method`)"
+                    ))
+                })?;
+                (svc.trim().to_owned(), meth.trim().to_owned())
+            } else {
+                return Err(VelaError::Configuration(
+                    "missing gRPC service and method".into(),
+                ));
+            };
+            let headers = parse_capture_headers(params.get("headers"));
+            let body_json = params
+                .get("body_json")
+                .or_else(|| params.get("body"))
+                .and_then(Value::as_str)
+                .unwrap_or("{}")
+                .to_owned();
+            let timeout_ms = params.get("timeout_ms").and_then(Value::as_u64);
+            let exchange = handle
+                .invoke_grpc_client(GrpcClientRequest {
+                    endpoint,
+                    service,
+                    method,
+                    headers,
+                    body_json,
+                    timeout_ms,
+                })
+                .await?;
+            Ok(json!({ "exchange": exchange }))
+        }
+        "proto.methods" => {
+            let methods = handle.list_grpc_methods().await?;
+            Ok(json!({
+                "count": methods.len(),
+                "methods": methods,
+            }))
         }
         "capture.diff" => {
             let left_id = params
@@ -1351,6 +1500,35 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
                 .and_then(Value::as_str)
                 .ok_or_else(|| VelaError::Configuration("missing HAR file path".into()))?;
             let count = handle.import_har_file(PathBuf::from(path)).await?;
+            Ok(json!({ "imported": count, "path": path }))
+        }
+        "capture.export_session" => {
+            let snap = handle.capture.borrow().clone();
+            if let Some(path) = params
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let target = PathBuf::from(path);
+                handle
+                    .export_session(target.clone(), snap.exchanges.clone())
+                    .await?;
+                Ok(json!({ "path": target, "entries": snap.exchanges.len() }))
+            } else {
+                let raw = export_session(&snap.exchanges);
+                let parsed: Value = serde_json::from_str(&raw).unwrap_or(json!({}));
+                Ok(parsed)
+            }
+        }
+        "capture.import_session" => {
+            let path = params
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| VelaError::Configuration("missing .vela session path".into()))?;
+            let count = handle.import_session(PathBuf::from(path)).await?;
             Ok(json!({ "imported": count, "path": path }))
         }
         "capture.breakpoint.list" => {
@@ -2167,6 +2345,29 @@ async fn dispatch(handle: &RuntimeHandle, op: &str, params: &Value) -> Result<Va
     }
 }
 
+fn parse_capture_headers(val: Option<&Value>) -> Vec<CaptureHeader> {
+    val.and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    if let Some(raw) = item.as_str() {
+                        let (k, v) = raw.split_once(':')?;
+                        Some(CaptureHeader {
+                            name: k.trim().to_owned(),
+                            value: v.trim().to_owned(),
+                        })
+                    } else {
+                        Some(CaptureHeader {
+                            name: item["name"].as_str()?.to_owned(),
+                            value: item["value"].as_str().unwrap_or("").to_owned(),
+                        })
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn egress_json(report: &vela_domain::EgressReport) -> Value {
     let exit_json = |res: &Result<vela_domain::ExitAddress, VelaError>| match res {
         Ok(addr) => json!({
@@ -2317,6 +2518,30 @@ rules:
         )
         .await?;
         assert!(filtered["count"].as_u64().unwrap_or(0) >= 1);
+
+        let body_substr = send_ipc_request_to(
+            &sock,
+            "capture.list",
+            json!({ "body_query": "U_9842", "limit": 10 }),
+        )
+        .await?;
+        assert!(body_substr["count"].as_u64().unwrap_or(0) >= 1);
+
+        let body_regex_hit = send_ipc_request_to(
+            &sock,
+            "capture.list",
+            json!({ "body_query": r#"/quota":\s*9999/i"#, "limit": 10 }),
+        )
+        .await?;
+        assert!(body_regex_hit["count"].as_u64().unwrap_or(0) >= 1);
+
+        let body_miss = send_ipc_request_to(
+            &sock,
+            "capture.list",
+            json!({ "body_query": "definitely_no_such_body_token_xyz", "limit": 10 }),
+        )
+        .await?;
+        assert_eq!(body_miss["count"].as_u64(), Some(0));
 
         let pb_status = send_ipc_request_to(&sock, "plugin.protobuf.status", json!({})).await?;
         assert!(pb_status["loaded_files"].as_u64().unwrap_or(0) >= 1);

@@ -62,16 +62,29 @@ vela capture list --rule quickstart-demo --json
 vela capture show 1 --diff
 ```
 
-## Install the AI Agent Skill
+## Connect AI Coding Agents (`vela mcp` and Skill)
 
-Vela ships with a built-in skill definition so coding agents know how to inspect live traffic, apply ephemeral YAML mocks, and manage plugins safely:
+Vela ships with a native stdio Model Context Protocol server (`vela mcp`) for Claude Code, Cursor, and Antigravity, plus an installable Agent Skill:
 
 ```bash
+# Install the Agent Skill
 vela skill install
+
+# Or register the native stdio MCP server in your AI client
+vela mcp
+```
+
+You can also install the official zero-dependency Python 3 plugins from `plugins/`:
+
+```bash
+vela plugin install ./plugins/llm-sse-decoder --link
+vela plugin install ./plugins/jwt-inspector --link
+vela plugin install ./plugins/graphql-inspector --link
 ```
 
 ## Next Steps
 
-- Learn the full [YAML Rule Pack specification](/guides/rewrite/).
+- Learn the full [YAML Rule Pack specification](/guides/rewrite/) including `map_local` and `delay_ms`.
 - Load `.proto` schemas with [Protobuf & gRPC Decoding](/guides/protobuf/).
-- Build your own decoder or rewriter with the [External Plugin Specification](/guides/plugins/).
+- Explore the official plugins and [External Plugin Specification](/guides/plugins/).
+- Configure Claude Code, Cursor, or Antigravity in the [CLI & AI Agent Reference](/reference/cli/).

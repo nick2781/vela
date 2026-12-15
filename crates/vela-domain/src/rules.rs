@@ -156,6 +156,9 @@ impl RequestMutation {
 pub struct ResponseMutation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_status: Option<u16>,
+    /// Optional artificial response latency in milliseconds.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub delay_ms: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub set_headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -170,9 +173,14 @@ pub struct ResponseMutation {
     pub set_body: Option<String>,
 }
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
 impl ResponseMutation {
     pub fn is_empty(&self) -> bool {
         self.set_status.is_none()
+            && self.delay_ms == 0
             && self.set_headers.is_empty()
             && self.del_headers.is_empty()
             && self.body_replace.is_none()
@@ -183,9 +191,39 @@ impl ResponseMutation {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct MapLocalAction {
+    /// Path to a local file (absolute, `~/...`, or relative to the rule pack directory).
+    #[serde(alias = "file")]
+    pub path: String,
+    /// HTTP status code returned to the client (defaults to 200).
+    pub status: u16,
+    /// Optional Content-Type override; auto-detected safely from file extension when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    /// Optional artificial latency in milliseconds before sending the local file response.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub delay_ms: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+}
+
+impl Default for MapLocalAction {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            status: 200,
+            content_type: None,
+            delay_ms: 0,
+            headers: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MockAction {
     pub status: u16,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub delay_ms: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
@@ -194,7 +232,7 @@ pub struct MockAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     /// Optional path to a local fixture file (resolved relative to pack directory or absolute).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(alias = "file", default, skip_serializing_if = "Option::is_none")]
     pub body_file: Option<String>,
 }
 
@@ -204,7 +242,7 @@ impl Default for MockAction {
             status: 200,
             delay_ms: 0,
             headers: BTreeMap::new(),
-            content_type: Some("application/json".into()),
+            content_type: None,
             body: None,
             body_file: None,
         }
@@ -225,6 +263,8 @@ pub struct TrafficRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mock: Option<MockAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_local: Option<MapLocalAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<ResponseMutation>,
 }
 
@@ -237,6 +277,7 @@ impl Default for TrafficRule {
             matcher: TrafficMatcher::default(),
             request: None,
             mock: None,
+            map_local: None,
             response: None,
         }
     }

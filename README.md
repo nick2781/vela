@@ -66,7 +66,7 @@ Modern desktop and mobile apps generate hundreds of background connections every
 
 ### 1. Analysis — Real-Time Traffic, History & Stability
 - **Live Activity Overview**: Monitor live upload/download throughput, cumulative traffic split, active sessions, core memory footprint, and interactive 1-minute / 5-minute sparklines with formatted tooltips.
-- **Requests & Device Facet**: Browse live and closed connections across **Process**, **Domain**, and **LAN Device** dimensions. Inspect full socket details and apply one-click **`DIRECT` / Policy / `REJECT` & Reload** rules directly from the Request Inspector.
+- **Requests, Device Facet & One-Click `Connections → MITM`**: Browse live and closed connections across **Process**, **Domain**, and **LAN Device** dimensions. Inspect full socket details, apply one-click **`DIRECT` / Policy / `REJECT` & Reload** rules, or right-click any row to **Add Host to MITM & Capture** immediately.
 - **30-Day Traffic History & Node Stability**: Review Today and Last 7 Days daily traffic breakdowns, top processes and domains, and per-node stability metrics (average latency, jitter, and success rate).
 - **Menu Bar Live Monitor**: Unobtrusive Retina vector tray icon with `R / G / D` mode badge and optional dual-line `KB/s` / `MB/s` rates. Click any active process to jump directly to its connections.
 
@@ -80,10 +80,11 @@ Modern desktop and mobile apps generate hundreds of background connections every
   </picture>
 </p>
 
-- **Local, Mobile & iOS Simulator HTTPS Capture (Pure Rust MITM)**: Built-in `rcgen` + `rustls` capture proxy toggled right from the top bar or menu bar (`⇧⌘C`). Scan the QR code or visit `http://vela.ca` on iOS/Android to download the Root CA (`.crt` / `.cer`), install & trust the Root CA on your Mac or running **Xcode iOS Simulators** in one click, attribute local captures to their source Mac app/process, and control decryption via a safe domain allowlist (or one-click `Decrypt All (*)`).
-- **SSE / WebSocket Streams, JSON Tree, Breakpoints, Compose & Diff**: Resizable split view with **SSE (`text/event-stream`)** and **WebSocket** frame capture (`Frames` tab), **GraphQL `operationName`** badges, structured **Cookies**, **Form Data**, and inline **Image** previews, interactive collapsible **JSON Tree / Pretty** viewer, live **Breakpoints** (pause & modify requests/responses), inline **Compose (Edit & Replay)** editor, structured **Diff**, global **Privacy** redaction toggle, one-click redacted diagnostic **Bundle**, and **HAR 1.2** import/export.
-- **Unified Regex Filter, Declarative YAML Rule Packs & Protobuf/gRPC Decoding**: Filter captures with structured queries & regex (`method:POST status:5xx /v1\/checkout/`) and promote any filter to a declarative **YAML Rule Pack** (`~/.vela/rules.d/*.yaml` or ephemeral Agent TTL packs) with request/response header/query/URL-regex/body rewrites, RFC 7396 `json_patch`, Map Local mocks with simulated latency, an interactive dry-run **Test Bench**, **Pipeline Trace**, and **Before / After** body diffs. Point the built-in **Protobuf / RPC Decoder** plugin at your `.proto` directories (pure Rust `protox` + `prost-reflect`, zero external `protoc`) to auto-decode gRPC & HTTP+Protobuf payloads and even apply live `json_patch` rewrites directly on binary Protobuf traffic.
-- **Unified Plugin Architecture**: Everything in Vela is a plugin — toggle official built-in plugins (**Traffic Capture & MITM**, **Policy Routing Engine**, **Network Diagnostics**, **Declarative YAML Rule Packs**, **Protobuf / RPC Decoder**) or install custom JSON-RPC plugins (`~/.vela/plugins/*/plugin.toml`) right from **Plugins** or `vela plugin`.
+- **Local, Mobile & iOS Simulator HTTP/1.1, HTTP/2 & gRPC Capture (Pure Rust MITM)**: Built-in `rcgen` + `rustls` + `hyper` capture proxy toggled right from the top bar or menu bar (`⇧⌘C`). Negotiates ALPN `h2` and `http/1.1` for native **HTTP/2** and **gRPC** MITM with preserved response trailers (`grpc-status`, `grpc-message`), scans a QR code or visits `http://vela.ca` on iOS/Android to download the Root CA (`.crt` / `.cer`), installs & trusts the Root CA on macOS or running **Xcode iOS Simulators** in one click, attributes captures to their source Mac app/process, and controls decryption via a safe domain allowlist (or one-click `Decrypt All (*)`).
+- **Built-in HTTP & gRPC Client (`Capture → Client`)**: Craft and send HTTP/HTTPS or native HTTP/2 gRPC unary calls directly inside Vela (`https://` TLS+ALPN `h2` or `http://` h2c) with a `.proto` method picker that auto-fills request JSON skeletons, custom metadata/headers, decoded JSON Tree responses, and right-click **Open in Client** from any captured row.
+- **Structured Filter DSL, Column Sorting, `.vela` Sessions & LLM SSE Transcripts**: Search captures with composable DSL tokens (`status:>=400`, `duration:>500ms`, `protocol:grpc`, `has:rewrite`, `!host:telemetry.*`), regex (`.*`), and one-click **Body** full-text search; click **Status / Size / Duration / URL** headers to sort; inspect **SSE (`text/event-stream`)** and **WebSocket** frame timelines (`Frames` tab) plus an aggregated **LLM Transcript** view for OpenAI / Anthropic / Gemini streams; save/open lossless **`.vela` session archives** (preserving frames, HTTP/2 trailers, decoded bodies, and rule traces) alongside **HAR 1.2**, live **Breakpoints**, **Diff**, and redacted diagnostic **Bundles**.
+- **Declarative YAML Rules (`map_local` & `delay_ms`) & Protobuf/gRPC Decoding**: Promote any filter to a declarative **YAML Rule Pack** (`~/.vela/rules.d/*.yaml` or ephemeral Agent TTL packs) with request/response header/query/URL-regex/body rewrites, RFC 7396 `json_patch`, **`map_local` local file serving** (with safe MIME auto-detection), **`delay_ms` latency injection** on `map_local`/`mock`/`response`, an interactive dry-run **Test Bench**, **Pipeline Trace**, and **Before / After** body diffs. Point the built-in **Protobuf / RPC Decoder** plugin at your `.proto` directories (pure Rust `protox` + `prost-reflect`, zero external `protoc`) to auto-decode gRPC & HTTP+Protobuf payloads and apply live `json_patch` rewrites directly on binary Protobuf traffic.
+- **Unified Plugin Architecture, One-Click Official Catalog & Hot Reload**: Everything in Vela is a plugin — toggle official built-in plugins (**Traffic Capture & MITM**, **Policy Routing Engine**, **Network Diagnostics**, **Declarative YAML Rule Packs**, **Protobuf / RPC Decoder**), install the three zero-dependency official Python 3 JSON-RPC plugins under [`plugins/`](plugins/) (**`llm-sse-decoder`**, **`jwt-inspector`**, **`graphql-inspector`**) in one click from **Plugins → Custom Plugins** or `vela plugin install`, and inspect live telemetry (`invocations`, `last_duration_ms`, `last_stderr`) with automatic mtime hot reload.
 - **Connectivity Diagnostics**: Dedicated diagnostic workspace comparing **Proxy vs. Direct** exit IP, ASN, and geolocation, testing any specific policy group or node, checking 12 categorized services, probing custom URLs, and copying structured diagnostic reports.
 
 ### 3. Independent Vela Dashboard (`⌘⇧D`)
@@ -106,19 +107,44 @@ Modern desktop and mobile apps generate hundreds of background connections every
 - **Live DNS Stream, Cache & Hosts**: Observe real-time DNS queries, run ad-hoc lookups, flush FakeIP / DNS caches, edit local Hosts overrides, and stream or export filtered engine logs.
 - **Side-by-Side Profile Editor**: Edit base YAML, global/per-profile merge overrides, and JavaScript transform scripts with live effective-YAML preview, pre-apply validation with rollback safety, and read-only local profile migration.
 
-### 5. AI-Friendly CLI (`vela`)
+### 5. AI-Friendly CLI (`vela`), Headless Daemon (`vela daemon`) & Native MCP Server (`vela mcp`)
 Install the `vela` command into your `PATH` with one click from **Settings → Command-Line Tool** (links directly to the lightweight zero-UI `vela-cli` bundled inside `Vela.app`), or install the standalone CLI binary directly with one command:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/nick2781/vela/main/scripts/install-cli.sh | sh
 ```
 
+#### Native stdio MCP Server (Claude Code / Cursor / Antigravity)
+
+Vela ships with a zero-overhead native stdio MCP server (`vela mcp`, `protocolVersion: "2024-11-05"`) exposing 11 live debugging and API client tools (`vela_status`, `vela_capture_list`, `vela_capture_inspect`, `vela_capture_replay`, `vela_client_http`, `vela_client_grpc`, `vela_rule_apply_ttl`, `vela_rule_list`, `vela_rule_clear_ephemeral`, `vela_proto_decode`, `vela_route_check`) backed directly by `vela-ctl.sock`:
+
+```json
+{
+  "mcpServers": {
+    "vela": {
+      "command": "vela",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Or register in one command with Claude Code: `claude mcp add vela -- vela mcp`.
+
+#### Official Plugins & CLI Commands
+
 Talk to your running Vela instance from terminal scripts or AI coding agents with clean `--json` output, zero duplicate processes, and built-in SHA-256 verified self-updates (`vela update`):
 
 ```bash
-# Overview & Health Diagnostics
+# Overview, Headless Daemon & Health Diagnostics
+vela daemon --capture-port 9098 --mitm --json
 vela status --json
 vela doctor --json
+
+# Built-in HTTP & Native HTTP/2 gRPC Client
+vela call http POST https://api.example.com/v1/orders -H "Content-Type: application/json" -d '{"ok":true}' --json
+vela call grpc-methods --json
+vela call grpc https://rpc.example.test:443 user.v1.UserService/GetProfile -d '{"userId":"u_42"}' --json
 
 # Routing (mode, proxy, TUN, policies, rules, DNS, connectivity)
 vela route mode rule
@@ -128,15 +154,17 @@ vela route rule test example.com --json
 vela route dns query github.com --json
 vela route check --url https://api.github.com --json
 
-# Capture (HTTPS/SSE/WS MITM, watch/wait, breakpoints, compose, diff, redacted bundle, HAR, iOS Simulator CA)
+# Capture (HTTPS/H2/gRPC/SSE/WS MITM, replay assertions, .vela sessions, breakpoints, bundle, HAR)
 vela capture on --takeover
 vela capture watch --host api.example.com --status 5xx --json
 vela capture wait --host api.example.com --path /v1/checkout --timeout 30 --json
 vela capture list --stream --process Cursor --json
 vela capture show 7 --json
+vela capture replay 7 --assert "status=200" --assert "max_ms=500" --assert "json.ok=true" --json
+vela capture export-session ./incident.vela --json
+vela capture import-session ./incident.vela --json
 vela capture bundle 7
 vela capture breakpoint add "*/v1/pay*" -X POST
-vela capture compose -X POST --url https://api.example.com/v1/test -H "Content-Type: application/json" -d '{"ok":true}' --json
 vela capture diff 4 3 --json
 vela capture import session.har --json
 vela capture simulator install-ca --json
@@ -149,8 +177,11 @@ vela rules test ./checkout-debug.yaml -X POST --url https://api.example.com/v1/c
 vela rules apply ./checkout-debug.yaml --ephemeral --ttl 15m --json
 vela rules clear-ephemeral --json
 
-# Modular Plugins & Protobuf / RPC Schema Registry
+# Modular Plugins (official Python 3 JSON-RPC plugins & Protobuf / RPC Schema Registry)
 vela plugin list --json
+vela plugin install ./plugins/llm-sse-decoder --link --json
+vela plugin install ./plugins/jwt-inspector --link --json
+vela plugin install ./plugins/graphql-inspector --link --json
 vela plugin disable vela.routing --json
 vela plugin protobuf apply ./protobuf.yaml --json
 
@@ -159,7 +190,8 @@ vela traffic watch --process curl --json
 vela traffic requests --process curl --json
 vela traffic history --days 7 --json
 
-# AI Agent Skill & Self-Update
+# Native MCP Server, AI Agent Skill & Self-Update
+vela mcp
 vela skill --install
 vela update --check --json
 vela update

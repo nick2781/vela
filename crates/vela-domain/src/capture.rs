@@ -100,6 +100,122 @@ impl ComposeRequest {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrpcClientRequest {
+    pub endpoint: String,
+    pub service: String,
+    pub method: String,
+    #[serde(default)]
+    pub headers: Vec<CaptureHeader>,
+    #[serde(default)]
+    pub body_json: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+impl GrpcClientRequest {
+    pub fn from_exchange(ex: &CapturedExchange) -> Self {
+        let clean_path = ex
+            .path
+            .split('?')
+            .next()
+            .unwrap_or(&ex.path)
+            .trim_start_matches('/');
+        let (service, method) = clean_path
+            .split_once('/')
+            .map(|(s, m)| (s.to_owned(), m.to_owned()))
+            .unwrap_or_default();
+        let scheme = if ex.scheme.is_empty() {
+            "https"
+        } else {
+            &ex.scheme
+        };
+        let endpoint = ex
+            .url
+            .split_once("://")
+            .map(|(sch, rest)| {
+                let authority = rest.split('/').next().unwrap_or(&ex.host);
+                format!("{sch}://{authority}")
+            })
+            .unwrap_or_else(|| format!("{scheme}://{}", ex.host));
+        let body_json = ex
+            .decoded_request_body
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "{}".into());
+        Self {
+            endpoint,
+            service,
+            method,
+            headers: ex
+                .request_headers
+                .iter()
+                .filter(|h| {
+                    !matches!(
+                        h.name.to_ascii_lowercase().as_str(),
+                        "host"
+                            | "content-type"
+                            | "content-length"
+                            | "te"
+                            | "connection"
+                            | "proxy-connection"
+                    )
+                })
+                .cloned()
+                .collect(),
+            body_json,
+            timeout_ms: Some(15_000),
+        }
+    }
+}
+
+pub const CAPTURE_SESSION_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureSessionArchive {
+    pub version: u32,
+    #[serde(default)]
+    pub exported_at_ms: i64,
+    #[serde(default)]
+    pub app_version: String,
+    #[serde(default)]
+    pub exchanges: Vec<CapturedExchange>,
+}
+
+/// Export captured exchanges to a versioned `.vela` JSON session archive preserving
+/// full fidelity (`frames`, `response_trailers`, `http_version`, decoded bodies, rule hits).
+pub fn export_session(exchanges: &[CapturedExchange]) -> String {
+    let exported_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or_default();
+    let archive = CaptureSessionArchive {
+        version: CAPTURE_SESSION_VERSION,
+        exported_at_ms,
+        app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        exchanges: exchanges.to_vec(),
+    };
+    serde_json::to_string_pretty(&archive).unwrap_or_else(|_| "{}".into())
+}
+
+/// Import a versioned `.vela` capture session archive JSON string.
+pub fn import_session(raw_json: &str) -> Result<Vec<CapturedExchange>, VelaError> {
+    let archive: CaptureSessionArchive = serde_json::from_str(raw_json)
+        .map_err(|e| VelaError::Configuration(format!("Invalid .vela session archive: {e}")))?;
+    if archive.version == 0 || archive.version > CAPTURE_SESSION_VERSION {
+        return Err(VelaError::Configuration(format!(
+            "Unsupported .vela session archive version {}",
+            archive.version
+        )));
+    }
+    Ok(archive
+        .exchanges
+        .into_iter()
+        .take(CAPTURE_CAPACITY)
+        .collect())
+}
+
 pub fn parse_headers_text(raw: &str) -> Vec<CaptureHeader> {
     raw.lines()
         .filter_map(|line| {
@@ -178,6 +294,10 @@ pub struct CapturedExchange {
     pub elapsed_ms: u64,
     pub request_headers: Vec<CaptureHeader>,
     pub response_headers: Vec<CaptureHeader>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_trailers: Vec<CaptureHeader>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_version: Option<String>,
     pub request_body: String,
     pub response_body: String,
     pub request_bytes: usize,
@@ -443,13 +563,14 @@ pub fn export_har(exchanges: &[CapturedExchange]) -> String {
                 .find(|h| h.name.eq_ignore_ascii_case("content-type"))
                 .map_or("application/octet-stream", |h| h.value.as_str());
             let started = format_iso_utc(ex.started_at_ms);
+            let http_version = ex.http_version.as_deref().unwrap_or("HTTP/1.1");
             json!({
                 "startedDateTime": started,
                 "time": ex.elapsed_ms,
                 "request": {
                     "method": ex.method,
                     "url": ex.url,
-                    "httpVersion": "HTTP/1.1",
+                    "httpVersion": http_version,
                     "headers": req_headers,
                     "queryString": [],
                     "cookies": [],
@@ -464,7 +585,7 @@ pub fn export_har(exchanges: &[CapturedExchange]) -> String {
                 "response": {
                     "status": ex.status.unwrap_or(0),
                     "statusText": "",
-                    "httpVersion": "HTTP/1.1",
+                    "httpVersion": http_version,
                     "headers": resp_headers,
                     "cookies": [],
                     "content": {
@@ -1462,6 +1583,12 @@ pub fn import_har(raw_json: &str) -> Result<Vec<CapturedExchange>, VelaError> {
             .and_then(Value::as_i64)
             .and_then(|v| usize::try_from(v).ok())
             .unwrap_or(response_body.len());
+        let http_version = req["httpVersion"]
+            .as_str()
+            .or_else(|| resp["httpVersion"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         out.push(CapturedExchange {
             id: (idx + 1) as u64,
             started_at_ms: 0,
@@ -1477,6 +1604,7 @@ pub fn import_har(raw_json: &str) -> Result<Vec<CapturedExchange>, VelaError> {
             elapsed_ms,
             request_headers,
             response_headers,
+            http_version,
             request_body,
             response_body,
             request_bytes,
@@ -1873,5 +2001,74 @@ mod tests {
         assert!(!md.contains("super-secret-token-987654"));
         assert!(md.contains("REDACTED"));
         assert_eq!(bundle_json["routing"]["mode"], "rule");
+    }
+
+    #[test]
+    fn round_trips_vela_session_archive_and_builds_grpc_request() {
+        let ex = CapturedExchange {
+            id: 7,
+            method: "POST".into(),
+            scheme: "https".into(),
+            host: "rpc.example.test".into(),
+            path: "/user.v1.UserService/GetProfile".into(),
+            url: "https://rpc.example.test:8443/user.v1.UserService/GetProfile".into(),
+            status: Some(200),
+            http_version: Some("HTTP/2".into()),
+            protocol_tag: Some("gRPC".into()),
+            request_headers: vec![
+                CaptureHeader {
+                    name: "content-type".into(),
+                    value: "application/grpc".into(),
+                },
+                CaptureHeader {
+                    name: "x-tenant".into(),
+                    value: "acme".into(),
+                },
+            ],
+            response_trailers: vec![
+                CaptureHeader {
+                    name: "grpc-status".into(),
+                    value: "0".into(),
+                },
+                CaptureHeader {
+                    name: "grpc-message".into(),
+                    value: "ok".into(),
+                },
+            ],
+            decoded_request_body: Some(r#"{"userId":"u_7"}"#.into()),
+            decoded_response_body: Some(r#"{"name":"Alice"}"#.into()),
+            stream_kind: StreamKind::Sse,
+            frames: vec![StreamFrame {
+                seq: 1,
+                offset_ms: 10,
+                direction: FrameDirection::Event,
+                event_type: Some("delta".into()),
+                opcode: "sse".into(),
+                payload: "hello".into(),
+                bytes: 5,
+            }],
+            ..CapturedExchange::default()
+        };
+
+        let grpc_req = GrpcClientRequest::from_exchange(&ex);
+        assert_eq!(grpc_req.endpoint, "https://rpc.example.test:8443");
+        assert_eq!(grpc_req.service, "user.v1.UserService");
+        assert_eq!(grpc_req.method, "GetProfile");
+        assert_eq!(grpc_req.headers.len(), 1);
+        assert_eq!(grpc_req.headers[0].name, "x-tenant");
+        assert!(grpc_req.body_json.contains("u_7"));
+
+        let serialized = export_session(std::slice::from_ref(&ex));
+        let restored = import_session(&serialized).unwrap_or_default();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].http_version.as_deref(), Some("HTTP/2"));
+        assert_eq!(restored[0].response_trailers.len(), 2);
+        assert_eq!(restored[0].frames.len(), 1);
+        assert_eq!(
+            restored[0].decoded_response_body.as_deref(),
+            Some(r#"{"name":"Alice"}"#)
+        );
+
+        assert!(import_session(r#"{"version":999,"exchanges":[]}"#).is_err());
     }
 }

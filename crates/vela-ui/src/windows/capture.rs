@@ -1,6 +1,10 @@
 use super::{
-    Locale, Text, bytes, card, column, data_text, error_text, muted, row, segment_group,
-    segment_tab, t,
+    Locale, Text, bytes,
+    capture_helpers::{
+        CaptureSort, CaptureSortColumn, LlmTranscript, extract_grpc_status, frame_payload_preview,
+        matches_capture_search, parse_llm_sse_transcript, sort_exchanges, step_selection,
+    },
+    card, column, data_text, error_text, muted, row, segment_group, segment_tab, t,
 };
 use crate::{
     stores::AppStores,
@@ -12,7 +16,7 @@ use gpui_kit::{
         ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
         input::{Editor, EditorState, Input, InputEvent, InputState},
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::{ContextMenuExt as _, DropdownMenu, PopupMenuItem},
         resizable::{h_resizable, resizable_panel, v_resizable},
         switch::Switch,
     },
@@ -22,30 +26,48 @@ use gpui_kit::{
 use std::{collections::HashSet, sync::Arc};
 use vela_domain::{
     BreakpointDecision, BreakpointPhase, BreakpointRule, CaptureAction, CaptureConfig,
-    CapturedExchange, ComposeRequest, DiffEntry, DiffKind, JsonValueKind, PendingBreakpoint,
-    RuleHitStage, SimulatorDevice, StreamKind, ThrottleConfig, ThrottlePreset,
-    build_incident_bundle, decode_base64, diff_exchanges, flatten_json_tree, format_headers_text,
-    parse_form_fields, parse_headers_text, parse_request_cookies, parse_response_cookies,
-    redact_body, redact_header_value, redact_url,
+    CapturedExchange, ComposeRequest, DiffEntry, DiffKind, GrpcClientRequest, JsonValueKind,
+    PendingBreakpoint, ProtoMethodInfo, RuleHitStage, SimulatorDevice, StreamKind, ThrottleConfig,
+    ThrottlePreset, build_incident_bundle, decode_base64, diff_exchanges, flatten_json_tree,
+    format_headers_text, parse_form_fields, parse_headers_text, parse_request_cookies,
+    parse_response_cookies, redact_body, redact_header_value, redact_url,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum CaptureTab {
     #[default]
     Requests,
+    Client,
     Breakpoints,
     MobileCa,
     Throttle,
 }
 
 impl CaptureTab {
-    const ALL: [(Self, Text); 4] = [
+    const ALL: [(Self, Text); 5] = [
         (Self::Requests, Text::CaptureRequestsTab),
+        (Self::Client, Text::ClientTab),
         (Self::Breakpoints, Text::BreakpointsTab),
         (Self::MobileCa, Text::MobileCaTab),
         (Self::Throttle, Text::ThrottleTab),
     ];
 }
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ClientMode {
+    #[default]
+    Http,
+    Grpc,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ClientResponseTab {
+    #[default]
+    Body,
+    Headers,
+}
+
+const HTTP_METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum SplitLayout {
@@ -112,6 +134,13 @@ struct CaptureInputs {
     compose_url: Entity<InputState>,
     compose_headers: Entity<EditorState>,
     compose_body: Entity<EditorState>,
+    client_url: Entity<InputState>,
+    client_headers: Entity<EditorState>,
+    client_body: Entity<EditorState>,
+    grpc_endpoint: Entity<InputState>,
+    grpc_method: Entity<InputState>,
+    grpc_metadata: Entity<EditorState>,
+    grpc_body: Entity<EditorState>,
     bp_pattern: Entity<InputState>,
     bp_method: Entity<InputState>,
     bp_edit_status: Entity<InputState>,
@@ -131,7 +160,11 @@ pub(super) struct CaptureView {
     split_layout: SplitLayout,
     inspector_tab: InspectorTab,
     action_filter: ActionFilter,
+    sort: CaptureSort,
     regex_filter: bool,
+    body_search_enabled: bool,
+    sse_llm_view: bool,
+    expanded_frame_seq: Option<u64>,
     show_rewrite_diff: bool,
     selected_id: Option<u64>,
     diff_target_id: Option<u64>,
@@ -139,11 +172,22 @@ pub(super) struct CaptureView {
     privacy_mode: bool,
     json_tree_mode: bool,
     collapsed_json: HashSet<String>,
+    list_focus: FocusHandle,
+    list_scroll: ScrollHandle,
+    client_mode: ClientMode,
+    client_http_method: String,
+    client_response_tab: ClientResponseTab,
+    client_response: Option<CapturedExchange>,
+    client_sending: bool,
+    grpc_methods: Vec<ProtoMethodInfo>,
+    grpc_methods_loaded: bool,
+    loading_grpc_methods: bool,
     bp_break_request: bool,
     bp_break_response: bool,
     loaded_bp_id: Option<u64>,
     inputs: Option<CaptureInputs>,
     exporting: bool,
+    session_busy: bool,
     replaying: bool,
     composing: bool,
     installing_ca: bool,
@@ -167,6 +211,7 @@ impl CaptureView {
         let is_mock = stores.settings.read(cx).snapshot.mock;
         let initial_tab = if is_mock {
             match std::env::var("VELA_MOCK_CAPTURE_TAB").as_deref() {
+                Ok("client") => CaptureTab::Client,
                 Ok("breakpoints") => CaptureTab::Breakpoints,
                 Ok("mobile") => CaptureTab::MobileCa,
                 Ok("throttle") => CaptureTab::Throttle,
@@ -174,6 +219,29 @@ impl CaptureView {
             }
         } else {
             CaptureTab::Requests
+        };
+        let initial_client_mode = if is_mock {
+            match std::env::var("VELA_MOCK_CAPTURE_CLIENT_MODE").as_deref() {
+                Ok("grpc") => ClientMode::Grpc,
+                _ => ClientMode::Http,
+            }
+        } else {
+            ClientMode::Http
+        };
+        let initial_client_response = if is_mock && initial_tab == CaptureTab::Client {
+            let exchanges = &stores.capture.read(cx).0.exchanges;
+            match initial_client_mode {
+                ClientMode::Grpc => exchanges
+                    .iter()
+                    .find(|ex| ex.protocol_tag.as_deref() == Some("gRPC"))
+                    .cloned(),
+                ClientMode::Http => exchanges
+                    .iter()
+                    .find(|ex| ex.protocol_tag.is_none() && ex.stream_kind == StreamKind::None)
+                    .cloned(),
+            }
+        } else {
+            None
         };
         let initial_layout = if is_mock {
             match std::env::var("VELA_MOCK_CAPTURE_LAYOUT").as_deref() {
@@ -183,28 +251,62 @@ impl CaptureView {
         } else {
             SplitLayout::Bottom
         };
-        let (initial_selected_id, initial_inspector_tab) =
-            if is_mock && std::env::var("VELA_MOCK_CAPTURE_SELECT").as_deref() == Ok("proto") {
-                let proto_id = stores
-                    .capture
-                    .read(cx)
-                    .0
-                    .exchanges
-                    .iter()
-                    .find(|ex| ex.protocol_tag.is_some())
-                    .map(|ex| ex.id);
-                (proto_id, InspectorTab::ResponseBody)
-            } else {
-                (None, InspectorTab::Headers)
-            };
-        Self {
+        let (initial_selected_id, initial_inspector_tab) = if is_mock {
+            match std::env::var("VELA_MOCK_CAPTURE_SELECT").as_deref() {
+                Ok("proto") => {
+                    let proto_id = stores
+                        .capture
+                        .read(cx)
+                        .0
+                        .exchanges
+                        .iter()
+                        .find(|ex| ex.protocol_tag.is_some())
+                        .map(|ex| ex.id);
+                    (proto_id, InspectorTab::ResponseBody)
+                }
+                Ok("sse") => {
+                    let sse_id = stores
+                        .capture
+                        .read(cx)
+                        .0
+                        .exchanges
+                        .iter()
+                        .find(|ex| ex.stream_kind == StreamKind::Sse)
+                        .map(|ex| ex.id);
+                    (sse_id, InspectorTab::Frames)
+                }
+                Ok("ws") => {
+                    let ws_id = stores
+                        .capture
+                        .read(cx)
+                        .0
+                        .exchanges
+                        .iter()
+                        .find(|ex| ex.stream_kind == StreamKind::WebSocket)
+                        .map(|ex| ex.id);
+                    (ws_id, InspectorTab::Frames)
+                }
+                _ => (None, InspectorTab::Headers),
+            }
+        } else {
+            (None, InspectorTab::Headers)
+        };
+        let initial_body_search =
+            is_mock && std::env::var("VELA_MOCK_CAPTURE_BODY_SEARCH").as_deref() == Ok("1");
+        let initial_sse_llm_view = !(is_mock
+            && std::env::var("VELA_MOCK_CAPTURE_FRAMES_MODE").as_deref() == Ok("timeline"));
+        let mut view = Self {
             stores,
             show_capture_toggle,
             tab: initial_tab,
             split_layout: initial_layout,
             inspector_tab: initial_inspector_tab,
             action_filter: ActionFilter::All,
+            sort: CaptureSort::default(),
             regex_filter: false,
+            body_search_enabled: initial_body_search,
+            sse_llm_view: initial_sse_llm_view,
+            expanded_frame_seq: None,
             show_rewrite_diff: false,
             selected_id: initial_selected_id,
             diff_target_id: None,
@@ -212,11 +314,22 @@ impl CaptureView {
             privacy_mode: false,
             json_tree_mode: true,
             collapsed_json: HashSet::new(),
+            list_focus: cx.focus_handle(),
+            list_scroll: ScrollHandle::new(),
+            client_mode: initial_client_mode,
+            client_http_method: "POST".into(),
+            client_response_tab: ClientResponseTab::Body,
+            client_response: initial_client_response,
+            client_sending: false,
+            grpc_methods: Vec::new(),
+            grpc_methods_loaded: false,
+            loading_grpc_methods: false,
             bp_break_request: true,
             bp_break_response: false,
             loaded_bp_id: None,
             inputs: None,
             exporting: false,
+            session_busy: false,
             replaying: false,
             composing: false,
             installing_ca: false,
@@ -225,7 +338,11 @@ impl CaptureView {
             simulators_loaded: false,
             simulators: Vec::new(),
             _subscriptions: subscriptions,
+        };
+        if initial_tab == CaptureTab::Client {
+            view.refresh_grpc_methods(cx);
         }
+        view
     }
 
     fn ensure_inputs(&mut self, locale: Locale, window: &mut Window, cx: &mut Context<Self>) {
@@ -244,6 +361,9 @@ impl CaptureView {
             let body_search = make(cx);
             let compose_method = make(cx);
             let compose_url = make(cx);
+            let client_url = make(cx);
+            let grpc_endpoint = make(cx);
+            let grpc_method = make(cx);
             let bp_pattern = make(cx);
             let bp_method = make(cx);
             let bp_edit_status = make(cx);
@@ -251,26 +371,62 @@ impl CaptureView {
             let listen_port = make(cx);
             let mitm_host = make(cx);
             let throttle_ip = make(cx);
-            let compose_headers = cx.new(|cx| EditorState::new(window, cx));
-            self._subscriptions.push(cx.subscribe(
-                &compose_headers,
-                |_, _, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        cx.notify();
+            let mut make_editor = |cx: &mut Context<Self>, lang: Option<&str>| {
+                let entity = cx.new(|cx| {
+                    let st = EditorState::new(window, cx);
+                    if let Some(l) = lang {
+                        st.language(l)
+                    } else {
+                        st
                     }
-                },
-            ));
-            let compose_body = cx.new(|cx| EditorState::new(window, cx));
-            self._subscriptions.push(cx.subscribe(
-                &compose_body,
-                |_, _, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        cx.notify();
-                    }
-                },
-            ));
+                });
+                self._subscriptions
+                    .push(cx.subscribe(&entity, |_, _, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            cx.notify();
+                        }
+                    }));
+                entity
+            };
+            let compose_headers = make_editor(cx, None);
+            let compose_body = make_editor(cx, Some("json"));
+            let client_headers = make_editor(cx, None);
+            let client_body = make_editor(cx, Some("json"));
+            let grpc_metadata = make_editor(cx, None);
+            let grpc_body = make_editor(cx, Some("json"));
             let bp_edit_headers = cx.new(|cx| EditorState::new(window, cx));
             let bp_edit_body = cx.new(|cx| EditorState::new(window, cx));
+            client_url.update(cx, |s, cx| {
+                s.set_value("https://api.example.test/graphql", window, cx)
+            });
+            client_headers.update(cx, |s, cx| {
+                s.set_value(
+                    "Content-Type: application/json\nAccept: application/json",
+                    window,
+                    cx,
+                )
+            });
+            client_body.update(cx, |s, cx| {
+                s.set_value(
+                    "{\n  \"operationName\": \"GetOrderList\",\n  \"variables\": {\n    \"limit\": 5\n  }\n}",
+                    window,
+                    cx,
+                )
+            });
+            grpc_endpoint.update(cx, |s, cx| {
+                s.set_value("https://rpc.example.test:443", window, cx)
+            });
+            grpc_method.update(cx, |s, cx| {
+                s.set_value("user.v1.UserService/GetProfile", window, cx)
+            });
+            grpc_metadata.update(cx, |s, cx| s.set_value("x-canary: 1", window, cx));
+            grpc_body.update(cx, |s, cx| {
+                s.set_value(
+                    "{\n  \"userId\": \"u_9842\",\n  \"includeRoles\": true\n}",
+                    window,
+                    cx,
+                )
+            });
             let (initial_port, initial_ip) = {
                 let cfg = &self.stores.capture.read(cx).0.config;
                 (
@@ -289,6 +445,13 @@ impl CaptureView {
                 compose_url,
                 compose_headers,
                 compose_body,
+                client_url,
+                client_headers,
+                client_body,
+                grpc_endpoint,
+                grpc_method,
+                grpc_metadata,
+                grpc_body,
                 bp_pattern,
                 bp_method,
                 bp_edit_status,
@@ -314,7 +477,7 @@ impl CaptureView {
         };
         inputs.locale = locale;
         inputs.search.update(cx, |s, cx| {
-            s.set_placeholder(t(locale, Text::FilterCapturePlaceholder), window, cx)
+            s.set_placeholder(t(locale, Text::FilterCaptureDslPlaceholder), window, cx)
         });
         inputs.body_search.update(cx, |s, cx| {
             s.set_placeholder(t(locale, Text::SearchBodyPlaceholder), window, cx)
@@ -336,6 +499,27 @@ impl CaptureView {
         });
         inputs.compose_body.update(cx, |s, cx| {
             s.set_placeholder(r#"{"key":"value"}"#, window, cx)
+        });
+        inputs.client_url.update(cx, |s, cx| {
+            s.set_placeholder("https://api.example.com/v1/...", window, cx)
+        });
+        inputs.client_headers.update(cx, |s, cx| {
+            s.set_placeholder("Content-Type: application/json", window, cx)
+        });
+        inputs.client_body.update(cx, |s, cx| {
+            s.set_placeholder(r#"{"key":"value"}"#, window, cx)
+        });
+        inputs.grpc_endpoint.update(cx, |s, cx| {
+            s.set_placeholder(t(locale, Text::GrpcEndpointPlaceholder), window, cx)
+        });
+        inputs.grpc_method.update(cx, |s, cx| {
+            s.set_placeholder(t(locale, Text::GrpcMethodPlaceholder), window, cx)
+        });
+        inputs.grpc_metadata.update(cx, |s, cx| {
+            s.set_placeholder("authorization: Bearer <token>", window, cx)
+        });
+        inputs.grpc_body.update(cx, |s, cx| {
+            s.set_placeholder(r#"{"userId":"u_1024"}"#, window, cx)
         });
         inputs
             .bp_pattern
@@ -621,6 +805,329 @@ impl CaptureView {
     fn apply_config(&self, config: CaptureConfig, cx: &mut App) {
         self.stores.update_capture_config(config, cx);
     }
+
+    fn import_session(&mut self, cx: &mut Context<Self>) {
+        if self.session_busy {
+            return;
+        }
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select a .vela session archive to open".into()),
+        });
+        let runtime = self.stores.runtime.clone();
+        self.session_busy = true;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = match prompt.await {
+                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+                    Some(path) => Some(
+                        runtime
+                            .import_session(path)
+                            .await
+                            .map(|n| format!("Opened .vela session ({n} exchanges)."))
+                            .map_err(|e| e.to_string()),
+                    ),
+                    None => None,
+                },
+                Ok(Ok(None)) | Err(_) => None,
+                Ok(Err(err)) => Some(Err(err.to_string())),
+            };
+            let _ = view.update(cx, |view, cx| {
+                view.session_busy = false;
+                if let Some(outcome) = result {
+                    match outcome {
+                        Ok(msg) => {
+                            view.stores.push_success_toast(msg, cx);
+                            view.tab = CaptureTab::Requests;
+                        }
+                        Err(err) => view.stores.push_error_toast(err, cx),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn export_session(&mut self, exchanges: Vec<CapturedExchange>, cx: &mut Context<Self>) {
+        if self.session_busy || exchanges.is_empty() {
+            return;
+        }
+        let target = cx.prompt_for_new_path(std::path::Path::new("."), Some("vela-session.vela"));
+        let runtime = self.stores.runtime.clone();
+        self.session_busy = true;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = match target.await {
+                Ok(Ok(Some(path))) => Some(
+                    runtime
+                        .export_session(path, exchanges)
+                        .await
+                        .map(|()| "Saved .vela session archive.".to_owned())
+                        .map_err(|e| e.to_string()),
+                ),
+                Ok(Ok(None)) | Err(_) => None,
+                Ok(Err(err)) => Some(Err(err.to_string())),
+            };
+            let _ = view.update(cx, |view, cx| {
+                view.session_busy = false;
+                if let Some(outcome) = result {
+                    match outcome {
+                        Ok(msg) => view.stores.push_success_toast(msg, cx),
+                        Err(err) => view.stores.push_error_toast(err, cx),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_grpc_methods(&mut self, cx: &mut Context<Self>) {
+        if self.loading_grpc_methods {
+            return;
+        }
+        let runtime = self.stores.runtime.clone();
+        self.loading_grpc_methods = true;
+        self.grpc_methods_loaded = true;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let res = runtime.list_grpc_methods().await;
+            let _ = view.update(cx, |view, cx| {
+                view.loading_grpc_methods = false;
+                if let Ok(methods) = res {
+                    view.grpc_methods = methods;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_grpc_method_preset(
+        &mut self,
+        info: &ProtoMethodInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(inputs) = &self.inputs {
+            let full = format!("{}/{}", info.service, info.method);
+            inputs
+                .grpc_method
+                .update(cx, |s, cx| s.set_value(full, window, cx));
+            if !info.sample_request_json.trim().is_empty() {
+                let sample = info.sample_request_json.clone();
+                inputs
+                    .grpc_body
+                    .update(cx, |s, cx| s.set_value(sample, window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_in_client(
+        &mut self,
+        exchange: &CapturedExchange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_grpc = exchange
+            .protocol_tag
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("grpc"))
+            || extract_grpc_status(&[&exchange.response_headers, &exchange.response_trailers])
+                .is_some()
+            || exchange.request_headers.iter().any(|h| {
+                h.name.eq_ignore_ascii_case("content-type")
+                    && h.value.to_ascii_lowercase().contains("application/grpc")
+            });
+
+        if is_grpc {
+            let req = GrpcClientRequest::from_exchange(exchange);
+            if let Some(inputs) = &self.inputs {
+                inputs
+                    .grpc_endpoint
+                    .update(cx, |s, cx| s.set_value(req.endpoint, window, cx));
+                let method_path = if req.service.is_empty() {
+                    req.method
+                } else {
+                    format!("{}/{}", req.service, req.method)
+                };
+                inputs
+                    .grpc_method
+                    .update(cx, |s, cx| s.set_value(method_path, window, cx));
+                inputs.grpc_metadata.update(cx, |s, cx| {
+                    s.set_value(format_headers_text(&req.headers), window, cx)
+                });
+                let body = exchange
+                    .decoded_request_body
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(req.body_json);
+                inputs
+                    .grpc_body
+                    .update(cx, |s, cx| s.set_value(body, window, cx));
+            }
+            self.client_mode = ClientMode::Grpc;
+            if !self.grpc_methods_loaded {
+                self.refresh_grpc_methods(cx);
+            }
+        } else {
+            let req = ComposeRequest::from_exchange(exchange);
+            self.client_http_method = req.method;
+            if let Some(inputs) = &self.inputs {
+                inputs
+                    .client_url
+                    .update(cx, |s, cx| s.set_value(req.url, window, cx));
+                inputs.client_headers.update(cx, |s, cx| {
+                    s.set_value(format_headers_text(&req.headers), window, cx)
+                });
+                inputs
+                    .client_body
+                    .update(cx, |s, cx| s.set_value(req.body, window, cx));
+            }
+            self.client_mode = ClientMode::Http;
+        }
+        self.client_response = Some(exchange.clone());
+        self.client_response_tab = ClientResponseTab::Body;
+        self.tab = CaptureTab::Client;
+        cx.notify();
+    }
+
+    fn send_http_client(&mut self, cx: &mut Context<Self>) {
+        if self.client_sending {
+            return;
+        }
+        let Some(inputs) = &self.inputs else {
+            return;
+        };
+        let method = if self.client_http_method.trim().is_empty() {
+            "GET".to_owned()
+        } else {
+            self.client_http_method.trim().to_ascii_uppercase()
+        };
+        let url = inputs.client_url.read(cx).value().trim().to_owned();
+        if url.is_empty() {
+            return;
+        }
+        let headers = parse_headers_text(&inputs.client_headers.read(cx).value());
+        let body = inputs.client_body.read(cx).value().to_string();
+        let runtime = self.stores.runtime.clone();
+        self.client_sending = true;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = runtime
+                .compose_capture(ComposeRequest {
+                    method,
+                    url,
+                    headers,
+                    body,
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.client_sending = false;
+                match result {
+                    Ok(ex) => {
+                        view.selected_id = Some(ex.id);
+                        view.stores.push_success_toast(
+                            format!("HTTP {} ({} ms)", ex.status.unwrap_or(0), ex.elapsed_ms),
+                            cx,
+                        );
+                        view.client_response = Some(ex);
+                    }
+                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn send_grpc_client(&mut self, cx: &mut Context<Self>) {
+        if self.client_sending {
+            return;
+        }
+        let Some(inputs) = &self.inputs else {
+            return;
+        };
+        let endpoint = inputs.grpc_endpoint.read(cx).value().trim().to_owned();
+        let raw_method = inputs
+            .grpc_method
+            .read(cx)
+            .value()
+            .trim()
+            .trim_start_matches('/')
+            .to_owned();
+        let Some((service, method)) = raw_method.split_once('/') else {
+            self.stores
+                .push_error_toast("Enter gRPC method as `package.Service/Method`.", cx);
+            return;
+        };
+        if endpoint.is_empty() || service.trim().is_empty() || method.trim().is_empty() {
+            return;
+        }
+        let headers = parse_headers_text(&inputs.grpc_metadata.read(cx).value());
+        let body_json = inputs.grpc_body.read(cx).value().to_string();
+        let req = GrpcClientRequest {
+            endpoint,
+            service: service.trim().to_owned(),
+            method: method.trim().to_owned(),
+            headers,
+            body_json,
+            timeout_ms: Some(15_000),
+        };
+        let runtime = self.stores.runtime.clone();
+        self.client_sending = true;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = runtime.invoke_grpc_client(req).await;
+            let _ = view.update(cx, |view, cx| {
+                view.client_sending = false;
+                match result {
+                    Ok(ex) => {
+                        view.selected_id = Some(ex.id);
+                        let grpc_label =
+                            extract_grpc_status(&[&ex.response_headers, &ex.response_trailers])
+                                .map(|g| format!("gRPC {} {}", g.code, g.name))
+                                .unwrap_or_else(|| format!("HTTP {}", ex.status.unwrap_or(0)));
+                        view.stores
+                            .push_success_toast(format!("{grpc_label} ({} ms)", ex.elapsed_ms), cx);
+                        view.client_response = Some(ex);
+                    }
+                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn add_host_to_mitm(&self, host: String, cfg: CaptureConfig, cx: &mut App) {
+        let host = host.trim().to_owned();
+        if host.is_empty() {
+            return;
+        }
+        let mut next_cfg = cfg;
+        let already_present = next_cfg
+            .mitm_hosts
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(&host));
+        if !already_present {
+            next_cfg.mitm_hosts.push(host.clone());
+        }
+        next_cfg.mitm_enabled = true;
+        self.stores.update_capture_config(next_cfg, cx);
+        self.stores.push_success_toast(
+            if already_present {
+                format!("MITM enabled for {host}.")
+            } else {
+                format!("Added {host} to MITM allowlist.")
+            },
+            cx,
+        );
+    }
 }
 
 impl Render for CaptureView {
@@ -638,6 +1145,9 @@ impl Render for CaptureView {
         let stores_mitm = self.stores.clone();
         let stores_clear = self.stores.clone();
         let exchanges_for_har = snap.exchanges.clone();
+        let exchanges_for_session = snap.exchanges.clone();
+        let weak_import = cx.weak_entity();
+        let weak_export = cx.weak_entity();
         let addr_display = snap
             .lan_addr
             .clone()
@@ -662,6 +1172,9 @@ impl Render for CaptureView {
                 segment_tab(("capture-subtab", index), text_label, selected, cx).on_click(
                     cx.listener(move |view, _, _, cx| {
                         view.tab = tab;
+                        if tab == CaptureTab::Client && !view.grpc_methods_loaded {
+                            view.refresh_grpc_methods(cx);
+                        }
                         if tab == CaptureTab::MobileCa
                             && cfg!(target_os = "macos")
                             && !view.simulators_loaded
@@ -822,31 +1335,81 @@ impl Render for CaptureView {
                                         })),
                                 )
                                 .child(
-                                    Button::new("capture-import-har")
+                                    Button::new("capture-import-menu")
                                         .small()
                                         .ghost()
                                         .h(height::CONTROL_SM)
                                         .rounded(radius::CONTROL)
                                         .text_size(text::COMPACT)
                                         .icon(IconName::Download)
-                                        .label(t(locale, Text::ImportHarAction))
-                                        .on_click(cx.listener(|view, _, _, cx| {
-                                            view.import_har(cx);
-                                        })),
+                                        .label(t(locale, Text::Import))
+                                        .disabled(self.session_busy)
+                                        .dropdown_menu(move |menu, _, _| {
+                                            let w_sess = weak_import.clone();
+                                            let w_har = weak_import.clone();
+                                            menu.item(
+                                                PopupMenuItem::new(t(
+                                                    locale,
+                                                    Text::OpenSessionAction,
+                                                ))
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = w_sess.update(cx, |v, cx| {
+                                                        v.import_session(cx);
+                                                    });
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(t(
+                                                    locale,
+                                                    Text::ImportHarAction,
+                                                ))
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = w_har.update(cx, |v, cx| {
+                                                        v.import_har(cx);
+                                                    });
+                                                }),
+                                            )
+                                        }),
                                 )
                                 .child(
-                                    Button::new("capture-export-har")
+                                    Button::new("capture-export-menu")
                                         .small()
                                         .ghost()
                                         .h(height::CONTROL_SM)
                                         .rounded(radius::CONTROL)
                                         .text_size(text::COMPACT)
                                         .icon(IconName::Upload)
-                                        .label(t(locale, Text::ExportHar))
-                                        .disabled(self.exporting || snap.exchanges.is_empty())
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            view.export_har(exchanges_for_har.clone(), cx);
-                                        })),
+                                        .label(t(locale, Text::ExportProfile))
+                                        .disabled(
+                                            self.exporting
+                                                || self.session_busy
+                                                || snap.exchanges.is_empty(),
+                                        )
+                                        .dropdown_menu(move |menu, _, _| {
+                                            let ex_sess = exchanges_for_session.clone();
+                                            let ex_har = exchanges_for_har.clone();
+                                            let w_sess = weak_export.clone();
+                                            let w_har = weak_export.clone();
+                                            menu.item(
+                                                PopupMenuItem::new(t(
+                                                    locale,
+                                                    Text::SaveSessionAction,
+                                                ))
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = w_sess.update(cx, |v, cx| {
+                                                        v.export_session(ex_sess.clone(), cx);
+                                                    });
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(t(locale, Text::ExportHar))
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = w_har.update(cx, |v, cx| {
+                                                            v.export_har(ex_har.clone(), cx);
+                                                        });
+                                                    }),
+                                            )
+                                        }),
                                 )
                                 .child(
                                     Button::new("capture-clear")
@@ -870,6 +1433,7 @@ impl Render for CaptureView {
             CaptureTab::Requests => self
                 .render_requests(&snap, locale, window, cx)
                 .into_any_element(),
+            CaptureTab::Client => self.render_client(locale, window, cx).into_any_element(),
             CaptureTab::Breakpoints => self
                 .render_breakpoints(&snap, locale, window, cx)
                 .into_any_element(),
@@ -943,7 +1507,7 @@ impl CaptureView {
             .unwrap_or_default();
 
         let mut filter_error: Option<String> = None;
-        let filtered: Vec<&CapturedExchange> = snap
+        let mut filtered: Vec<&CapturedExchange> = snap
             .exchanges
             .iter()
             .filter(|ex| self.action_filter.matches(ex))
@@ -951,17 +1515,23 @@ impl CaptureView {
                 if raw_query.is_empty() {
                     return true;
                 }
-                match vela_runtime::matches_capture_filter(ex, &raw_query, self.regex_filter) {
+                match matches_capture_search(
+                    ex,
+                    &raw_query,
+                    self.regex_filter,
+                    self.body_search_enabled,
+                ) {
                     Ok(matched) => matched,
                     Err(err) => {
                         if filter_error.is_none() {
-                            filter_error = Some(err.to_string());
+                            filter_error = Some(err);
                         }
                         false
                     }
                 }
             })
             .collect();
+        sort_exchanges(&mut filtered, self.sort);
 
         let selected = self
             .selected_id
@@ -1051,11 +1621,22 @@ impl CaptureView {
                         .when(!self.regex_filter, |b| b.outline())
                         .rounded(radius::CONTROL)
                         .label(".*")
-                        .tooltip(
-                            "Regex & structured filter (e.g. method:POST status:5xx host:api.*)",
-                        )
+                        .tooltip(t(locale, Text::RegexFilterTooltip))
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.regex_filter = !view.regex_filter;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("capture-body-search-toggle")
+                        .small()
+                        .when(self.body_search_enabled, |b| b.primary())
+                        .when(!self.body_search_enabled, |b| b.outline())
+                        .rounded(radius::CONTROL)
+                        .label(t(locale, Text::BodySearchToggle))
+                        .tooltip(t(locale, Text::BodySearchTooltip))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.body_search_enabled = !view.body_search_enabled;
                             cx.notify();
                         })),
                 )
@@ -1107,6 +1688,7 @@ impl CaptureView {
                 .child(filter_pills)
         };
 
+        let current_sort = self.sort;
         let table_header =
             if is_bottom {
                 Some(
@@ -1126,10 +1708,24 @@ impl CaptureView {
                         .text_color(theme.muted_foreground)
                         .child(
                             div()
-                                .w(px(46.))
+                                .id("capture-sort-status")
+                                .w(px(56.))
                                 .flex_none()
                                 .whitespace_nowrap()
-                                .child(t(locale, Text::StatusLabel)),
+                                .cursor_pointer()
+                                .when(current_sort.column == CaptureSortColumn::Status, |d| {
+                                    d.text_color(theme.primary)
+                                })
+                                .hover(|s| s.text_color(theme.foreground))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.sort.toggle(CaptureSortColumn::Status);
+                                    cx.notify();
+                                }))
+                                .child(format!(
+                                    "{}{}",
+                                    t(locale, Text::StatusLabel),
+                                    current_sort.indicator(CaptureSortColumn::Status)
+                                )),
                         )
                         .child(
                             div()
@@ -1146,11 +1742,25 @@ impl CaptureView {
                         ))
                         .child(
                             div()
+                                .id("capture-sort-url")
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
-                                .child(t(locale, Text::HostPathColumn)),
+                                .cursor_pointer()
+                                .when(current_sort.column == CaptureSortColumn::Url, |d| {
+                                    d.text_color(theme.primary)
+                                })
+                                .hover(|s| s.text_color(theme.foreground))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.sort.toggle(CaptureSortColumn::Url);
+                                    cx.notify();
+                                }))
+                                .child(format!(
+                                    "{}{}",
+                                    t(locale, Text::HostPathColumn),
+                                    current_sort.indicator(CaptureSortColumn::Url)
+                                )),
                         )
                         .child(div().w(px(110.)).flex_none().whitespace_nowrap().child(
                             match locale {
@@ -1160,30 +1770,80 @@ impl CaptureView {
                         ))
                         .child(
                             div()
+                                .id("capture-sort-size")
                                 .w(px(74.))
                                 .flex_none()
                                 .text_right()
                                 .whitespace_nowrap()
-                                .child(match locale {
-                                    Locale::ZhCn => "大小",
-                                    Locale::En => "Size",
-                                }),
+                                .cursor_pointer()
+                                .when(current_sort.column == CaptureSortColumn::Size, |d| {
+                                    d.text_color(theme.primary)
+                                })
+                                .hover(|s| s.text_color(theme.foreground))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.sort.toggle(CaptureSortColumn::Size);
+                                    cx.notify();
+                                }))
+                                .child(format!(
+                                    "{}{}",
+                                    match locale {
+                                        Locale::ZhCn => "大小",
+                                        Locale::En => "Size",
+                                    },
+                                    current_sort.indicator(CaptureSortColumn::Size)
+                                )),
                         )
                         .child(
                             div()
-                                .w(px(66.))
+                                .id("capture-sort-duration")
+                                .w(px(76.))
                                 .flex_none()
                                 .text_right()
                                 .whitespace_nowrap()
-                                .child(t(locale, Text::TimeColumn)),
+                                .cursor_pointer()
+                                .when(current_sort.column == CaptureSortColumn::Duration, |d| {
+                                    d.text_color(theme.primary)
+                                })
+                                .hover(|s| s.text_color(theme.foreground))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.sort.toggle(CaptureSortColumn::Duration);
+                                    cx.notify();
+                                }))
+                                .child(format!(
+                                    "{}{}",
+                                    t(locale, Text::TimeColumn),
+                                    current_sort.indicator(CaptureSortColumn::Duration)
+                                )),
                         ),
                 )
             } else {
                 None
             };
 
+        let filtered_ids: Vec<u64> = filtered.iter().map(|ex| ex.id).collect();
+        let nav_ids = filtered_ids.clone();
         let mut rows_col = column()
             .id("capture-exchange-list")
+            .track_focus(&self.list_focus)
+            .track_scroll(&self.list_scroll)
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                let mods = &event.keystroke.modifiers;
+                if mods.platform || mods.control || mods.alt {
+                    return;
+                }
+                let delta = match event.keystroke.key.as_str() {
+                    "up" => -1,
+                    "down" => 1,
+                    _ => return,
+                };
+                if let Some((idx, next_id)) = step_selection(&nav_ids, selected_id, delta) {
+                    view.selected_id = Some(next_id);
+                    view.expanded_frame_seq = None;
+                    view.list_scroll.scroll_to_item(idx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .gap_0()
             .flex_1()
             .w_full()
@@ -1256,8 +1916,10 @@ impl CaptureView {
                                 theme.list_hover
                             })
                         })
-                        .on_click(cx.listener(move |view, _, _, cx| {
+                        .on_click(cx.listener(move |view, _, window, cx| {
                             view.selected_id = Some(ex_id);
+                            view.expanded_frame_seq = None;
+                            window.focus(&view.list_focus, cx);
                             cx.notify();
                         }))
                         .child(div().w(px(3.)).flex_none().bg(if is_selected {
@@ -1281,7 +1943,7 @@ impl CaptureView {
                                             .unwrap_or_else(|| "—".into()),
                                         cx,
                                     )
-                                    .w(px(46.))
+                                    .w(px(56.))
                                     .flex_none()
                                     .whitespace_nowrap()
                                     .text_size(text::COMPACT)
@@ -1408,7 +2070,7 @@ impl CaptureView {
                                 )
                                 .child(
                                     data_text(format!("{} ms", ex.elapsed_ms), cx)
-                                        .w(px(66.))
+                                        .w(px(76.))
                                         .flex_none()
                                         .whitespace_nowrap()
                                         .text_right()
@@ -1436,8 +2098,10 @@ impl CaptureView {
                                 theme.list_hover
                             })
                         })
-                        .on_click(cx.listener(move |view, _, _, cx| {
+                        .on_click(cx.listener(move |view, _, window, cx| {
                             view.selected_id = Some(ex_id);
+                            view.expanded_frame_seq = None;
+                            window.focus(&view.list_focus, cx);
                             cx.notify();
                         }))
                         .child(div().w(px(3.)).flex_none().bg(if is_selected {
@@ -1582,7 +2246,88 @@ impl CaptureView {
                         )
                 };
 
-                rows_col = rows_col.child(row_el);
+                let ex_ctx = (*ex).clone();
+                let cfg_ctx = snap.config.clone();
+                let weak_ctx = cx.weak_entity();
+                let replaying_ctx = self.replaying;
+                let row_with_menu = row_el.context_menu(move |menu, _, _| {
+                    let host = ex_ctx.host.clone();
+                    let can_mitm = !host.trim().is_empty();
+                    let can_replay =
+                        !ex_ctx.method.eq_ignore_ascii_case("CONNECT") && !replaying_ctx;
+                    let ex_client = ex_ctx.clone();
+                    let w_client = weak_ctx.clone();
+                    let cfg_m = cfg_ctx.clone();
+                    let w_mitm = weak_ctx.clone();
+                    let ex_yaml = ex_ctx.clone();
+                    let w_yaml = weak_ctx.clone();
+                    let ex_replay = ex_ctx.clone();
+                    let w_replay = weak_ctx.clone();
+                    let url_c = ex_ctx.url.clone();
+                    let w_url = weak_ctx.clone();
+                    let curl_c = ex_ctx.to_curl();
+                    let w_curl = weak_ctx.clone();
+
+                    menu.item(
+                        PopupMenuItem::new(t(locale, Text::OpenInClient))
+                            .disabled(ex_ctx.method.eq_ignore_ascii_case("CONNECT"))
+                            .on_click(move |_, window, cx| {
+                                let _ = w_client.update(cx, |v, cx| {
+                                    v.open_in_client(&ex_client, window, cx);
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(t(locale, Text::AddToMitm))
+                            .disabled(!can_mitm)
+                            .on_click(move |_, _, cx| {
+                                let _ = w_mitm.update(cx, |v, cx| {
+                                    v.add_host_to_mitm(host.clone(), cfg_m.clone(), cx);
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(t(locale, Text::CreateYamlRewrite)).on_click(
+                            move |_, _, cx| {
+                                let _ = w_yaml.update(cx, |v, cx| {
+                                    v.selected_id = Some(ex_yaml.id);
+                                    v.open_yaml_rule_from_exchange(&ex_yaml, cx);
+                                });
+                            },
+                        ),
+                    )
+                    .item(
+                        PopupMenuItem::new(t(locale, Text::ReplayAction))
+                            .disabled(!can_replay)
+                            .on_click(move |_, _, cx| {
+                                let _ = w_replay.update(cx, |v, cx| {
+                                    v.selected_id = Some(ex_replay.id);
+                                    v.replay_exchange(ex_replay.clone(), cx);
+                                });
+                            }),
+                    )
+                    .separator()
+                    .item(PopupMenuItem::new(t(locale, Text::CopyUrlAction)).on_click(
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(url_c.clone()));
+                            let _ = w_url.update(cx, |v, cx| {
+                                v.stores.push_success_toast("Copied URL.", cx);
+                            });
+                        },
+                    ))
+                    .item(
+                        PopupMenuItem::new(t(locale, Text::CopyAsCurlAction)).on_click(
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(curl_c.clone()));
+                                let _ = w_curl.update(cx, |v, cx| {
+                                    v.stores.push_success_toast("Copied as cURL.", cx);
+                                });
+                            },
+                        ),
+                    )
+                });
+
+                rows_col = rows_col.child(row_with_menu);
             }
         }
 
@@ -1650,6 +2395,687 @@ impl CaptureView {
             .child(split)
     }
 
+    fn render_client(&mut self, locale: Locale, window: &Window, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let is_zh = matches!(locale, Locale::ZhCn);
+        let dark = theme.mode.is_dark();
+        let badge_alpha = if dark { 0.22 } else { 0.14 };
+        let Some(inputs) = &self.inputs else {
+            return card(cx).size_full();
+        };
+        let client_url = inputs.client_url.clone();
+        let client_headers = inputs.client_headers.clone();
+        let client_body = inputs.client_body.clone();
+        let grpc_endpoint = inputs.grpc_endpoint.clone();
+        let grpc_method = inputs.grpc_method.clone();
+        let grpc_metadata = inputs.grpc_metadata.clone();
+        let grpc_body = inputs.grpc_body.clone();
+
+        let is_grpc = self.client_mode == ClientMode::Grpc;
+        let can_send = if is_grpc {
+            !self.client_sending
+                && !grpc_endpoint.read(cx).value().trim().is_empty()
+                && grpc_method.read(cx).value().contains('/')
+        } else {
+            !self.client_sending && !client_url.read(cx).value().trim().is_empty()
+        };
+
+        let mode_switch = segment_group(cx)
+            .child(
+                segment_tab("client-mode-http", "HTTP", !is_grpc, cx).on_click(cx.listener(
+                    |view, _, _, cx| {
+                        view.client_mode = ClientMode::Http;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                segment_tab("client-mode-grpc", "gRPC", is_grpc, cx).on_click(cx.listener(
+                    |view, _, _, cx| {
+                        view.client_mode = ClientMode::Grpc;
+                        if !view.grpc_methods_loaded {
+                            view.refresh_grpc_methods(cx);
+                        }
+                        cx.notify();
+                    },
+                )),
+            );
+
+        let send_btn = Button::new("client-send-btn")
+            .small()
+            .primary()
+            .h(height::CONTROL_SM)
+            .rounded(radius::CONTROL)
+            .icon(IconName::Play)
+            .label(if self.client_sending {
+                t(locale, Text::Working)
+            } else if is_grpc {
+                t(locale, Text::SendGrpcRequest)
+            } else {
+                t(locale, Text::SendRequest)
+            })
+            .disabled(!can_send)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if is_grpc {
+                    view.send_grpc_client(cx);
+                } else {
+                    view.send_http_client(cx);
+                }
+            }));
+
+        let builder_body = if is_grpc {
+            let weak_methods = cx.weak_entity();
+            let methods_for_menu = self.grpc_methods.clone();
+            let current_method_val = grpc_method.read(cx).value().trim().to_owned();
+            let matched_method = self
+                .grpc_methods
+                .iter()
+                .find(|m| format!("{}/{}", m.service, m.method) == current_method_val)
+                .cloned();
+
+            let mut quick_chips = row().w_full().flex_wrap().gap_1p5();
+            for (idx, info) in self.grpc_methods.iter().take(6).enumerate() {
+                let full = format!("{}/{}", info.service, info.method);
+                let active = full == current_method_val;
+                let info_click = info.clone();
+                quick_chips = quick_chips.child(
+                    div()
+                        .id(("grpc-method-chip", idx))
+                        .px_2()
+                        .py(px(2.))
+                        .rounded(radius::CONTROL)
+                        .bg(if active {
+                            theme.primary.opacity(badge_alpha)
+                        } else {
+                            theme.muted
+                        })
+                        .border_1()
+                        .border_color(if active {
+                            theme.primary.opacity(0.55)
+                        } else {
+                            theme.border.opacity(0.6)
+                        })
+                        .text_size(text::BADGE)
+                        .font_family(theme.mono_font_family.clone())
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if active {
+                            theme.primary
+                        } else {
+                            theme.foreground
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.list_hover))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.apply_grpc_method_preset(&info_click, window, cx);
+                        }))
+                        .child(info.method.clone()),
+                );
+            }
+
+            column()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .gap_3()
+                .child(
+                    column()
+                        .w_full()
+                        .gap_1()
+                        .child(muted(
+                            if is_zh {
+                                "gRPC 端点 (HTTP/2 TLS 或 h2c)"
+                            } else {
+                                "gRPC Endpoint (HTTP/2 TLS or h2c)"
+                            },
+                            cx,
+                        ))
+                        .child(Input::new(&grpc_endpoint).small().cleanable(true)),
+                )
+                .child(
+                    column()
+                        .w_full()
+                        .gap_1p5()
+                        .child(
+                            row()
+                                .w_full()
+                                .justify_between()
+                                .items_center()
+                                .child(muted(
+                                    if is_zh {
+                                        "服务 / 方法"
+                                    } else {
+                                        "Service / Method"
+                                    },
+                                    cx,
+                                ))
+                                .when_some(matched_method, |r, info| {
+                                    r.child(
+                                        data_text(
+                                            format!("{} → {}", info.input_type, info.output_type),
+                                            cx,
+                                        )
+                                        .text_size(text::BADGE)
+                                        .text_color(theme.chart_2)
+                                        .truncate(),
+                                    )
+                                }),
+                        )
+                        .child(
+                            row()
+                                .w_full()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Input::new(&grpc_method).small().cleanable(true)),
+                                )
+                                .child(
+                                    Button::new("grpc-methods-picker")
+                                        .small()
+                                        .outline()
+                                        .h(height::CONTROL_SM)
+                                        .rounded(radius::CONTROL)
+                                        .icon(IconName::FileCode)
+                                        .label(if is_zh {
+                                            format!("Proto ({})", self.grpc_methods.len())
+                                        } else {
+                                            format!("Methods ({})", self.grpc_methods.len())
+                                        })
+                                        .dropdown_menu(move |mut menu, _, _| {
+                                            if methods_for_menu.is_empty() {
+                                                menu = menu.item(
+                                                    PopupMenuItem::new("No .proto methods loaded")
+                                                        .disabled(true),
+                                                );
+                                            } else {
+                                                for info in &methods_for_menu {
+                                                    let info_c = info.clone();
+                                                    let w = weak_methods.clone();
+                                                    let label =
+                                                        format!("{}/{}", info.service, info.method);
+                                                    menu = menu.item(
+                                                        PopupMenuItem::new(label).on_click(
+                                                            move |_, window, cx| {
+                                                                let _ = w.update(cx, |v, cx| {
+                                                                    v.apply_grpc_method_preset(
+                                                                        &info_c, window, cx,
+                                                                    );
+                                                                });
+                                                            },
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                            menu
+                                        }),
+                                )
+                                .child(
+                                    Button::new("grpc-methods-refresh")
+                                        .small()
+                                        .ghost()
+                                        .h(height::CONTROL_SM)
+                                        .rounded(radius::CONTROL)
+                                        .icon(IconName::RefreshCw)
+                                        .disabled(self.loading_grpc_methods)
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.refresh_grpc_methods(cx);
+                                        })),
+                                ),
+                        )
+                        .when(!self.grpc_methods.is_empty(), |col| col.child(quick_chips)),
+                )
+                .child(
+                    column()
+                        .w_full()
+                        .gap_1()
+                        .child(muted(t(locale, Text::GrpcMetadataSection), cx))
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(86.))
+                                .rounded(radius::PANEL)
+                                .border_1()
+                                .border_color(theme.border)
+                                .overflow_hidden()
+                                .child(Editor::new(&grpc_metadata).h_full()),
+                        ),
+                )
+                .child(
+                    column()
+                        .flex_1()
+                        .min_h(px(140.))
+                        .w_full()
+                        .gap_1()
+                        .child(muted(t(locale, Text::GrpcBodySection), cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h(px(120.))
+                                .w_full()
+                                .rounded(radius::PANEL)
+                                .border_1()
+                                .border_color(theme.border)
+                                .overflow_hidden()
+                                .child(Editor::new(&grpc_body).h_full()),
+                        ),
+                )
+        } else {
+            let method_cur = self.client_http_method.clone();
+            let weak_method = cx.weak_entity();
+            column()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .gap_3()
+                .child(
+                    row()
+                        .w_full()
+                        .gap_1p5()
+                        .child(
+                            Button::new("client-http-method")
+                                .small()
+                                .outline()
+                                .h(height::CONTROL_SM)
+                                .rounded(radius::CONTROL)
+                                .label(method_cur.clone())
+                                .dropdown_menu(move |mut menu, _, _| {
+                                    for m in HTTP_METHODS {
+                                        let w = weak_method.clone();
+                                        let m_str = m.to_owned();
+                                        menu = menu.item(
+                                            PopupMenuItem::new(m)
+                                                .checked(method_cur.eq_ignore_ascii_case(m))
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = w.update(cx, |v, cx| {
+                                                        v.client_http_method = m_str.clone();
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    menu
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&client_url).small().cleanable(true)),
+                        ),
+                )
+                .child(
+                    column()
+                        .w_full()
+                        .gap_1()
+                        .child(muted(t(locale, Text::RequestHeadersSection), cx))
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(110.))
+                                .rounded(radius::PANEL)
+                                .border_1()
+                                .border_color(theme.border)
+                                .overflow_hidden()
+                                .child(Editor::new(&client_headers).h_full()),
+                        ),
+                )
+                .child(
+                    column()
+                        .flex_1()
+                        .min_h(px(160.))
+                        .w_full()
+                        .gap_1()
+                        .child(muted(t(locale, Text::RequestBody), cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h(px(140.))
+                                .w_full()
+                                .rounded(radius::PANEL)
+                                .border_1()
+                                .border_color(theme.border)
+                                .overflow_hidden()
+                                .child(Editor::new(&client_body).h_full()),
+                        ),
+                )
+        };
+
+        let left_pane = column()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .p_4()
+            .gap_3()
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .child(mode_switch)
+                    .child(send_btn),
+            )
+            .child(builder_body);
+
+        let right_pane = if let Some(resp) = self.client_response.clone() {
+            let status_color = status_code_color(resp.status, cx);
+            let method_color = method_badge_color(&resp.method, cx);
+            let grpc_status =
+                extract_grpc_status(&[&resp.response_headers, &resp.response_trailers]);
+            let resp_id = resp.id;
+            let resp_headers_count = resp.response_headers.len() + resp.response_trailers.len();
+
+            let resp_header = column()
+                .flex_none()
+                .w_full()
+                .min_w_0()
+                .px_4()
+                .pt_3p5()
+                .pb_2p5()
+                .gap_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    row()
+                        .w_full()
+                        .min_w_0()
+                        .justify_between()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            row()
+                                .flex_1()
+                                .min_w_0()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .px_2()
+                                        .py(px(2.))
+                                        .rounded(radius::BADGE)
+                                        .bg(method_color.opacity(badge_alpha))
+                                        .text_size(text::CAPTION)
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(method_color)
+                                        .child(resp.method.clone()),
+                                )
+                                .when_some(resp.status, |r, code| {
+                                    r.child(
+                                        div()
+                                            .flex_none()
+                                            .px_2()
+                                            .py(px(2.))
+                                            .rounded(radius::BADGE)
+                                            .bg(status_color.opacity(badge_alpha))
+                                            .text_size(text::CAPTION)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(status_color)
+                                            .child(code.to_string()),
+                                    )
+                                })
+                                .when_some(resp.http_version.clone(), |r, ver| {
+                                    r.child(
+                                        div()
+                                            .flex_none()
+                                            .px_1p5()
+                                            .py(px(2.))
+                                            .rounded(radius::BADGE)
+                                            .bg(theme.muted)
+                                            .text_size(text::BADGE)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.muted_foreground)
+                                            .child(ver),
+                                    )
+                                })
+                                .when_some(grpc_status.clone(), |r, grpc| {
+                                    let c = if grpc.is_ok() {
+                                        theme.success
+                                    } else {
+                                        theme.danger
+                                    };
+                                    r.child(
+                                        div()
+                                            .flex_none()
+                                            .px_1p5()
+                                            .py(px(2.))
+                                            .rounded(radius::BADGE)
+                                            .bg(c.opacity(badge_alpha))
+                                            .text_size(text::BADGE)
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c)
+                                            .child(format!("gRPC {} {}", grpc.code, grpc.name)),
+                                    )
+                                })
+                                .child(
+                                    data_text(
+                                        format!(
+                                            "{} ms · {}",
+                                            resp.elapsed_ms,
+                                            bytes(resp.response_bytes as u64)
+                                        ),
+                                        cx,
+                                    )
+                                    .flex_none()
+                                    .text_size(text::CAPTION)
+                                    .text_color(theme.muted_foreground),
+                                ),
+                        )
+                        .child(
+                            Button::new("client-open-in-requests")
+                                .xsmall()
+                                .ghost()
+                                .rounded(radius::CONTROL)
+                                .label(if is_zh {
+                                    "在请求中查看"
+                                } else {
+                                    "Inspect"
+                                })
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.selected_id = Some(resp_id);
+                                    view.tab = CaptureTab::Requests;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .when_some(
+                    grpc_status.and_then(|g| {
+                        let ok = g.is_ok();
+                        g.message.map(|m| (ok, m))
+                    }),
+                    |col, (ok, msg)| {
+                        let c = if ok { theme.success } else { theme.danger };
+                        col.child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .rounded(radius::CONTROL)
+                                .bg(c.opacity(badge_alpha))
+                                .text_size(text::CAPTION)
+                                .text_color(c)
+                                .child(format!("grpc-message: {msg}")),
+                        )
+                    },
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            segment_group(cx)
+                                .child(
+                                    segment_tab(
+                                        "client-resp-body",
+                                        t(locale, Text::ResponseBody),
+                                        self.client_response_tab == ClientResponseTab::Body,
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, _, _, cx| {
+                                            view.client_response_tab = ClientResponseTab::Body;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    segment_tab(
+                                        "client-resp-headers",
+                                        format!(
+                                            "{} ({resp_headers_count})",
+                                            t(locale, Text::HeadersTab)
+                                        ),
+                                        self.client_response_tab == ClientResponseTab::Headers,
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, _, _, cx| {
+                                            view.client_response_tab = ClientResponseTab::Headers;
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        )
+                        .when_some(resp.decoded_response_type.clone(), |r, ty| {
+                            r.child(
+                                data_text(ty, cx)
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded(radius::BADGE)
+                                    .bg(theme.chart_2.opacity(badge_alpha))
+                                    .text_size(text::BADGE)
+                                    .text_color(theme.chart_2)
+                                    .truncate(),
+                            )
+                        }),
+                );
+
+            let resp_content: AnyElement = match self.client_response_tab {
+                ClientResponseTab::Body => {
+                    let body = resp.formatted_response_body();
+                    let ct = header_value(&resp.response_headers, "content-type")
+                        .unwrap_or("application/json")
+                        .to_owned();
+                    self.render_body_viewer(
+                        "client-resp-body-view",
+                        &ct,
+                        resp.response_bytes,
+                        &body,
+                        locale,
+                        cx,
+                    )
+                    .into_any_element()
+                }
+                ClientResponseTab::Headers => {
+                    let resp_pairs: Vec<(String, String)> = resp
+                        .response_headers
+                        .iter()
+                        .map(|h| (h.name.clone(), h.value.clone()))
+                        .collect();
+                    let trailer_pairs: Vec<(String, String)> = resp
+                        .response_trailers
+                        .iter()
+                        .map(|h| (h.name.clone(), h.value.clone()))
+                        .collect();
+                    column()
+                        .w_full()
+                        .min_w_0()
+                        .gap_4()
+                        .child(render_kv_table(
+                            "client-kv-resp-headers",
+                            t(locale, Text::ResponseHeadersSection),
+                            &resp_pairs,
+                            locale,
+                            cx,
+                        ))
+                        .when(!trailer_pairs.is_empty(), |col| {
+                            col.child(render_kv_table(
+                                "client-kv-resp-trailers",
+                                t(locale, Text::ResponseTrailersSection),
+                                &trailer_pairs,
+                                locale,
+                                cx,
+                            ))
+                        })
+                        .into_any_element()
+                }
+            };
+
+            column()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .child(resp_header)
+                .child(
+                    column()
+                        .id("capture-client-resp-scroll")
+                        .flex_1()
+                        .w_full()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .p_4()
+                        .child(resp_content),
+                )
+        } else {
+            column()
+                .size_full()
+                .min_w_0()
+                .items_center()
+                .justify_center()
+                .p_6()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(text::SECTION)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(if is_zh {
+                            "HTTP & HTTP/2 gRPC 客户端"
+                        } else {
+                            "HTTP & HTTP/2 gRPC Client"
+                        }),
+                )
+                .child(muted(
+                    if is_zh {
+                        "直接发送 HTTP 或基于 .proto 的 HTTP/2 gRPC 请求，响应与 Trailers 将自动记录到抓包列表。"
+                    } else {
+                        "Send HTTP or .proto-backed HTTP/2 gRPC unary calls; responses & trailers are recorded into Capture."
+                    },
+                    cx,
+                ))
+        };
+
+        let max_left = (window.viewport_size().width * 0.56).clamp(px(380.), px(640.));
+        card(cx)
+            .p_0()
+            .gap_0()
+            .size_full()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                h_resizable("capture-client-hsplit")
+                    .child(
+                        resizable_panel()
+                            .size(px(480.))
+                            .size_range(px(340.)..max_left)
+                            .child(left_pane),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size_range(px(360.)..Pixels::MAX)
+                            .child(right_pane),
+                    ),
+            )
+    }
+
     fn render_inspector(
         &self,
         ex: &CapturedExchange,
@@ -1695,8 +3121,13 @@ impl CaptureView {
         let has_rewrite_diff =
             ex.original_request_body.is_some() || ex.original_response_body.is_some();
         let has_resp_diff = ex.original_response_body.is_some();
-        let show_strip =
-            ex.protocol_tag.is_some() || !ex.matched_rules.is_empty() || has_rewrite_diff;
+        let grpc_status = extract_grpc_status(&[&ex.response_headers, &ex.response_trailers]);
+        let llm_transcript = parse_llm_sse_transcript(ex);
+        let show_frames_tab = ex.is_stream() || llm_transcript.is_some();
+        let show_strip = ex.protocol_tag.is_some()
+            || !ex.matched_rules.is_empty()
+            || has_rewrite_diff
+            || grpc_status.as_ref().is_some_and(|g| g.message.is_some());
         let weak_for_copy = cx.weak_entity();
         let weak_for_more = cx.weak_entity();
 
@@ -1756,6 +3187,39 @@ impl CaptureView {
                             .text_color(badge_fg)
                             .child(ex.action.label()),
                     )
+                    .when_some(ex.http_version.clone(), |r, ver| {
+                        r.child(
+                            div()
+                                .flex_none()
+                                .px_1p5()
+                                .py(px(2.))
+                                .rounded(radius::BADGE)
+                                .bg(theme.muted)
+                                .text_size(text::BADGE)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.muted_foreground)
+                                .child(ver),
+                        )
+                    })
+                    .when_some(grpc_status.clone(), |r, grpc| {
+                        let grpc_color = if grpc.is_ok() {
+                            theme.success
+                        } else {
+                            theme.danger
+                        };
+                        r.child(
+                            div()
+                                .flex_none()
+                                .px_1p5()
+                                .py(px(2.))
+                                .rounded(radius::BADGE)
+                                .bg(grpc_color.opacity(badge_alpha))
+                                .text_size(text::BADGE)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(grpc_color)
+                                .child(format!("gRPC {} {}", grpc.code, grpc.name)),
+                        )
+                    })
                     .when(ex.stream_kind != StreamKind::None, |r| {
                         r.child(
                             div()
@@ -2083,6 +3547,26 @@ impl CaptureView {
                             .child(proto_text),
                     );
                 }
+                if let Some(grpc) = grpc_status.as_ref()
+                    && let Some(msg) = grpc.message.as_deref()
+                {
+                    let grpc_color = if grpc.is_ok() {
+                        theme.success
+                    } else {
+                        theme.danger
+                    };
+                    left_items = left_items.child(
+                        div()
+                            .px_1p5()
+                            .py(px(1.))
+                            .rounded(radius::BADGE)
+                            .bg(grpc_color.opacity(badge_alpha))
+                            .text_size(text::BADGE)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(grpc_color)
+                            .child(format!("grpc-message: {msg}")),
+                    );
+                }
                 for hit in &ex.matched_rules {
                     let (stage_label, stage_color) = match hit.stage {
                         RuleHitStage::Request => ("REQ", theme.chart_1),
@@ -2171,12 +3655,13 @@ impl CaptureView {
             });
 
         // Clean Apple underline inspector tabs
-        let headers_count = ex.request_headers.len() + ex.response_headers.len();
+        let headers_count =
+            ex.request_headers.len() + ex.response_headers.len() + ex.response_trailers.len();
         let mut inspector_tabs: Vec<(InspectorTab, String)> = vec![(
             InspectorTab::Headers,
             format!("{} ({headers_count})", t(locale, Text::HeadersTab)),
         )];
-        if ex.is_stream() {
+        if show_frames_tab {
             inspector_tabs.push((
                 InspectorTab::Frames,
                 format!("{} ({})", t(locale, Text::FramesTab), ex.frames.len()),
@@ -2203,7 +3688,7 @@ impl CaptureView {
                 t(locale, Text::CompareAction).to_owned(),
             ));
         }
-        let active_itab = if self.inspector_tab == InspectorTab::Frames && !ex.is_stream() {
+        let active_itab = if self.inspector_tab == InspectorTab::Frames && !show_frames_tab {
             InspectorTab::Headers
         } else {
             self.inspector_tab
@@ -2282,6 +3767,18 @@ impl CaptureView {
                         (h.name.clone(), val)
                     })
                     .collect();
+                let trailer_pairs: Vec<(String, String)> = ex
+                    .response_trailers
+                    .iter()
+                    .map(|h| {
+                        let val = if privacy {
+                            redact_header_value(&h.name, &h.value)
+                        } else {
+                            h.value.clone()
+                        };
+                        (h.name.clone(), val)
+                    })
+                    .collect();
                 let req_cookies_disp: Vec<(String, String)> = req_cookies
                     .into_iter()
                     .map(|(k, v)| {
@@ -2348,9 +3845,20 @@ impl CaptureView {
                         locale,
                         cx,
                     ))
+                    .when(!trailer_pairs.is_empty(), |col| {
+                        col.child(render_kv_table(
+                            "kv-resp-trailers",
+                            t(locale, Text::ResponseTrailersSection),
+                            &trailer_pairs,
+                            locale,
+                            cx,
+                        ))
+                    })
                     .into_any_element()
             }
-            InspectorTab::Frames => render_stream_frames(ex, locale, cx).into_any_element(),
+            InspectorTab::Frames => self
+                .render_stream_inspector(ex, llm_transcript.as_ref(), locale, cx)
+                .into_any_element(),
             InspectorTab::ResponseBody => {
                 let raw_body = ex.formatted_response_body();
                 let body = if self.privacy_mode {
@@ -4008,104 +5516,569 @@ impl CaptureView {
             ));
         out
     }
-}
 
-fn render_stream_frames(ex: &CapturedExchange, locale: Locale, cx: &App) -> Div {
-    let theme = cx.theme();
-    if ex.frames.is_empty() {
-        return div().p_4().child(muted(t(locale, Text::Empty), cx));
-    }
-    let mut list = column()
-        .gap_0()
-        .w_full()
-        .min_w_0()
-        .rounded(radius::PANEL)
-        .border_1()
-        .border_color(theme.border)
-        .overflow_hidden();
-
-    for (idx, frame) in ex.frames.iter().enumerate() {
-        let payload_copy = frame.payload.clone();
-        let dir_color = match frame.direction {
-            vela_domain::FrameDirection::Outbound => theme.primary,
-            vela_domain::FrameDirection::Inbound => theme.success,
-            vela_domain::FrameDirection::Event => theme.warning,
+    fn render_stream_inspector(
+        &self,
+        ex: &CapturedExchange,
+        llm_transcript: Option<&LlmTranscript>,
+        locale: Locale,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = cx.theme().clone();
+        let total_frame_bytes: u64 = ex.frames.iter().map(|f| f.bytes as u64).sum();
+        let stream_label = match ex.stream_kind {
+            StreamKind::Sse => "SSE",
+            StreamKind::WebSocket => "WebSocket",
+            StreamKind::None => "Stream",
         };
-        let label = frame
-            .event_type
-            .as_deref()
-            .unwrap_or(frame.opcode.as_str())
-            .to_owned();
-        let row_bg = if idx % 2 == 1 {
-            theme.muted.opacity(0.22)
+        let duration_ms = ex
+            .frames
+            .last()
+            .map(|f| f.offset_ms)
+            .unwrap_or(ex.elapsed_ms);
+
+        let header = row()
+            .w_full()
+            .flex_wrap()
+            .justify_between()
+            .items_center()
+            .gap_2()
+            .child(
+                row()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .px_2()
+                            .py(px(2.))
+                            .rounded(radius::BADGE)
+                            .bg(theme.primary.opacity(0.16))
+                            .text_size(text::BADGE)
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.primary)
+                            .child(stream_label),
+                    )
+                    .child(
+                        data_text(
+                            format!(
+                                "{} frames · {} · {} ms",
+                                ex.frames.len(),
+                                bytes(total_frame_bytes),
+                                duration_ms
+                            ),
+                            cx,
+                        )
+                        .text_size(text::CAPTION)
+                        .text_color(theme.muted_foreground),
+                    ),
+            )
+            .when(llm_transcript.is_some(), |r| {
+                r.child(
+                    segment_group(cx)
+                        .child(
+                            segment_tab(
+                                "stream-mode-llm",
+                                t(locale, Text::LlmTranscriptTab),
+                                self.sse_llm_view,
+                                cx,
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.sse_llm_view = true;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            segment_tab(
+                                "stream-mode-timeline",
+                                t(locale, Text::FramesTimelineTab),
+                                !self.sse_llm_view,
+                                cx,
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.sse_llm_view = false;
+                                cx.notify();
+                            })),
+                        ),
+                )
+            });
+
+        let content = if let (Some(transcript), true) = (llm_transcript, self.sse_llm_view) {
+            render_llm_transcript(transcript, locale, cx)
         } else {
-            theme.transparent
+            self.render_frames_timeline(ex, locale, cx)
         };
+
+        column()
+            .w_full()
+            .min_w_0()
+            .gap_3()
+            .child(header)
+            .child(content)
+    }
+
+    fn render_frames_timeline(
+        &self,
+        ex: &CapturedExchange,
+        locale: Locale,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = cx.theme().clone();
+        if ex.frames.is_empty() {
+            return div().p_4().child(muted(t(locale, Text::Empty), cx));
+        }
+        let mut list = column()
+            .gap_0()
+            .w_full()
+            .min_w_0()
+            .rounded(radius::PANEL)
+            .border_1()
+            .border_color(theme.border)
+            .overflow_hidden();
+
         list = list.child(
             row()
-                .id(("stream-frame", idx))
                 .w_full()
-                .min_w_0()
+                .h(height::TABLE_HEADER)
                 .px_3()
-                .py_2()
                 .gap_2p5()
-                .items_start()
-                .bg(row_bg)
+                .items_center()
+                .bg(theme.muted.opacity(0.6))
                 .border_b_1()
-                .border_color(theme.border.opacity(0.45))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.list_hover))
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(payload_copy.clone()))
-                })
-                .child(
-                    data_text(format!("#{}", frame.seq), cx)
-                        .w(px(34.))
-                        .flex_none()
-                        .text_size(text::CAPTION)
-                        .text_color(theme.muted_foreground),
-                )
+                .border_color(theme.border)
+                .text_size(text::CAPTION)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .child(div().w(px(36.)).flex_none().child("#"))
+                .child(div().w(px(110.)).flex_none().child(match locale {
+                    Locale::ZhCn => "方向 / 事件",
+                    Locale::En => "Event",
+                }))
+                .child(div().flex_1().min_w_0().child(t(locale, Text::Payload)))
                 .child(
                     div()
-                        .w(px(20.))
-                        .flex_none()
-                        .text_size(text::COMPACT)
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(dir_color)
-                        .child(frame.direction.arrow()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .px_1p5()
-                        .py(px(1.))
-                        .rounded(radius::BADGE)
-                        .bg(dir_color.opacity(0.14))
-                        .text_size(text::BADGE)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(dir_color)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(text::COMPACT)
-                        .font_family(theme.mono_font_family.clone())
-                        .text_color(theme.foreground)
-                        .child(frame.payload.clone()),
-                )
-                .child(
-                    data_text(format!("+{}ms", frame.offset_ms), cx)
-                        .w(px(62.))
+                        .w(px(58.))
                         .flex_none()
                         .text_right()
+                        .child(match locale {
+                            Locale::ZhCn => "大小",
+                            Locale::En => "Size",
+                        }),
+                )
+                .child(
+                    div()
+                        .w(px(64.))
+                        .flex_none()
+                        .text_right()
+                        .child(t(locale, Text::TimeColumn)),
+                )
+                .child(div().w(px(24.)).flex_none()),
+        );
+
+        let last_idx = ex.frames.len().saturating_sub(1);
+        for (idx, frame) in ex.frames.iter().enumerate() {
+            let seq = frame.seq;
+            let expanded = self.expanded_frame_seq == Some(seq);
+            let payload_copy = frame.payload.clone();
+            let dir_color = match frame.direction {
+                vela_domain::FrameDirection::Outbound => theme.primary,
+                vela_domain::FrameDirection::Inbound => theme.success,
+                vela_domain::FrameDirection::Event => theme.warning,
+            };
+            let label = frame
+                .event_type
+                .as_deref()
+                .unwrap_or(frame.opcode.as_str())
+                .to_owned();
+            let preview = if expanded {
+                frame.payload.clone()
+            } else {
+                frame_payload_preview(&frame.payload, 140)
+            };
+            let row_bg = if expanded {
+                theme.accent.opacity(0.65)
+            } else if idx % 2 == 1 {
+                theme.muted.opacity(0.22)
+            } else {
+                theme.transparent
+            };
+            list = list.child(
+                row()
+                    .id(("stream-frame", idx))
+                    .w_full()
+                    .min_w_0()
+                    .px_3()
+                    .py_2()
+                    .gap_2p5()
+                    .items_start()
+                    .bg(row_bg)
+                    .when(idx < last_idx, |r| {
+                        r.border_b_1().border_color(theme.border.opacity(0.45))
+                    })
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(if expanded {
+                            theme.accent.opacity(0.75)
+                        } else {
+                            theme.list_hover
+                        })
+                    })
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.expanded_frame_seq = if view.expanded_frame_seq == Some(seq) {
+                            None
+                        } else {
+                            Some(seq)
+                        };
+                        cx.notify();
+                    }))
+                    .child(
+                        data_text(format!("#{seq}"), cx)
+                            .w(px(36.))
+                            .flex_none()
+                            .text_size(text::CAPTION)
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        row()
+                            .w(px(110.))
+                            .flex_none()
+                            .gap_1()
+                            .items_center()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(text::COMPACT)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(dir_color)
+                                    .child(frame.direction.arrow()),
+                            )
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded(radius::BADGE)
+                                    .bg(dir_color.opacity(0.14))
+                                    .text_size(text::BADGE)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(dir_color)
+                                    .truncate()
+                                    .child(label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(text::COMPACT)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.foreground)
+                            .when(!expanded, |d| d.whitespace_nowrap().truncate())
+                            .child(preview),
+                    )
+                    .child(
+                        data_text(bytes(frame.bytes as u64), cx)
+                            .w(px(58.))
+                            .flex_none()
+                            .text_right()
+                            .text_size(text::CAPTION)
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        data_text(format!("+{}ms", frame.offset_ms), cx)
+                            .w(px(64.))
+                            .flex_none()
+                            .text_right()
+                            .text_size(text::CAPTION)
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        Button::new(("stream-frame-copy", idx))
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Copy)
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    payload_copy.clone(),
+                                ));
+                            }),
+                    ),
+            );
+        }
+        list
+    }
+}
+
+fn render_llm_transcript(transcript: &LlmTranscript, locale: Locale, cx: &App) -> Div {
+    let theme = cx.theme();
+    let dark = theme.mode.is_dark();
+    let badge_alpha = if dark { 0.22 } else { 0.14 };
+
+    let mut meta_pills = row()
+        .flex_1()
+        .min_w_0()
+        .flex_wrap()
+        .items_center()
+        .gap_1p5()
+        .child(
+            div()
+                .flex_none()
+                .px_2()
+                .py(px(2.))
+                .rounded(radius::BADGE)
+                .bg(theme.chart_2.opacity(badge_alpha))
+                .text_size(text::BADGE)
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme.chart_2)
+                .child(transcript.provider),
+        );
+
+    if let Some(model) = transcript.model.as_deref() {
+        meta_pills = meta_pills.child(
+            data_text(model.to_owned(), cx)
+                .flex_none()
+                .px_2()
+                .py(px(2.))
+                .rounded(radius::BADGE)
+                .bg(theme.muted)
+                .text_size(text::CAPTION)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground),
+        );
+    }
+
+    meta_pills = meta_pills.child(
+        data_text(format!("{} chunks", transcript.chunk_count), cx)
+            .flex_none()
+            .px_1p5()
+            .py(px(2.))
+            .rounded(radius::BADGE)
+            .bg(theme.muted.opacity(0.65))
+            .text_size(text::BADGE)
+            .text_color(theme.muted_foreground),
+    );
+
+    if let Some(reason) = transcript.finish_reason.as_deref() {
+        meta_pills = meta_pills.child(
+            data_text(reason.to_owned(), cx)
+                .flex_none()
+                .px_1p5()
+                .py(px(2.))
+                .rounded(radius::BADGE)
+                .bg(theme.success.opacity(badge_alpha))
+                .text_size(text::BADGE)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.success),
+        );
+    }
+
+    if let Some(usage) = transcript.usage.as_ref() {
+        let mut parts = Vec::new();
+        if let Some(i) = usage.input_tokens {
+            parts.push(format!("in {i}"));
+        }
+        if let Some(o) = usage.output_tokens {
+            parts.push(format!("out {o}"));
+        }
+        if let Some(tot) = usage.total_tokens {
+            parts.push(format!("total {tot}"));
+        }
+        if !parts.is_empty() {
+            meta_pills = meta_pills.child(
+                data_text(
+                    format!("{}: {}", t(locale, Text::LlmUsageLabel), parts.join(" · ")),
+                    cx,
+                )
+                .flex_none()
+                .px_2()
+                .py(px(2.))
+                .rounded(radius::BADGE)
+                .bg(theme.primary.opacity(badge_alpha))
+                .text_size(text::BADGE)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.primary),
+            );
+        }
+    }
+
+    let assistant_copy = transcript.assistant_text.clone();
+    let summary_bar = row()
+        .w_full()
+        .min_w_0()
+        .justify_between()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .rounded(radius::PANEL)
+        .bg(theme.muted.opacity(0.45))
+        .border_1()
+        .border_color(theme.border)
+        .child(meta_pills)
+        .when(!assistant_copy.is_empty(), |r| {
+            r.child(
+                Button::new("llm-transcript-copy")
+                    .small()
+                    .ghost()
+                    .h(height::CONTROL_SM)
+                    .rounded(radius::CONTROL)
+                    .icon(IconName::Copy)
+                    .label(t(locale, Text::CopyBody))
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(assistant_copy.clone()));
+                    }),
+            )
+        });
+
+    let mut out = column().w_full().min_w_0().gap_3().child(summary_bar);
+
+    if !transcript.thinking_text.is_empty() {
+        out = out.child(
+            column()
+                .w_full()
+                .min_w_0()
+                .gap_1p5()
+                .p_3()
+                .rounded(radius::PANEL)
+                .bg(theme.muted.opacity(0.32))
+                .border_1()
+                .border_color(theme.border.opacity(0.8))
+                .child(
+                    div()
                         .text_size(text::CAPTION)
-                        .text_color(theme.muted_foreground),
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(t(locale, Text::LlmThinkingLabel)),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(text::COMPACT)
+                        .text_color(theme.muted_foreground)
+                        .child(transcript.thinking_text.clone()),
                 ),
         );
     }
-    list
+
+    if !transcript.assistant_text.is_empty() {
+        out = out.child(
+            column()
+                .w_full()
+                .min_w_0()
+                .gap_1p5()
+                .p_3p5()
+                .rounded(radius::PANEL)
+                .bg(theme.group_box)
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .text_size(text::CAPTION)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.primary)
+                        .child(t(locale, Text::LlmAssistantLabel)),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(text::BODY)
+                        .text_color(theme.foreground)
+                        .child(transcript.assistant_text.clone()),
+                ),
+        );
+    }
+
+    if !transcript.tool_calls.is_empty() {
+        let mut calls_col = column().w_full().min_w_0().gap_2().child(
+            div()
+                .text_size(text::CAPTION)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(format!(
+                    "{} ({})",
+                    t(locale, Text::LlmToolCallsLabel),
+                    transcript.tool_calls.len()
+                )),
+        );
+        for (idx, tc) in transcript.tool_calls.iter().enumerate() {
+            let args_copy = tc.arguments.clone();
+            calls_col = calls_col.child(
+                column()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1p5()
+                    .p_3()
+                    .rounded(radius::PANEL)
+                    .bg(theme.muted.opacity(0.35))
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                row()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(
+                                        data_text(
+                                            if tc.name.is_empty() {
+                                                format!("tool_{idx}")
+                                            } else {
+                                                tc.name.clone()
+                                            },
+                                            cx,
+                                        )
+                                        .px_2()
+                                        .py(px(1.))
+                                        .rounded(radius::BADGE)
+                                        .bg(theme.warning.opacity(badge_alpha))
+                                        .text_size(text::CAPTION)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.warning),
+                                    )
+                                    .when_some(tc.id.clone(), |r, id| {
+                                        r.child(
+                                            data_text(id, cx)
+                                                .text_size(text::CAPTION)
+                                                .text_color(theme.muted_foreground),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                Button::new(("llm-tool-copy", idx))
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(IconName::Copy)
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            args_copy.clone(),
+                                        ));
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(text::COMPACT)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.foreground)
+                            .child(if tc.arguments.is_empty() {
+                                "{}".to_owned()
+                            } else {
+                                tc.arguments.clone()
+                            }),
+                    ),
+            );
+        }
+        out = out.child(calls_col);
+    }
+
+    out
 }
 
 fn render_diff_section(title: &str, entries: &[DiffEntry], cx: &App) -> Div {

@@ -1,0 +1,9 @@
+id = "ext.graphql-inspector"
+name = "GraphQL Request Inspector"
+version = "1.2.0"
+description = "Detects GraphQL JSON request bodies and extracts operation name, operation type, root fields, variables, and formatted query."
+command = "python3"
+args = ["main.py"]
+hooks = ["decode_payload"]
+content_types = ["application/json", "application/graphql"]
+timeout_ms = 2000

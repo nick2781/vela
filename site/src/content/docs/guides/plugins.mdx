@@ -14,8 +14,42 @@ Everything in Vela is modeled as a **Plugin**. Built-in capabilities (`Capture`,
 | `vela.capture` | HTTPS/SSE/WS/gRPC MITM capture proxy, breakpoints, throttle | Core capture engine (`Capture`) |
 | `vela.routing` | Policy routing, System Proxy, TUN, DNS & profiles | `Policies`, `Rules`, `Profiles` |
 | `vela.diagnostics` | Egress IP/ASN audit, DNS stream, endpoint reachability | `Probe` |
-| `vela.rules.yaml` | Declarative YAML Rule Packs, JSON/Protobuf patch, Map Local mock | `Rewrite` |
+| `vela.rules.yaml` | Declarative YAML Rule Packs, JSON/Protobuf patch, Map Local & `delay_ms` | `Rewrite` |
 | `vela.decoder.protobuf` | Pure-Rust `.proto` compiler, gRPC & HTTP+Protobuf codec | `Protobuf Schemas` tab |
+
+---
+
+## Official External Plugins (`plugins/`)
+
+Vela ships with three zero-dependency official Python 3 JSON-RPC plugins in the repository's `plugins/` directory. Install them directly in one click from the **Official Plugins** catalog strip under **Plugins → Custom Plugins** in the desktop app, or via `vela plugin install`:
+
+| Plugin Directory | Plugin ID | Target Content Types | Structured Decoded Output |
+| --- | --- | --- | --- |
+| `plugins/llm-sse-decoder` | `ext.llm-sse-decoder` | `text/event-stream` | Aggregates OpenAI, Anthropic, and Gemini SSE deltas into `provider`, `model`, `assistant_text`, `tool_calls`, `usage`, and `chunk_count`. |
+| `plugins/jwt-inspector` | `ext.jwt-inspector` | `application/json`, `text/plain`, `application/jwt`, `application/x-www-form-urlencoded` | Detects JWTs in JSON, text, or `Bearer` payloads and decodes `header`, `claims`, UTC `exp`/`iat` timestamps, and expiration `status` (without signature verification). |
+| `plugins/graphql-inspector` | `ext.graphql-inspector` | `application/json`, `application/graphql` | Detects GraphQL request bodies (including batched arrays) and extracts `operation`, `type`, root `fields`, `variables`, and formatted `query`. |
+
+Install all three official plugins from a repository checkout:
+
+```bash
+vela plugin install ./plugins/llm-sse-decoder --link --json
+vela plugin install ./plugins/jwt-inspector --link --json
+vela plugin install ./plugins/graphql-inspector --link --json
+vela plugin list --json
+```
+
+Run the automated stdio JSON-RPC verification suite for all official plugins:
+
+```bash
+python3 plugins/test_plugins.py
+```
+
+### Live Runtime Diagnostics and Automatic Hot Reload
+
+Every installed external plugin exposes live telemetry on its **Plugins** card and in `vela plugin list --json`:
+
+- **Runtime Telemetry**: Displays total `invocations`, `last_duration_ms`, and compact/collapsible `last_stderr` or `last_error` diagnostics when a plugin logs to stderr or fails.
+- **Automatic Hot Reload**: Before invoking an external plugin, Vela checks the modification time (`mtime`) of `plugin.toml` and the plugin entrypoint — edits made in linked plugin directories take effect immediately without restarting Vela.
 
 ---
 
@@ -90,11 +124,11 @@ Invoked when a plugin declares `"decode_payload"` and the payload matches `conte
 
 ```json
 {
-  "url": "https://api.example.com/custom/binary",
   "method": "POST",
-  "direction": "response",
+  "url": "https://api.example.com/custom/binary",
+  "host": "api.example.com",
+  "path": "/custom/binary",
   "content_type": "application/x-vela-custom",
-  "headers": [["content-type", "application/x-vela-custom"]],
   "payload_base64": "ZW52PXN0YWdpbmc7ZmxhZz1vbg=="
 }
 ```
@@ -112,6 +146,10 @@ Invoked when a plugin declares `"decode_payload"` and the payload matches `conte
 }
 ```
 
+#### `describe` (Recommended Self-Description Convention)
+
+Official plugins also handle `"method": "describe"` to return their metadata (`id`, `name`, `version`, `description`, `hooks`, `content_types`) for automated smoke tests and `vela plugin test <id> --method describe`.
+
 #### `rewrite_request`
 
 Invoked before forwarding a captured HTTP/HTTPS request upstream.
@@ -122,6 +160,8 @@ Invoked before forwarding a captured HTTP/HTTPS request upstream.
 {
   "method": "POST",
   "url": "https://api.example.com/v1/orders",
+  "host": "api.example.com",
+  "path": "/v1/orders",
   "headers": {"content-type": "application/json"},
   "body_base64": "eyJpdGVtIjoiYm9vayJ9"
 }
@@ -131,9 +171,10 @@ Invoked before forwarding a captured HTTP/HTTPS request upstream.
 
 ```json
 {
+  "url": "https://staging.example.com/v1/orders",
   "set_headers": {"X-Plugin-Trace": "enabled"},
   "del_headers": ["X-Unwanted"],
-  "set_body_base64": "eyJpdGVtIjoiYm9vayIsInZpcCI6dHJ1ZX0="
+  "body_base64": "eyJpdGVtIjoiYm9vayIsInZpcCI6dHJ1ZX0="
 }
 ```
 
@@ -147,6 +188,8 @@ Invoked after receiving an upstream response and before delivering it to the cli
 {
   "method": "POST",
   "url": "https://api.example.com/custom/binary",
+  "host": "api.example.com",
+  "path": "/custom/binary",
   "status": 200,
   "headers": {"content-type": "application/x-vela-custom"},
   "body_base64": "ZW52PXN0YWdpbmc7ZmxhZz1vbg=="
@@ -157,10 +200,10 @@ Invoked after receiving an upstream response and before delivering it to the cli
 
 ```json
 {
-  "set_status": 200,
+  "status": 200,
   "set_headers": {"X-Vela-Example-Plugin": "custom-header-decoder"},
   "del_headers": ["Server"],
-  "set_body_base64": null
+  "body": "{\"ok\":true}"
 }
 ```
 

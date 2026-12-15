@@ -1,0 +1,9 @@
+id = "ext.llm-sse-decoder"
+name = "LLM SSE Stream Decoder"
+version = "1.2.0"
+description = "Aggregates OpenAI, Anthropic, and Gemini text/event-stream SSE deltas into structured transcripts with tool calls and token usage."
+command = "python3"
+args = ["main.py"]
+hooks = ["decode_payload"]
+content_types = ["text/event-stream"]
+timeout_ms = 2000

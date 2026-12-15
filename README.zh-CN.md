@@ -66,7 +66,7 @@
 
 ### 1. 流量分析（Analysis）—— 实时监控、历史统计与稳定性
 - **Activity 仪表盘**：一眼掌握实时上传/下载速率、直连与分流占比、活跃连接数、内核内存占用，以及带格式化悬浮提示的 1 分钟 / 5 分钟吞吐趋势图。
-- **请求列表与设备维度**：按**进程**、**域名**及**局域网设备（Device）**快速筛查连接；在请求详情中支持一键添加 **`DIRECT` / 当前策略 / `REJECT` 规则并立即重载**。
+- **请求列表、设备维度与一键 `连接 → MITM`**：按**进程**、**域名**及**局域网设备（Device）**快速筛查连接；在请求详情中一键添加 **`DIRECT` / 当前策略 / `REJECT` 规则并重载**，或在连接行右键一键**加入 MITM 抓包**。
 - **30 天历史流量与节点稳定性**：提供今日 / 近 7 天每日流量趋势、进程与域名排行，并在策略页与历史页记录各节点的平均延迟、抖动与成功率。
 - **菜单栏实时监控**：Retina 矢量托盘图标叠加 `R / G / D` 模式角标，可选双行 `KB/s` / `MB/s` 实时速率；点击任意活跃进程即可直达其连接详情。
 
@@ -80,10 +80,11 @@
   </picture>
 </p>
 
-- **桌面、手机 & iOS 模拟器 HTTPS 抓包（纯 Rust MITM）**：内置 `rcgen` + `rustls` 本地抓包代理，支持顶栏或菜单栏（`⇧⌘C`）一键启停。手机扫码或访问 `http://vela.ca` 下载 `.crt` / `.cer` 根证书，支持本机 macOS 与运行中的 **Xcode iOS 模拟器**一键安装信任根证书、自动识别抓包来源的本机 App 进程，以及按域名白名单精准解密（或一键 `解密全部 (*)`）。
-- **SSE / WebSocket 流帧、JSON 树形、断点拦截、Compose 与 Diff**：支持 **SSE (`text/event-stream`)** 与 **WebSocket** 逐帧捕获（`Frames` 视图）、**GraphQL `operationName`** 自动识别、结构化 **Cookies** / **Form Data** 表格与内联**图片预览**、交互式可折叠 **JSON 树形**、实时 **Breakpoints 断点拦截改写**、内置 **Compose 编辑重放**、结构化 **Diff**、全局 **Privacy 脱敏模式**、一键复制脱敏诊断 **Bundle** 与 **HAR 1.2** 导入导出。
-- **统一正则过滤、声明式 YAML 规则包与 Protobuf / gRPC 解析**：支持结构化检索与正则过滤（`method:POST status:5xx /v1\/checkout/`），可将当前过滤条件一键转为**声明式 YAML 规则包**（`~/.vela/rules.d/*.yaml` 与 Agent 临时 TTL 规则），支持请求/响应头、Query、URL 正则、Body 与 RFC 7396 `json_patch` 改写、带延迟模拟的本地 Mock、在线**模拟测试台（Test Bench）**、**规则管线追踪（Pipeline Trace）**与**改写前后对比（Before / After）**；内置纯 Rust **Protobuf / RPC 解码插件**（无需外部 `protoc`），导入 `.proto` 目录即可自动解码 gRPC 与 HTTP+Protobuf 载荷，甚至直接用 `json_patch` 在线改写 Protobuf 二进制响应。
-- **分层插件化架构**：在 **设置 → 插件与扩展** 中按需启停核心能力与流量管线插件（**路由与策略引擎**、**HTTPS 抓包与 MITM**、**连通性诊断**、**YAML 改写与 Mock 引擎**、**Protobuf / RPC 协议解析器**），并支持外部 stdio JSON-RPC 协议插件扩展（`~/.vela/plugins/*/plugin.toml`）。
+- **桌面、手机 & iOS 模拟器 HTTP/1.1、HTTP/2 与 gRPC 抓包（纯 Rust MITM）**：内置 `rcgen` + `rustls` + `hyper` 本地抓包代理，支持顶栏或菜单栏（`⇧⌘C`）一键启停；通过 ALPN `h2` / `http/1.1` 协商实现原生 **HTTP/2** 与 **gRPC** 解密，完整保留 `grpc-status` / `grpc-message` 响应 Trailers；手机扫码或访问 `http://vela.ca` 下载 `.crt` / `.cer` 根证书，支持本机 macOS 与运行中的 **Xcode iOS 模拟器**一键安装信任根证书、自动识别抓包来源的本机 App 进程，以及按域名白名单精准解密（或一键 `解密全部 (*)`）。
+- **内置 HTTP 与 gRPC 客户端（`抓包 → 客户端`）**：直接在 Vela 内构造并发送 HTTP/HTTPS 与原生 HTTP/2 gRPC Unary 调用（支持 `https://` TLS+ALPN `h2` 与 `http://` h2c），自动读取已加载 `.proto` 方法列表并生成请求 JSON 骨架，支持自定义 Metadata/Header、解码 JSON 树结果，以及在抓包列表右键**在客户端中打开**。
+- **结构化过滤 DSL、列排序、`.vela` 会话归档与 LLM SSE 对话视图**：支持组合式结构化过滤 DSL（`status:>=400`、`duration:>500ms`、`protocol:grpc`、`has:rewrite`、`!host:telemetry.*`）、正则（`.*`）与一键**全文（Body）**检索；点击 **Status / Size / Duration / URL** 列头自由排序；逐帧查看 **SSE (`text/event-stream`)** 与 **WebSocket** 时间线并切换 **LLM Transcript** 聚合视图；支持无损 **`.vela` 会话归档**（完整保存流帧、HTTP/2 Trailers、解码正文与规则追踪）、**HAR 1.2**、实时**断点**、**Diff** 与脱敏诊断 **Bundle**。
+- **声明式 YAML 规则包（`map_local` 与 `delay_ms`）与 Protobuf / gRPC 解析**：可将当前过滤条件一键转为**声明式 YAML 规则包**（`~/.vela/rules.d/*.yaml` 与 Agent 临时 TTL 规则），支持请求/响应头、Query、URL 正则、Body 与 RFC 7396 `json_patch` 改写、原生 **`map_local` 本地文件映射**（自动安全识别 MIME）与 **`delay_ms` 延迟注入**（支持 `map_local` / `mock` / `response`）、在线**模拟测试台（Test Bench）**、**规则管线追踪（Pipeline Trace）**与**改写前后对比（Before / After）**；内置纯 Rust **Protobuf / RPC 解码插件**（无需外部 `protoc`），导入 `.proto` 目录即可自动解码 gRPC 与 HTTP+Protobuf 载荷，并直接用 `json_patch` 在线改写 Protobuf 二进制响应。
+- **分层插件化架构、官方插件一键目录与自动热重载**：在 **设置 → 插件与扩展** 中按需启停核心能力与流量管线插件（**路由与策略引擎**、**HTTPS 抓包与 MITM**、**连通性诊断**、**YAML 改写与 Mock 引擎**、**Protobuf / RPC 协议解析器**），支持在 **插件 → 自定义插件** 一键安装三款零依赖官方 Python 3 JSON-RPC 插件（[`plugins/llm-sse-decoder`](plugins/llm-sse-decoder/)、[`plugins/jwt-inspector`](plugins/jwt-inspector/)、[`plugins/graphql-inspector`](plugins/graphql-inspector/)），并实时展示插件调用次数、耗时与 `stderr` 诊断，修改插件文件后自动热重载。
 - **连通性诊断（Connectivity）**：独立诊断页面，并排对比 **Proxy vs. Direct** 出口 IP、ASN 与归属地，支持指定任意策略组或节点测速、12 项分类服务连通性矩阵、自定义 URL 探测与一键复制诊断报告。
 
 ### 3. 独立 Vela Dashboard（`⌘⇧D`）
@@ -106,19 +107,44 @@
 - **实时 DNS 查询流、缓存与 Hosts**：实时观测 DNS 解析流、发起按记录类型的 DNS 查询、刷新 FakeIP / DNS 缓存、图形化编辑本地 Hosts，并支持实时日志筛选导出。
 - **内置多标签配置编辑器**：同屏编辑基础 YAML、Merge 覆写与 JavaScript 覆写脚本，实时预览生效配置，保存前自动校验并在失败时保持原配置，支持只读迁移外部本地配置。
 
-### 5. AI-Friendly 命令行工具（`vela` CLI）
+### 5. AI-Friendly 命令行（`vela`）、无头守护进程（`vela daemon`）与原生 MCP Server（`vela mcp`）
 在 **设置 → 命令行工具** 中一键将 `vela` 链接至 `PATH`（直接指向 `Vela.app` 内置的零 UI 轻量 `vela-cli` 二进制），或直接一行命令安装独立 CLI 二进制：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/nick2781/vela/main/scripts/install-cli.sh | sh
 ```
 
+#### 原生 stdio MCP Server（Claude Code / Cursor / Antigravity）
+
+Vela 内置零开销原生 stdio MCP Server（`vela mcp`，`protocolVersion: "2024-11-05"`），直连本地 `vela-ctl.sock` 暴露 11 个实时网络调试与接口调用工具（`vela_status`、`vela_capture_list`、`vela_capture_inspect`、`vela_capture_replay`、`vela_client_http`、`vela_client_grpc`、`vela_rule_apply_ttl`、`vela_rule_list`、`vela_rule_clear_ephemeral`、`vela_proto_decode`、`vela_route_check`）：
+
+```json
+{
+  "mcpServers": {
+    "vela": {
+      "command": "vela",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+也可以在 Claude Code 中一行注册：`claude mcp add vela -- vela mcp`。
+
+#### 官方插件与常用 CLI 命令
+
 在终端、自动化脚本或 AI 编程助手中直接与运行中的 Vela 通信，全面支持 `--json` 结构化输出、不重复启动内核，并内置带 SHA-256 校验的 `vela update` 自更新能力：
 
 ```bash
-# 运行状态与环境体检
+# 无头守护进程、运行状态与环境体检
+vela daemon --capture-port 9098 --mitm --json
 vela status --json
 vela doctor --json
+
+# 内置 HTTP 与原生 HTTP/2 gRPC 客户端
+vela call http POST https://api.example.com/v1/orders -H "Content-Type: application/json" -d '{"ok":true}' --json
+vela call grpc-methods --json
+vela call grpc https://rpc.example.test:443 user.v1.UserService/GetProfile -d '{"userId":"u_42"}' --json
 
 # 分流与代理（模式、系统代理、TUN、策略、规则、DNS、连通性）
 vela route mode rule
@@ -128,15 +154,17 @@ vela route rule test example.com --json
 vela route dns query github.com --json
 vela route check --url https://api.github.com --json
 
-# 抓包与调试（HTTPS/SSE/WS、监听/等待、断点、Compose、Diff、脱敏诊断包、HAR、iOS 模拟器 CA）
+# 抓包与调试（HTTPS/H2/gRPC/SSE/WS、重放断言、.vela 会话归档、断点、脱敏诊断包、HAR）
 vela capture on --takeover
 vela capture watch --host api.example.com --status 5xx --json
 vela capture wait --host api.example.com --path /v1/checkout --timeout 30 --json
 vela capture list --stream --process Cursor --json
 vela capture show 7 --json
+vela capture replay 7 --assert "status=200" --assert "max_ms=500" --assert "json.ok=true" --json
+vela capture export-session ./incident.vela --json
+vela capture import-session ./incident.vela --json
 vela capture bundle 7
 vela capture breakpoint add "*/v1/pay*" -X POST
-vela capture compose -X POST --url https://api.example.com/v1/test -H "Content-Type: application/json" -d '{"ok":true}' --json
 vela capture diff 4 3 --json
 vela capture import session.har --json
 vela capture simulator install-ca --json
@@ -149,8 +177,11 @@ vela rules test ./checkout-debug.yaml -X POST --url https://api.example.com/v1/c
 vela rules apply ./checkout-debug.yaml --ephemeral --ttl 15m --json
 vela rules clear-ephemeral --json
 
-# 插件化管理与 Protobuf / RPC Schema 注册表
+# 插件化管理（官方 Python 3 JSON-RPC 插件与 Protobuf / RPC Schema 注册表）
 vela plugin list --json
+vela plugin install ./plugins/llm-sse-decoder --link --json
+vela plugin install ./plugins/jwt-inspector --link --json
+vela plugin install ./plugins/graphql-inspector --link --json
 vela plugin disable vela.routing --json
 vela plugin protobuf apply ./protobuf.yaml --json
 
@@ -159,7 +190,8 @@ vela traffic watch --process curl --json
 vela traffic requests --process curl --json
 vela traffic history --days 7 --json
 
-# AI Agent Skill 一键安装与独立 CLI 自更新
+# 原生 MCP Server、AI Agent Skill 一键安装与独立 CLI 自更新
+vela mcp
 vela skill --install
 vela update --check --json
 vela update

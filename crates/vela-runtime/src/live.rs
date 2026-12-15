@@ -59,6 +59,7 @@ struct Live {
     settings: SettingsSnapshot,
     proxies: ProxySnapshot,
     last_network_env: Option<NetworkEnvironment>,
+    last_ipv6_available: Option<bool>,
     capture: super::capture::CaptureManager,
     plugins: Arc<vela_plugin::PluginRegistry>,
     stability: super::observability::StabilityTracker,
@@ -638,6 +639,8 @@ pub(super) async fn run(
                         reply,
                     } => {
                         let res = live.plugins.test_external_plugin(&id, &method, params);
+                        live.settings.plugins = live.plugins.snapshot();
+                        live.publish_settings();
                         let _ = reply.send(res);
                         continue;
                     }
@@ -696,6 +699,50 @@ pub(super) async fn run(
                                     "pretty_text": decoded.pretty_text,
                                 })
                             });
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::InvokeGrpcClient { req, reply } => {
+                        let state = live.capture.replay_state();
+                        tokio::spawn(async move {
+                            let res = super::capture::invoke_grpc_client(state, req).await;
+                            let _ = reply.send(res);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::ListGrpcMethods { reply } => {
+                        let _ = reply.send(live.plugins.list_grpc_methods());
+                        continue;
+                    }
+                    RuntimeCommand::ExportSession {
+                        path,
+                        exchanges,
+                        reply,
+                    } => {
+                        let content = export_session(&exchanges);
+                        tokio::spawn(async move {
+                            let _ = reply.send(tools::export_text(path, content).await);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::ImportSession { path, reply } => {
+                        let state = live.capture.replay_state();
+                        tokio::spawn(async move {
+                            let res = tokio::fs::read_to_string(&path)
+                                .await
+                                .map_err(|e| VelaError::Io(e.kind().to_string()))
+                                .and_then(|raw| vela_domain::import_session(&raw))
+                                .map(|items| state.import_exchanges(items));
+                            let _ = reply.send(res);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::InstallOfficialPlugin { name, reply } => {
+                        let res = live.plugins.install_official_plugin(&name);
+                        if let Ok((_, snap)) = &res {
+                            live.settings.plugins = snap.clone();
+                            live.publish_settings();
+                        }
                         let _ = reply.send(res);
                         continue;
                     }
@@ -963,6 +1010,9 @@ async fn initialize(
     let capture =
         super::capture::CaptureManager::new(repo.root(), tx.capture.clone(), plugins.clone());
     let stability = super::observability::StabilityTracker::new(tx.stability.clone());
+    let initial_ipv6 = disk(|| Ok(vela_platform::has_ipv6_connectivity()))
+        .await
+        .ok();
     let mut live = Live {
         #[cfg(target_os = "macos")]
         normal_client: client.clone(),
@@ -985,6 +1035,7 @@ async fn initialize(
         _socket_directory: socket_directory,
         proxy,
         last_network_env: None,
+        last_ipv6_available: initial_ipv6,
         settings: SettingsSnapshot {
             dashboard,
             desktop,
@@ -1687,6 +1738,47 @@ impl Live {
         if changed {
             self.last_network_env = Some(env);
             self.apply_network_automation_if_matched().await;
+            self.realign_ipv6_if_changed().await;
+        }
+    }
+
+    async fn realign_ipv6_if_changed(&mut self) {
+        let Ok(ipv6_available) = disk(|| Ok(vela_platform::has_ipv6_connectivity())).await else {
+            return;
+        };
+        if self.last_ipv6_available == Some(ipv6_available) {
+            return;
+        }
+        let previous = self.last_ipv6_available;
+        self.last_ipv6_available = Some(ipv6_available);
+        if !self.settings.connected {
+            return;
+        }
+        let repo = self.repo.clone();
+        let injections = self.injections.clone();
+        let payload = match disk(move || {
+            let snapshot = repo.snapshot()?;
+            let Some(id) = snapshot.selected else {
+                return Ok(None);
+            };
+            Ok(Some(repo.effective(&id, injections)?))
+        })
+        .await
+        {
+            Ok(Some(payload)) => payload,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(%error, "failed to load active profile for IPv6 re-alignment");
+                return;
+            }
+        };
+        tracing::info!(
+            previous_ipv6 = ?previous,
+            ipv6_available,
+            "network IPv6 connectivity changed; re-aligning runtime payload"
+        );
+        if let Err(error) = self.apply_payload(&payload).await {
+            tracing::warn!(%error, "dynamic IPv6 re-alignment failed");
         }
     }
 
@@ -1865,7 +1957,7 @@ impl Live {
         let r = self.repo.clone();
         let injections = self.injections.clone();
         let shared = self.settings.lan_proxy.clone();
-        let (payload, candidate) = disk(move || {
+        let (payload, candidate, ipv6_available) = disk(move || {
             let ipv6_available = vela_platform::has_ipv6_connectivity();
             let payload = r.effective(&profile_id, injections)?;
             let payload = align_runtime_ipv6(&payload, ipv6_available)?;
@@ -1874,9 +1966,10 @@ impl Live {
                 None => payload,
             };
             let candidate = r.write_candidate(&payload)?;
-            Ok((payload, candidate))
+            Ok((payload, candidate, ipv6_available))
         })
         .await?;
+        self.last_ipv6_available = Some(ipv6_available);
         validate(core.executable(), self.repo.root(), &candidate).await?;
         let r = self.repo.clone();
         disk(move || r.commit_runtime(&payload)).await?;
@@ -1950,7 +2043,7 @@ impl Live {
         let repo = self.repo.clone();
         let staged = payload.to_owned();
         let lan_proxy = self.settings.lan_proxy.clone();
-        let (candidate, old, port, staged) = disk(move || {
+        let (candidate, old, port, staged, ipv6_available) = disk(move || {
             let ipv6_available = vela_platform::has_ipv6_connectivity();
             let staged = align_runtime_ipv6(&staged, ipv6_available)?;
             let staged = match lan_proxy {
@@ -1962,9 +2055,11 @@ impl Live {
                 repo.runtime_payload()?,
                 vela_config::mixed_port(&staged)?,
                 staged,
+                ipv6_available,
             ))
         })
         .await?;
+        self.last_ipv6_available = Some(ipv6_available);
         if let Some(core) = &self.core {
             validate(core.executable(), self.repo.root(), &candidate).await?;
         }

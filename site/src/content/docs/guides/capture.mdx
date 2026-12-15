@@ -1,42 +1,72 @@
 ---
 title: Capture and MITM
-description: Inspect HTTPS, gRPC, Protobuf, GraphQL, SSE, and WebSocket traffic with unified regex filtering, breakpoints, throttling, and replay.
+description: Inspect HTTP/1.1, native HTTP/2, gRPC with trailers, Protobuf, GraphQL, SSE/LLM streams, and WebSocket traffic with full-body regex search, breakpoints, throttling, and replay.
 ---
 
-Vela's **Capture** view provides a dedicated traffic-analysis workspace with both top/bottom and side-by-side split layouts, a dedicated `Protocol` column, and an integrated inspector.
+Vela's **Capture** view provides a dedicated Surge-inspired traffic-analysis workspace with both top/bottom and side-by-side split layouts, a dedicated `Protocol` column, and an integrated inspector.
 
 ![Vela Capture Dark Mode](/assets/capture-dark.png)
 
-## Unified Filter Bar
+## Native HTTP/2 and gRPC MITM Capture
 
-The filter bar supports both structured key/value tokens and raw regular expressions (toggle `.*` in the UI or pass `--regex` in the CLI).
+Vela's pure-Rust MITM proxy offers ALPN `h2` alongside `http/1.1` on generated leaf TLS certificates, keeping existing HTTP/1.1, WebSocket, and SSE capture paths intact while adding full HTTP/2 and gRPC visibility:
+
+- **ALPN `h2` Dispatch**: Negotiated HTTP/2 client connections are proxied end-to-end over HTTP/2 to upstream servers (with transparent fallback when an upstream only speaks HTTP/1.1) and tagged `H2` or `gRPC` in the `Protocol` column.
+- **Preserved HTTP/2 Trailers**: Trailing headers emitted after the response body — most importantly `grpc-status` and `grpc-message` — are captured on the exchange (`response_trailers`) and surfaced directly in the Capture inspector and CLI JSON output.
+- **Full Pipeline Parity**: YAML Request, `map_local`, Mock, and Response rewrite rules (including `delay_ms` latency injection) and the built-in pure-Rust Protobuf/gRPC codec run identically on HTTP/2 and gRPC exchanges.
+
+## Unified Filter DSL, Column Sorting, and Full-Body Search
+
+The filter bar supports a composable structured Filter DSL, raw regular expressions (toggle `.*` in the UI or pass `--regex` in the CLI), negation (`!`), and a dedicated **Body** toggle to search across request bodies, response bodies, and decoded Protobuf/plugin payloads.
 
 | Token | Meaning | Example |
 | --- | --- | --- |
-| `host:` | Match request hostname | `host:api.example.com` |
+| `host:` | Match request hostname (supports wildcards) | `host:*.openai.com` |
 | `path:` | Match URL path | `path:/v1/checkout` |
 | `method:` | Match HTTP method | `method:POST` |
-| `status:` | Exact code or status class | `status:5xx`, `status:200` |
-| `proto:` | Protocol tag | `proto:grpc`, `proto:graphql`, `proto:sse`, `proto:ws` |
+| `status:` | Exact code, status class, or numeric comparator | `status:200`, `status:5xx`, `status:>=400` |
+| `protocol:` / `proto:` | Protocol tag | `protocol:grpc`, `proto:h2`, `proto:graphql`, `proto:sse`, `proto:ws` |
+| `duration:` | Response latency threshold (`ms` or `s`) | `duration:>500ms` |
+| `has:` | Filter by pipeline metadata | `has:rewrite`, `has:mock` |
 | `rule:` | Matched YAML pack or rule ID | `rule:checkout-debug` |
 | `body:` | Substring or `/regex/` in body | `body:/"quota":\s*9999/` |
 | `process:` | Client process name | `process:Safari` |
+| `!<token>` | Negate any filter token | `!host:telemetry.*`, `!status:200` |
 
-Use the exact same syntax in the CLI:
+Click the **`Status`**, **`Size`**, **`Duration`**, or **`URL`** column headers in the Capture table to cycle between ascending, descending, and default chronological sort order.
+
+Use structured queries and replay assertions from the CLI as well:
 
 ```bash
 vela capture list --query "host:rpc.example.test proto:grpc status:200" --json
 vela capture watch --protocol grpc --body-regex "vip|quota" --json
 vela capture wait --query "method:POST path:/v1/checkout" --timeout 30 --json
+vela capture replay 1 --assert "status=200" --assert "max_ms=500" --assert "json.isVip=true" --json
 ```
 
-## Inspector Actions
+## Built-in HTTP and gRPC Client
 
-- **Replay & Compose**: Re-send any captured exchange or craft a custom HTTP/HTTPS request directly through the runtime.
+Open **Capture → Client** to build and invoke HTTP/HTTPS and native HTTP/2 gRPC unary requests directly inside Vela (every response is automatically recorded in Capture for inspection and diffing):
+
+- **HTTP Mode**: Select method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`), enter a URL, edit headers and request body, and inspect status, latency, size, headers, and collapsible JSON Tree / Raw output.
+- **gRPC Mode**: Enter an `https://` (TLS + ALPN `h2`) or `http://` (h2c) endpoint, pick any service/method discovered from your loaded `.proto` schemas to auto-fill a valid sample JSON request skeleton, attach custom metadata headers, and inspect `grpc-status`, `grpc-message`, response trailers, latency, and decoded JSON Tree output.
+- **Open in Client**: Right-click any captured HTTP or gRPC row in **Requests** and choose **Open in Client** to jump straight to the **Client** tab pre-filled with that request.
+- **CLI & MCP Parity**: Run the same requests from terminals or CI with `vela call http`, `vela call grpc`, and `vela call grpc-methods`, or from AI coding agents via `vela_client_http` and `vela_client_grpc`.
+
+## `.vela` Session Archives and Connections Integration
+
+- **Lossless `.vela` Session Archives**: Use **Save `.vela`** / **Open `.vela`** in the Capture toolbar (or `vela capture export-session trace.vela` / `vela capture import-session trace.vela`) to share complete versioned capture sessions — preserving SSE/WebSocket `frames`, HTTP/2 `response_trailers`, `http_version`, decoded Protobuf/plugin bodies, and YAML rule traces.
+- **One-Click `Connections → MITM`**: Right-click any live or recent socket row in **Connections** and choose **Add Host to MITM & Capture** to add the hostname to the MITM allowlist and ensure Capture + MITM is enabled immediately.
+
+## Streams, LLM SSE Transcripts, and Inspector Actions
+
+- **SSE & WebSocket Frame Timeline**: Inspect live and completed `text/event-stream` and WebSocket exchanges frame by frame (index, event type or direction, timestamp, and payload preview). For OpenAI, Anthropic, and Gemini SSE streams, switch to the **LLM Transcript** view to read aggregated assistant text, model metadata, tool calls, and token usage.
+- **Keyboard & Context Menu Ergonomics**: Navigate captured rows with Up/Down arrow keys and right-click any row to **Open in Client**, **Add host to MITM**, **Create YAML Rewrite**, **Replay**, **Copy URL**, or **Copy as cURL**.
+- **Replay & Assertions**: Re-send any captured exchange in the UI or assert status, latency, headers, body text, and JSON/Protobuf fields in CI via `vela capture replay <id> --assert ...`.
 - **YAML Rule Draft**: Click **YAML Rule** in the inspector (or run `vela rules from-capture <id>`) to generate a ready-to-edit YAML Rule Pack targeting that endpoint.
 - **Before / After Diff**: When a YAML rule or plugin mutates headers or payload (including decoded Protobuf JSON), toggle **Before / After** in the inspector or run `vela capture show <id> --diff`.
 - **Code Export**: Copy requests as `cURL`, `fetch`, `Python`, raw HTTP, or export redacted incident bundles (`vela capture bundle <id> --json`).
-- **HAR 1.2**: Import or export `.har` archives for sharing and offline inspection.
+- **HAR 1.2**: Import or export `.har` archives alongside lossless `.vela` session archives.
 
 ## Mobile Devices and iOS Simulators
 

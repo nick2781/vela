@@ -9,16 +9,16 @@ Vela is a native macOS network traffic analyzer and developer debugging workbenc
 
 ## Core Capabilities
 
-- **Traffic Capture & MITM**: Decrypt and inspect HTTPS, HTTP/2, gRPC, Protobuf, GraphQL, SSE, and WebSocket traffic from macOS apps, mobile devices on LAN, and iOS Simulators.
-- **Declarative YAML Rewrite & Mock**: Automate request header injection, response modification, RFC 7396 `json_patch` (including binary Protobuf re-encoding), and Map Local mocks with persistent or TTL-expiring Agent packs.
-- **Built-in & Custom Plugins**: Everything in Vela is modeled as a plugin. Toggle built-in capabilities (`Capture`, `Routing`, `Diagnostics`, `YAML Rule Packs`, `Protobuf / RPC Decoder`) or install custom JSON-RPC plugins written in Python, Node.js, Go, Rust, or Shell.
-- **Policy Routing & Diagnostics**: Rule/Global/Direct routing with simultaneous System Proxy and TUN coexistence, bypass lists, network automation, DNS stream inspection, and egress/endpoint probes.
-- **Unified Runtime for GUI & CLI**: Both the native desktop interface and `vela` CLI operate on the same `vela-runtime` engine via `vela-ctl.sock` with `--json` and NDJSON streaming support.
+- **Traffic Capture, HTTP/2 & gRPC MITM, and `.vela` Sessions**: Decrypt and inspect HTTP/1.1, native ALPN `h2` HTTP/2, gRPC (including preserved `grpc-status` and `grpc-message` response trailers), Protobuf, GraphQL, SSE/LLM streams, and WebSocket traffic from macOS apps, mobile devices on LAN, and iOS Simulators. Filter with a rich structured DSL (`status:>=400`, `duration:>500ms`, `!host:telemetry.*`), sort by column, jump straight from **Connections → Add Host to MITM**, and save/open lossless `.vela` capture session archives.
+- **Built-in HTTP & gRPC Client**: Craft and invoke HTTP/HTTPS and native HTTP/2 gRPC unary calls directly from **Capture → Client** (with `.proto` method discovery and auto-generated request JSON skeletons), `vela call http` / `vela call grpc`, or the `vela_client_http` / `vela_client_grpc` MCP tools.
+- **Declarative YAML Rewrite, Map Local & Latency Injection**: Automate request header injection, response modification, RFC 7396 `json_patch` (including binary Protobuf re-encoding), `map_local` local-file mocks with automatic MIME detection, and `delay_ms` latency injection in persistent or TTL-expiring Agent packs.
+- **Built-in & Official External Plugins**: Everything in Vela is modeled as a plugin. Toggle built-in capabilities (`Capture`, `Routing`, `Diagnostics`, `YAML Rule Packs`, `Protobuf / RPC Decoder`), install official zero-dependency Python 3 plugins (`llm-sse-decoder`, `jwt-inspector`, `graphql-inspector`) in one click from the **Plugins** catalog or CLI, and inspect live plugin telemetry with automatic hot reload.
+- **Unified Runtime, Headless Daemon, CLI & Native MCP Server**: The native desktop app, headless `vela daemon`, `vela` CLI (`--json` / NDJSON, `vela call`, `vela capture replay --assert`), and native stdio MCP server (`vela mcp` with 11 tools for Claude Code, Cursor, and Antigravity) all run on the same `vela-runtime` engine via `vela-ctl.sock`.
 
 ## Where to Start
 
-- [Quick Start](/quick-start/) — Install Vela, trust the local CA, capture your first HTTPS or gRPC exchange, and apply a YAML rewrite rule.
-- [Capture & MITM](/guides/capture/) — Unified filter bar, regex search, breakpoints, throttling, replay, compose, and mobile/simulator debugging.
-- [Declarative YAML Rewrite & Mock](/guides/rewrite/) — Full YAML Rule Pack specification, JSON/Protobuf patching, and ephemeral Agent TTL packs.
-- [Plugins & External Plugin Spec](/guides/plugins/) — Exact contract (`plugin.toml`, JSON-RPC 2.0 stdin/stdout protocol, hooks, and constraints) for building custom plugins.
-- [CLI & AI Agent Reference](/reference/cli/) — Complete `vela` CLI commands for automation and AI coding agents.
+- [Quick Start](/quick-start/) — Install Vela, trust the local CA, capture your first HTTPS or gRPC exchange, and connect `vela mcp`.
+- [Capture & MITM](/guides/capture/) — Native HTTP/2 & gRPC MITM with trailers, built-in HTTP & gRPC Client, structured Filter DSL, column sorting, `.vela` session archives, SSE/LLM transcript viewer, and mobile/simulator debugging.
+- [Declarative YAML Rewrite & Mock](/guides/rewrite/) — Full YAML Rule Pack specification, `map_local`, `delay_ms` latency injection, JSON/Protobuf patching, and ephemeral Agent TTL packs.
+- [Plugins & External Plugin Spec](/guides/plugins/) — One-click official plugins under `plugins/`, live diagnostics & hot reload, plus the exact contract (`plugin.toml`, JSON-RPC 2.0 stdin/stdout protocol, hooks) for custom plugins.
+- [CLI & AI Agent Reference](/reference/cli/) — Complete `vela` CLI reference (`vela daemon`, `vela call`, `vela capture replay --assert`) and native `vela mcp` stdio MCP server setup (11 tools) for Claude Code, Cursor, and Antigravity.

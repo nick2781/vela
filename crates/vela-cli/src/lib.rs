@@ -1,7 +1,11 @@
-//! AI-friendly CLI subcommands (`vela <status|route|capture|traffic|update> [--json]`).
+//! AI-friendly CLI subcommands (`vela <status|route|capture|traffic|rules|plugin|call|daemon|mcp|update> [--json]`).
 //!
 //! Talks to the running Vela desktop instance over its private Unix domain socket
 //! (`vela-ctl.sock`) without initializing GPUI or spawning a second routing engine.
+pub mod asserts;
+pub mod daemon;
+pub mod mcp;
+
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use clap::{Subcommand, ValueEnum};
@@ -59,8 +63,30 @@ pub enum Command {
         #[command(subcommand)]
         action: PluginCmd,
     },
+    /// Send HTTP or gRPC requests directly through Vela (recorded in Capture).
+    Call {
+        #[command(subcommand)]
+        action: CallCmd,
+    },
+    /// Run Vela headlessly (IPC control plane, Capture Proxy, YAML Rules & Plugins) without a GUI window.
+    Daemon {
+        /// Listening port for the HTTP/HTTPS Capture Proxy (default 9098).
+        #[arg(long)]
+        capture_port: Option<u16>,
+        /// Enable HTTPS MITM decryption on the Capture Proxy.
+        #[arg(long)]
+        mitm: bool,
+        /// Start only the IPC control plane without starting the Capture Proxy.
+        #[arg(long)]
+        no_capture: bool,
+        /// Optional custom Vela data directory (defaults to the standard app data directory).
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
     /// Diagnose Vela desktop, routing engine, System Proxy/TUN, Capture, Root CA, and CLI health.
     Doctor,
+    /// Run Vela as a native stdio Model Context Protocol (MCP) server for AI coding agents.
+    Mcp,
     /// Install or print the Vela AI Agent Skill (`SKILL.md`) for Claude Code, Codex, Cursor, and Antigravity.
     Skill {
         /// Install `SKILL.md` into detected AI coding agent skill directories.
@@ -249,6 +275,9 @@ pub enum CaptureCmd {
         /// Filter by matched YAML rule pack or rule ID.
         #[arg(long)]
         rule: Option<String>,
+        /// Case-insensitive substring or `/regex/` matched against request/response/decoded bodies.
+        #[arg(long)]
+        body_query: Option<String>,
         /// Regular expression matched against request/response/decoded bodies.
         #[arg(long)]
         body_regex: Option<String>,
@@ -290,6 +319,9 @@ pub enum CaptureCmd {
         /// Filter by matched YAML rule pack or rule ID.
         #[arg(long)]
         rule: Option<String>,
+        /// Case-insensitive substring or `/regex/` matched against request/response/decoded bodies.
+        #[arg(long)]
+        body_query: Option<String>,
         /// Regular expression matched against request/response/decoded bodies.
         #[arg(long)]
         body_regex: Option<String>,
@@ -322,6 +354,9 @@ pub enum CaptureCmd {
         /// Filter by matched YAML rule pack or rule ID.
         #[arg(long)]
         rule: Option<String>,
+        /// Case-insensitive substring or `/regex/` matched against request/response/decoded bodies.
+        #[arg(long)]
+        body_query: Option<String>,
         /// Regular expression matched against request/response/decoded bodies.
         #[arg(long)]
         body_regex: Option<String>,
@@ -341,8 +376,13 @@ pub enum CaptureCmd {
     },
     /// Export a redacted incident diagnostic bundle (Markdown + matched rule + DNS) for a capture ID.
     Bundle { id: u64 },
-    /// Replay a captured HTTP/HTTPS exchange and return the new response.
-    Replay { id: u64 },
+    /// Replay a captured HTTP/HTTPS exchange and return the new response (with optional `--assert` checks).
+    Replay {
+        id: u64,
+        /// Repeatable CI assertion: `status=200|2xx`, `max_ms=500`, `body.contains=text`, `header.<name>=<val>`, `json.<dot.path>=<expected>`.
+        #[arg(long = "assert")]
+        assertions: Vec<String>,
+    },
     /// Send a custom composed HTTP/HTTPS request through Vela and record the response.
     Compose {
         #[arg(short = 'X', long, default_value = "GET")]
@@ -373,6 +413,10 @@ pub enum CaptureCmd {
     Export { path: Option<String> },
     /// Import a HAR 1.2 file into Vela Capture for inspection & diffing.
     Import { path: String },
+    /// Export full Vela capture session archive (`.vela`, preserving frames, trailers & decoded bodies).
+    ExportSession { path: String },
+    /// Import a `.vela` capture session archive.
+    ImportSession { path: String },
     /// Manage Map Local mock response rules.
     Mock {
         #[command(subcommand)]
@@ -626,6 +670,41 @@ pub enum ProtobufCmd {
 }
 
 #[derive(Subcommand)]
+pub enum CallCmd {
+    /// Send an HTTP/HTTPS request through Vela and inspect the recorded response.
+    Http {
+        /// HTTP method (e.g. GET, POST, PUT, PATCH, DELETE).
+        method: String,
+        /// Target HTTP or HTTPS URL.
+        url: String,
+        /// Request header in `Name: Value` format (repeatable).
+        #[arg(short = 'H', long = "header")]
+        headers: Vec<String>,
+        /// Request body string, or `@path/to/file` to load from a file (`@-` for stdin).
+        #[arg(short = 'd', long = "data", default_value = "")]
+        body: String,
+    },
+    /// Send a native HTTP/2 gRPC unary request using loaded `.proto` schemas.
+    Grpc {
+        /// Target gRPC endpoint URL (e.g. `https://rpc.example.com` or `http://127.0.0.1:50051`).
+        endpoint: String,
+        /// Fully qualified `package.Service/Method` target (e.g. `user.v1.UserService/GetProfile`).
+        service_method: String,
+        /// gRPC metadata header in `Key: Value` format (repeatable).
+        #[arg(short = 'H', long = "header")]
+        headers: Vec<String>,
+        /// JSON request body string, or `@path/to/file.json` to load from a file (`@-` for stdin).
+        #[arg(short = 'd', long = "data", default_value = "{}")]
+        body: String,
+        /// Optional request timeout in milliseconds.
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+    },
+    /// List loaded `.proto` gRPC services, methods, types, and sample request JSON.
+    GrpcMethods,
+}
+
+#[derive(Subcommand)]
 pub enum DnsCmd {
     Query {
         name: String,
@@ -644,6 +723,53 @@ pub fn run(command: Command, json_output: bool) -> Result<()> {
         .enable_all()
         .build()?;
     match command {
+        Command::Mcp => rt.block_on(mcp::serve_stdio()),
+        Command::Daemon {
+            capture_port,
+            mitm,
+            no_capture,
+            data_dir,
+        } => rt.block_on(daemon::run_daemon(daemon::DaemonOptions {
+            capture_port,
+            mitm,
+            no_capture,
+            data_dir,
+            json_output,
+        })),
+        Command::Capture {
+            action: CaptureCmd::Replay { id, assertions },
+        } => {
+            let result = rt.block_on(send_ipc_request("capture.replay", json!({ "id": id })));
+            match result {
+                Ok(mut data) => {
+                    let mut failed_count = 0usize;
+                    if !assertions.is_empty() {
+                        let report = asserts::evaluate_assertions(&data["exchange"], &assertions);
+                        failed_count = report.failed_count;
+                        if let Some(obj) = data.as_object_mut() {
+                            obj.insert("assertions".into(), report.to_json());
+                            if !report.passed {
+                                obj.insert("ok".into(), json!(false));
+                                obj.insert(
+                                    "error".into(),
+                                    json!(format!("{failed_count} assertion(s) failed")),
+                                );
+                            }
+                        }
+                    }
+                    if json_output {
+                        println!("{}", serde_json::to_string_pretty(&data)?);
+                    } else {
+                        print_human("capture.replay", &data);
+                    }
+                    if failed_count > 0 {
+                        bail!("{failed_count} replay assertion(s) failed");
+                    }
+                    Ok(())
+                }
+                Err(err) => Err(report_cli_error(err.into(), json_output)),
+            }
+        }
         Command::Capture {
             action:
                 CaptureCmd::Watch {
@@ -655,6 +781,7 @@ pub fn run(command: Command, json_output: bool) -> Result<()> {
                     regex,
                     protocol,
                     rule,
+                    body_query,
                     body_regex,
                     stream,
                     existing,
@@ -670,6 +797,7 @@ pub fn run(command: Command, json_output: bool) -> Result<()> {
                 "regex": regex,
                 "protocol": protocol,
                 "rule": rule,
+                "body_query": body_query,
                 "body_regex": body_regex,
                 "stream": stream,
                 "existing": existing,
@@ -801,6 +929,27 @@ fn read_text_arg(file: &str) -> Result<String> {
     }
 }
 
+fn read_data_arg(raw: &str) -> Result<String> {
+    if let Some(path) = raw.strip_prefix('@') {
+        read_text_arg(path)
+    } else {
+        Ok(raw.to_owned())
+    }
+}
+
+fn parse_grpc_service_method(raw: &str) -> Result<(String, String)> {
+    let trimmed = raw.trim().trim_start_matches('/');
+    let Some((service, method)) = trimmed.split_once('/') else {
+        bail!("invalid gRPC target `{raw}` (expected `package.Service/Method`)");
+    };
+    let service = service.trim();
+    let method = method.trim();
+    if service.is_empty() || method.is_empty() || method.contains('/') {
+        bail!("invalid gRPC target `{raw}` (expected `package.Service/Method`)");
+    }
+    Ok((service.to_owned(), method.to_owned()))
+}
+
 fn read_bytes_or_base64_arg(input: &str) -> Result<Vec<u8>> {
     if input == "-" {
         let mut buf = Vec::new();
@@ -818,7 +967,7 @@ fn read_bytes_or_base64_arg(input: &str) -> Result<Vec<u8>> {
         .with_context(|| format!("`{input}` is neither an existing file nor valid base64"))
 }
 
-fn parse_duration_secs(raw: &str) -> Result<u64> {
+pub(crate) fn parse_duration_secs(raw: &str) -> Result<u64> {
     let trimmed = raw.trim().to_ascii_lowercase();
     if trimmed.is_empty() {
         bail!("duration cannot be empty");
@@ -959,6 +1108,7 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                 regex,
                 protocol,
                 rule,
+                body_query,
                 body_regex,
                 stream,
                 limit,
@@ -975,6 +1125,7 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                     "regex": regex,
                     "protocol": protocol,
                     "rule": rule,
+                    "body_query": body_query,
                     "body_regex": body_regex,
                     "stream": stream,
                     "limit": limit,
@@ -989,6 +1140,7 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                 regex,
                 protocol,
                 rule,
+                body_query,
                 body_regex,
                 timeout,
             } => (
@@ -1002,6 +1154,7 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                     "regex": regex,
                     "protocol": protocol,
                     "rule": rule,
+                    "body_query": body_query,
                     "body_regex": body_regex,
                     "timeout": timeout,
                 }),
@@ -1015,7 +1168,7 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                 return Ok(("capture.show".to_owned(), data));
             }
             CaptureCmd::Bundle { id } => ("capture.bundle", json!({ "id": id })),
-            CaptureCmd::Replay { id } => ("capture.replay", json!({ "id": id })),
+            CaptureCmd::Replay { .. } => unreachable!(),
             CaptureCmd::Compose {
                 method,
                 url,
@@ -1080,6 +1233,12 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
             CaptureCmd::Clear => ("capture.clear", json!({})),
             CaptureCmd::Export { path } => ("capture.export_har", json!({ "path": path })),
             CaptureCmd::Import { path } => ("capture.import_har", json!({ "path": path })),
+            CaptureCmd::ExportSession { path } => {
+                ("capture.export_session", json!({ "path": path }))
+            }
+            CaptureCmd::ImportSession { path } => {
+                ("capture.import_session", json!({ "path": path }))
+            }
             CaptureCmd::Mock { action } => match action {
                 MockCmd::List => ("capture.mock.list", json!({})),
                 MockCmd::Add {
@@ -1277,7 +1436,54 @@ async fn dispatch_cli(command: Command) -> Result<(String, Value)> {
                 }
             },
         },
-        Command::Update { .. } | Command::Doctor | Command::Skill { .. } => unreachable!(),
+        Command::Call { action } => match action {
+            CallCmd::Http {
+                method,
+                url,
+                headers,
+                body,
+            } => {
+                let body_text = read_data_arg(&body)?;
+                (
+                    "client.http",
+                    json!({
+                        "method": method.to_ascii_uppercase(),
+                        "url": url,
+                        "headers": headers,
+                        "body": body_text,
+                    }),
+                )
+            }
+            CallCmd::Grpc {
+                endpoint,
+                service_method,
+                headers,
+                body,
+                timeout_ms,
+            } => {
+                let (service, method) = parse_grpc_service_method(&service_method)?;
+                let body_json = read_data_arg(&body)?;
+                (
+                    "client.grpc",
+                    json!({
+                        "endpoint": endpoint,
+                        "service": service,
+                        "method": method,
+                        "headers": headers,
+                        "body_json": body_json,
+                        "timeout_ms": timeout_ms,
+                    }),
+                )
+            }
+            CallCmd::GrpcMethods => ("proto.methods", json!({})),
+        },
+        Command::Update { .. }
+        | Command::Doctor
+        | Command::Mcp
+        | Command::Daemon { .. }
+        | Command::Skill { .. } => {
+            unreachable!()
+        }
     };
     let data = send_ipc_request(op, params).await?;
     Ok((op.to_owned(), data))
@@ -1747,10 +1953,11 @@ fn print_human(op: &str, data: &Value) {
                 println!("\n--- Response Body ---\n{body}");
             }
         }
-        "capture.compose" => {
+        "capture.replay" => {
             let ex = &data["exchange"];
             println!(
-                "Composed #{} {} {} -> {} ({} ms)",
+                "Replayed #{} -> #{} {} {} -> {} ({} ms)",
+                data["replayed_from"].as_u64().unwrap_or(0),
                 ex["id"].as_u64().unwrap_or(0),
                 ex["method"].as_str().unwrap_or(""),
                 ex["url"].as_str().unwrap_or(""),
@@ -1760,6 +1967,86 @@ fn print_human(op: &str, data: &Value) {
                     .unwrap_or_else(|| "-".into()),
                 ex["elapsed_ms"].as_u64().unwrap_or(0),
             );
+            if let Some(report) = data["assertions"].as_object() {
+                if let Some(results) = report.get("results").and_then(Value::as_array) {
+                    for row in results {
+                        let passed = row["passed"].as_bool().unwrap_or(false);
+                        let badge = if passed { "[PASS]" } else { "[FAIL]" };
+                        let expr = row["expr"].as_str().unwrap_or("");
+                        let msg = row["message"].as_str().unwrap_or("");
+                        let actual = row["actual"].as_str().unwrap_or("-");
+                        if passed {
+                            println!("  {badge} {expr} (actual={actual})");
+                        } else {
+                            println!("  {badge} {expr} -> {msg}");
+                        }
+                    }
+                }
+                println!(
+                    "Assertions: {}/{} passed",
+                    report
+                        .get("passed_count")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                    report.get("total").and_then(Value::as_u64).unwrap_or(0),
+                );
+            }
+        }
+        "capture.compose" | "client.http" | "client.grpc" => {
+            let ex = &data["exchange"];
+            let label = match op {
+                "client.grpc" => "gRPC",
+                "client.http" => "HTTP",
+                _ => "Composed",
+            };
+            println!(
+                "{label} #{} {} {} -> {} ({} ms)",
+                ex["id"].as_u64().unwrap_or(0),
+                ex["method"].as_str().unwrap_or(""),
+                ex["url"].as_str().unwrap_or(""),
+                ex["status"]
+                    .as_u64()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "-".into()),
+                ex["elapsed_ms"].as_u64().unwrap_or(0),
+            );
+            if let Some(trailers) = ex["response_trailers"].as_array()
+                && !trailers.is_empty()
+            {
+                println!("\n--- Response Trailers ---");
+                for t in trailers {
+                    println!(
+                        "{}: {}",
+                        t["name"].as_str().unwrap_or(""),
+                        t["value"].as_str().unwrap_or("")
+                    );
+                }
+            }
+            let body = ex["decoded_response_body"]
+                .as_str()
+                .or_else(|| ex["response_body"].as_str())
+                .unwrap_or("");
+            if !body.is_empty() {
+                println!("\n--- Response Body ---\n{body}");
+            }
+        }
+        "proto.methods" => {
+            if let Some(methods) = data["methods"].as_array() {
+                if methods.is_empty() {
+                    println!(
+                        "No gRPC methods loaded. Add `.proto` directories with `vela plugin protobuf add-dir <dir>`."
+                    );
+                } else {
+                    for m in methods {
+                        println!(
+                            "{}  ({} -> {})",
+                            m["full_path"].as_str().unwrap_or(""),
+                            m["input_type"].as_str().unwrap_or(""),
+                            m["output_type"].as_str().unwrap_or(""),
+                        );
+                    }
+                }
+            }
         }
         "capture.diff" => {
             let diff = &data["diff"];
@@ -2022,5 +2309,32 @@ mod tests {
         assert_eq!(parse_duration_secs("2h").ok(), Some(7200));
         assert_eq!(parse_duration_secs("1d").ok(), Some(86400));
         assert!(parse_duration_secs("bad").is_err());
+    }
+
+    #[test]
+    fn parses_grpc_service_and_method_targets() {
+        assert_eq!(
+            parse_grpc_service_method("user.v1.UserService/GetProfile").ok(),
+            Some(("user.v1.UserService".into(), "GetProfile".into()))
+        );
+        assert_eq!(
+            parse_grpc_service_method("/user.v1.UserService/GetProfile").ok(),
+            Some(("user.v1.UserService".into(), "GetProfile".into()))
+        );
+        assert!(parse_grpc_service_method("missing-slash").is_err());
+        assert!(parse_grpc_service_method("svc/").is_err());
+        assert!(parse_grpc_service_method("/method").is_err());
+        assert!(parse_grpc_service_method("a/b/c").is_err());
+    }
+
+    #[test]
+    fn reads_inline_and_at_file_data_args() -> Result<()> {
+        assert_eq!(read_data_arg(r#"{"ok":true}"#)?, r#"{"ok":true}"#);
+        let dir = tempfile::tempdir()?;
+        let payload_path = dir.path().join("body.json");
+        std::fs::write(&payload_path, r#"{"from_file":1}"#)?;
+        let arg = format!("@{}", payload_path.display());
+        assert_eq!(read_data_arg(&arg)?, r#"{"from_file":1}"#);
+        Ok(())
     }
 }

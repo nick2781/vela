@@ -63,8 +63,10 @@ pub fn filter_bar_to_yaml_pack(query: &str, regex_mode: bool, pack_name: &str) -
             matcher,
             request: None,
             mock: None,
+            map_local: None,
             response: Some(ResponseMutation {
                 set_status: None,
+                delay_ms: 0,
                 set_headers: [("X-Vela-Rewritten".into(), "true".into())]
                     .into_iter()
                     .collect(),
@@ -157,8 +159,10 @@ pub fn exchange_to_yaml_pack(exchange: &CapturedExchange) -> String {
             },
             request: None,
             mock: None,
+            map_local: None,
             response: Some(ResponseMutation {
                 set_status: None,
+                delay_ms: 0,
                 set_headers: [("X-Vela-Rewritten".into(), "true".into())]
                     .into_iter()
                     .collect(),
@@ -383,6 +387,26 @@ enum RuntimeCommand {
         message_type: Option<String>,
         raw: Vec<u8>,
         reply: oneshot::Sender<Result<serde_json::Value, VelaError>>,
+    },
+    InvokeGrpcClient {
+        req: GrpcClientRequest,
+        reply: oneshot::Sender<Result<CapturedExchange, VelaError>>,
+    },
+    ListGrpcMethods {
+        reply: oneshot::Sender<Vec<ProtoMethodInfo>>,
+    },
+    ExportSession {
+        path: PathBuf,
+        exchanges: Vec<CapturedExchange>,
+        reply: oneshot::Sender<Result<(), VelaError>>,
+    },
+    ImportSession {
+        path: PathBuf,
+        reply: oneshot::Sender<Result<usize, VelaError>>,
+    },
+    InstallOfficialPlugin {
+        name: String,
+        reply: oneshot::Sender<Result<(PluginInfo, PluginRegistrySnapshot), VelaError>>,
     },
 }
 
@@ -940,6 +964,55 @@ impl RuntimeHandle {
                 raw,
                 reply,
             })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn invoke_grpc_client(
+        &self,
+        req: GrpcClientRequest,
+    ) -> Result<CapturedExchange, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::InvokeGrpcClient { req, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn list_grpc_methods(&self) -> Result<Vec<ProtoMethodInfo>, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ListGrpcMethods { reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)
+    }
+    pub async fn export_session(
+        &self,
+        path: PathBuf,
+        exchanges: Vec<CapturedExchange>,
+    ) -> Result<(), VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ExportSession {
+                path,
+                exchanges,
+                reply,
+            })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn import_session(&self, path: PathBuf) -> Result<usize, VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::ImportSession { path, reply })
+            .map_err(|_| VelaError::CommandUnavailable)?;
+        result.await.map_err(|_| VelaError::CommandUnavailable)?
+    }
+    pub async fn install_official_plugin(
+        &self,
+        name: String,
+    ) -> Result<(PluginInfo, PluginRegistrySnapshot), VelaError> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .try_send(RuntimeCommand::InstallOfficialPlugin { name, reply })
             .map_err(|_| VelaError::CommandUnavailable)?;
         result.await.map_err(|_| VelaError::CommandUnavailable)?
     }
@@ -1939,6 +2012,8 @@ rules:
                         reply,
                     } => {
                         let res = demo_plugins.test_external_plugin(&id, &method, params);
+                        settings.plugins = demo_plugins.snapshot();
+                        tx.settings.send_replace(Arc::new(settings.clone()));
                         let _ = reply.send(res);
                         continue;
                     }
@@ -1972,6 +2047,149 @@ rules:
                     RuntimeCommand::ProtobufRemoveMapping { id, reply } => {
                         let res = demo_plugins.protobuf_remove_mapping(&id);
                         if let Ok(snap) = &res {
+                            settings.plugins = snap.clone();
+                            tx.settings.send_replace(Arc::new(settings.clone()));
+                        }
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::InvokeGrpcClient { req, reply } => {
+                        let endpoint = req.endpoint.trim().trim_end_matches('/').to_owned();
+                        let service = req.service.trim().trim_start_matches('/').to_owned();
+                        let method = req.method.trim().trim_start_matches('/').to_owned();
+                        if endpoint.is_empty() || service.is_empty() || method.is_empty() {
+                            let _ = reply.send(Err(VelaError::Configuration(
+                                "gRPC endpoint, service, and method are required".into(),
+                            )));
+                            continue;
+                        }
+                        let scheme = if endpoint.starts_with("http://") {
+                            "http"
+                        } else {
+                            "https"
+                        };
+                        let host = endpoint
+                            .split_once("://")
+                            .map_or(endpoint.as_str(), |(_, rest)| rest)
+                            .split('/')
+                            .next()
+                            .unwrap_or("rpc.example.test")
+                            .to_owned();
+                        let full_path = format!("/{service}/{method}");
+                        let url = format!("{endpoint}{full_path}");
+                        demo_capture.total_captured += 1;
+                        let req_json_val =
+                            serde_json::from_str::<serde_json::Value>(req.body_json.trim())
+                                .unwrap_or_else(|_| serde_json::json!({}));
+                        let resp_json = serde_json::to_string_pretty(&serde_json::json!({
+                            "ok": true,
+                            "demo": true,
+                            "service": service,
+                            "method": method,
+                            "echo": req_json_val,
+                        }))
+                        .unwrap_or_else(|_| "{}".into());
+                        let mut req_headers = vec![
+                            CaptureHeader {
+                                name: "content-type".into(),
+                                value: "application/grpc".into(),
+                            },
+                            CaptureHeader {
+                                name: "te".into(),
+                                value: "trailers".into(),
+                            },
+                        ];
+                        req_headers.extend(req.headers);
+                        let exchange = CapturedExchange {
+                            id: demo_capture.total_captured,
+                            started_at_ms: 1_765_000_145_000,
+                            local_time: "10:42:43".into(),
+                            client_ip: "127.0.0.1".into(),
+                            client_process: Some("Vela gRPC Client".into()),
+                            method: "POST".into(),
+                            scheme: scheme.into(),
+                            host,
+                            path: full_path,
+                            url,
+                            status: Some(200),
+                            elapsed_ms: 28,
+                            request_headers: req_headers,
+                            response_headers: vec![CaptureHeader {
+                                name: "content-type".into(),
+                                value: "application/grpc".into(),
+                            }],
+                            response_trailers: vec![
+                                CaptureHeader {
+                                    name: "grpc-status".into(),
+                                    value: "0".into(),
+                                },
+                                CaptureHeader {
+                                    name: "grpc-message".into(),
+                                    value: "ok".into(),
+                                },
+                            ],
+                            http_version: Some("HTTP/2".into()),
+                            request_body: "<gRPC binary · 24 bytes>".into(),
+                            response_body: "<gRPC binary · 64 bytes>".into(),
+                            request_bytes: 24,
+                            response_bytes: 64,
+                            action: CaptureAction::Mitm,
+                            protocol_tag: Some("gRPC".into()),
+                            decoded_request_body: Some(if req.body_json.trim().is_empty() {
+                                "{}".into()
+                            } else {
+                                req.body_json
+                            }),
+                            decoded_response_body: Some(resp_json),
+                            note: Some("gRPC status 0 (offline demo)".into()),
+                            ..CapturedExchange::default()
+                        };
+                        demo_capture.exchanges.insert(0, exchange.clone());
+                        tx.capture.send_replace(Arc::new(demo_capture.clone()));
+                        let _ = reply.send(Ok(exchange));
+                        continue;
+                    }
+                    RuntimeCommand::ListGrpcMethods { reply } => {
+                        let loaded = demo_plugins.list_grpc_methods();
+                        let methods = if loaded.is_empty() {
+                            demo_grpc_methods()
+                        } else {
+                            loaded
+                        };
+                        let _ = reply.send(methods);
+                        continue;
+                    }
+                    RuntimeCommand::ExportSession {
+                        path,
+                        exchanges,
+                        reply,
+                    } => {
+                        let content = export_session(&exchanges);
+                        tokio::spawn(async move {
+                            let _ = reply.send(tools::export_text(path, content).await);
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::ImportSession { path, reply } => {
+                        let res = std::fs::read_to_string(&path)
+                            .map_err(|e| VelaError::Io(e.kind().to_string()))
+                            .and_then(|raw| import_session(&raw))
+                            .map(|items| {
+                                let count = items.len();
+                                for mut ex in items.into_iter().rev() {
+                                    demo_capture.total_captured += 1;
+                                    ex.id = demo_capture.total_captured;
+                                    demo_capture.exchanges.insert(0, ex);
+                                }
+                                tx.capture.send_replace(Arc::new(demo_capture.clone()));
+                                count
+                            });
+                        let _ = reply.send(res);
+                        continue;
+                    }
+                    RuntimeCommand::InstallOfficialPlugin { name, reply } => {
+                        let res = demo_plugins.install_official_plugin(&name);
+                        if let Ok((_, snap)) = &res {
                             settings.plugins = snap.clone();
                             tx.settings.send_replace(Arc::new(settings.clone()));
                         }
@@ -2108,6 +2326,29 @@ rules:
             }
         }
     }
+}
+
+fn demo_grpc_methods() -> Vec<ProtoMethodInfo> {
+    vec![
+        ProtoMethodInfo {
+            service: "user.v1.UserService".into(),
+            method: "GetProfile".into(),
+            full_path: "/user.v1.UserService/GetProfile".into(),
+            input_type: "user.v1.GetProfileRequest".into(),
+            output_type: "user.v1.GetProfileResponse".into(),
+            sample_request_json: "{\n  \"userId\": \"u_9842\",\n  \"includeRoles\": true\n}".into(),
+        },
+        ProtoMethodInfo {
+            service: "order.v1.OrderService".into(),
+            method: "CreateOrder".into(),
+            full_path: "/order.v1.OrderService/CreateOrder".into(),
+            input_type: "order.v1.CreateOrderRequest".into(),
+            output_type: "order.v1.CreateOrderResponse".into(),
+            sample_request_json:
+                "{\n  \"customerId\": \"cust_42\",\n  \"sku\": \"vela-pro\",\n  \"quantity\": 1\n}"
+                    .into(),
+        },
+    ]
 }
 
 fn seed_pressure_fixture(

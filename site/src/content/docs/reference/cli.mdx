@@ -1,9 +1,84 @@
 ---
 title: CLI and AI Agent Reference
-description: Complete reference for the vela CLI over local IPC (vela-ctl.sock), including traffic capture, YAML rule packs, plugins, Protobuf schemas, and AI Agent skills.
+description: Complete reference for the vela CLI over local IPC (vela-ctl.sock) and native stdio MCP server (vela mcp) for Claude Code, Cursor, and Antigravity.
 ---
 
-The `vela` CLI (`vela-cli`) is a zero-UI native binary that communicates with the running Vela runtime over a private Unix domain socket (`vela-ctl.sock`, overridable via `VELA_SOCKET`). Every command supports `--json` for structured output.
+The `vela` CLI (`vela-cli`) is a zero-UI native binary that communicates with the running Vela runtime over a private Unix domain socket (`vela-ctl.sock`, overridable via `VELA_SOCKET`). Every command supports `--json` for structured output, and `vela mcp` exposes a native stdio Model Context Protocol (MCP) server for AI coding agents.
+
+## Native MCP Server (`vela mcp`)
+
+Run `vela mcp` as a stdio JSON-RPC 2.0 MCP server (`protocolVersion: "2024-11-05"`) backed directly by Vela's local `vela-ctl.sock` runtime socket with zero stdout log pollution.
+
+### Available MCP Tools (11 Tools)
+
+| Tool Name | Purpose |
+| --- | --- |
+| `vela_status` | Runtime status, routing mode, listening ports, System Proxy / TUN / Capture state. |
+| `vela_capture_list` | List captured HTTP/HTTPS/H2/gRPC/SSE/WebSocket exchanges with `host`, `method`, `status`, `protocol`, `body_query`, and `limit` filters. |
+| `vela_capture_inspect` | Full request/response headers, HTTP/2 trailers, bodies, decoded Protobuf/plugin payloads, and WS/SSE frames for an exchange `id`. |
+| `vela_capture_replay` | Replay a captured exchange by `id` and return the newly recorded exchange. |
+| `vela_client_http` | Send an HTTP/HTTPS request (`url` required; optional `method`, `headers`, `body`) through Vela and record the exchange. |
+| `vela_client_grpc` | Send a native HTTP/2 gRPC unary call (`endpoint` required; `service` + `method` or `service_method`, plus optional `headers`, `body_json`, `timeout_ms`) with automatic `.proto` encoding/decoding. |
+| `vela_rule_apply_ttl` | Validate and apply an ephemeral YAML Rewrite / Map Local / Delay rule pack in memory with `ttl` (default `15m`). |
+| `vela_rule_list` | List active persistent and ephemeral YAML Rule Packs. |
+| `vela_rule_clear_ephemeral` | Immediately remove all ephemeral agent rule packs from memory. |
+| `vela_proto_decode` | Decode a base64 Protobuf or 5-byte gRPC frame payload using a configured message type (or schema-less wire decode). |
+| `vela_route_check` | Run connectivity and egress diagnostics (optionally probing a specific `url` or `proxy` policy). |
+
+### Client Configuration (Claude Code, Cursor, Antigravity)
+
+Add `vela` under `mcpServers` in your agent's MCP configuration file (for example `.mcp.json` / `~/.claude.json` for **Claude Code**, `.cursor/mcp.json` for **Cursor**, or your **Antigravity** MCP settings):
+
+```json
+{
+  "mcpServers": {
+    "vela": {
+      "command": "vela",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Or register directly from the **Claude Code** CLI:
+
+```bash
+claude mcp add vela -- vela mcp
+```
+
+## Headless Daemon Mode (`vela daemon`)
+
+Run `vela-runtime` (IPC socket `vela-ctl.sock`, Capture Proxy, YAML Rule Packs, Protobuf schemas, and External Plugins) headlessly without launching the desktop GUI — ideal for CI pipelines, remote devboxes, and autonomous AI agents:
+
+```bash
+# Start headless runtime with capture proxy and HTTPS MITM enabled
+vela daemon --capture-port 9098 --mitm --json
+
+# Optional flags: disable capture proxy or isolate state in a custom data dir
+vela daemon --no-capture --data-dir /tmp/vela-ci
+```
+
+When `--json` is passed, `vela daemon` emits a single ready JSON line on `stdout` (default human logs go to `stderr`) and shuts down cleanly on `Ctrl-C` or `SIGTERM`.
+
+## HTTP and gRPC Client (`vela call`)
+
+Invoke HTTP/HTTPS and native HTTP/2 gRPC unary calls directly from the CLI and record every response into Capture:
+
+```bash
+# HTTP/HTTPS request (inline body or @file)
+vela call http POST https://api.example.com/v1/orders \
+  -H "Content-Type: application/json" \
+  -d '{"sku":"VELA-PRO","qty":1}' --json
+
+# List gRPC services, methods, and auto-generated sample JSON from loaded .proto schemas
+vela call grpc-methods --json
+
+# Native HTTP/2 gRPC unary call (TLS+ALPN h2 or h2c, JSON auto-encoded via .proto)
+vela call grpc https://rpc.example.test:443 user.v1.UserService/GetProfile \
+  -H "authorization: Bearer token" \
+  -d '{"userId":"u_42"}' \
+  --timeout-ms 5000 --json
+```
 
 ## Health and Status
 
@@ -32,11 +107,20 @@ vela capture show 1 --format curl
 vela capture show 1 --diff
 vela capture diff 1 2 --json
 
-# Replay, compose, export redacted bundle, or import HAR
-vela capture replay 1 --json
+# Replay with CI assertions (exits non-zero if any assertion fails)
+vela capture replay 1 \
+  --assert "status=200" \
+  --assert "max_ms=500" \
+  --assert "header.content-type=application/json" \
+  --assert "body.contains=ok" \
+  --assert "json.user.isVip=true" --json
+
+# Compose, export redacted bundle, or save/open .vela & HAR archives
 vela capture compose --method POST --url https://api.example.com/v1/test \
   -H "Content-Type: application/json" --body '{"ok":true}' --json
 vela capture bundle 1 --json
+vela capture export-session ./incident.vela --json
+vela capture import-session ./incident.vela --json
 vela capture import ./trace.har --json
 
 # MITM hosts, breakpoints, and iOS Simulator CA
@@ -74,12 +158,13 @@ vela plugin enable vela.routing --json
 vela plugin disable vela.routing --json
 vela plugin reload --json
 
-# External JSON-RPC plugins
+# External JSON-RPC plugins (official plugins & custom scaffolds)
+vela plugin install ./plugins/llm-sse-decoder --link --json
+vela plugin install ./plugins/jwt-inspector --link --json
+vela plugin install ./plugins/graphql-inspector --link --json
 vela plugin new my-decoder --lang python --install --link --json
-vela plugin install ./examples/plugins/custom-header-decoder --link --json
-vela plugin test ext.custom-header-decoder --method decode_payload \
-  --input '{"content_type":"application/x-vela-custom","payload_base64":"YT0xO2I9Mg=="}' --json
-vela plugin remove ext.custom-header-decoder --json
+vela plugin test ext.jwt-inspector --method describe --json
+vela plugin remove ext.my-decoder --json
 
 # Protobuf schema registry
 vela plugin protobuf status --json

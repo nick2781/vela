@@ -2,6 +2,26 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [1.2.0] - 2026-12-15
+### Added
+- **Native HTTP/2 & gRPC MITM**: Negotiates ALPN `h2` / `http/1.1` on MITM TLS connections, captures & decodes HTTP/2 + gRPC unary traffic with `grpc-status`, `grpc-message`, and full response trailers, and runs declarative YAML Rewrite/Mock rules and Protobuf JSON-Patch pipelines on gRPC payloads.
+- **Built-in HTTP & gRPC Client (GUI + CLI + MCP)**:
+  - Dedicated `Capture → Client` tab with **HTTP | gRPC** switcher, `.proto` service/method discovery, auto-generated Request JSON skeletons, and right-click **"Open in Client"** from any captured request.
+  - Native HTTP/2 unary gRPC client supporting both TLS (`h2`) and plaintext (`h2c`), exposed via `vela call http`, `vela call grpc`, `vela call grpc-methods`, and MCP tools `vela_client_http` / `vela_client_grpc`.
+- **Native MCP Server (`vela mcp`)**: Zero-dependency stdio JSON-RPC 2.0 MCP server exposing 11 tools for AI coding agents (`vela_status`, `vela_capture_list`, `vela_capture_get`, `vela_capture_wait`, `vela_capture_replay`, `vela_client_http`, `vela_client_grpc`, `vela_rules_list`, `vela_rules_upsert`, `vela_rules_delete`, `vela_traffic_recent`).
+- **Declarative YAML `map_local` & `delay_ms`**: Serve local fixture files directly from disk with automatic MIME detection and inject configurable artificial latency (`delay_ms`) in YAML Rule Packs (including a ready-to-use `Map Local & Delay` template in **Rewrite**).
+- **Capture Power Features**:
+  - **Structured Filter DSL** (`status:5xx`, `status:>=400`, `method:POST`, `host:*.openai.com`, `protocol:grpc`, `duration:>500ms`, `has:rewrite`, `has:mock`, negation `!host:...`), Body full-text search (`--body-query`), clickable column sorting (`Status`, `URL`, `Size`, `Duration`), keyboard `↑`/`↓` navigation, and row context menu.
+  - **WS / SSE Frames Timeline & LLM Transcript View**: Live frame timeline plus unified OpenAI / Anthropic / Gemini streaming transcript and token usage summary.
+  - **Lossless `.vela` Session Archives**: Export and re-import complete capture sessions (frames, trailers, decoded bodies, rewrite annotations) from GUI and CLI (`vela capture export-session` / `import-session`).
+  - **`Connections → Add Host to MITM & Capture`**: One-click context menu action to add any host to the MITM allowlist and start capturing.
+- **Official Python 3 JSON-RPC Plugins & Diagnostics**: Bundled zero-dependency `llm-sse-decoder`, `jwt-inspector`, and `graphql-inspector` plugins with one-click installation on the **Plugins** page, live invocation diagnostics (`invocations`, `last_duration_ms`, `last_stderr`, `last_error`), and automatic `mtime` hot reload.
+- **Headless Daemon & Replay Assertions**: `vela daemon` runs IPC + Capture + YAML Rules + Plugins headlessly for CI/remote environments with graceful `SIGTERM`/Ctrl-C shutdown; `vela capture replay <id> --assert ...` supports repeatable `status=`, `max_ms=`, `body.contains=`, `header.*=`, and `json.*=` assertions.
+
+### Fixed
+- **HTTP/1.1 Keep-Alive/Close Race**: Explicitly emits `Connection: close` whenever the proxy closes plaintext HTTP/1.1 or final MITM keep-alive streams, preventing intermittent `IncompleteMessage` errors on pooled clients.
+- **Dynamic IPv6 Alignment**: Automatically re-aligns IPv6 configuration when network interfaces change across Wi-Fi/hotspot/sleep transitions.
+
 ## [1.0.5] - 2026-12-11
 ### Changed
 - **Midnight & Clean Primer Visual Refresh**: Adopted balanced developer telemetry palettes for both Dark Mode (**Midnight**: `#121820` canvas, `#1A2230` cards, `#2A3444` borders, `#D1D9E0` / `#7D8895` ink, `#58A6FF` / `#3FB950` / `#D29922` / `#F0883E` / `#BC8CFF` semantic accents) and Light Mode (**Clean**: `#FFFFFF` canvas, `#F6F8FA` cards, `#D8DEE4` borders, `#24292F` / `#656D76` ink, `#0969DA` / `#1A7F37` / `#9A6700` / `#8250DF` semantic accents).

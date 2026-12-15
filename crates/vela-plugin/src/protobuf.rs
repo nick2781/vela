@@ -8,12 +8,12 @@ use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use prost_reflect::prost::Message as _;
-use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, SerializeOptions};
+use prost_reflect::{DescriptorPool, DynamicMessage, Kind, MessageDescriptor, SerializeOptions};
 use serde_json::{Map, Value};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
-use vela_domain::{PLUGIN_PROTOBUF, ProtobufConfig, VelaError};
+use vela_domain::{PLUGIN_PROTOBUF, ProtoMethodInfo, ProtobufConfig, VelaError};
 
 struct CompiledEndpointMapping {
     matcher: CompiledMatcher,
@@ -96,6 +96,131 @@ impl ProtobufDecoderPlugin {
             .collect();
         messages.sort();
         (services, messages)
+    }
+
+    pub fn list_grpc_methods(&self) -> Vec<ProtoMethodInfo> {
+        let Ok(guard) = self.state.read() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for svc in guard.pool.services() {
+            for method in svc.methods() {
+                let input = method.input();
+                let output = method.output();
+                let sample_val = sample_message_json(&input, 0);
+                let sample_request_json =
+                    serde_json::to_string_pretty(&sample_val).unwrap_or_else(|_| "{}".into());
+                out.push(ProtoMethodInfo {
+                    service: svc.full_name().to_owned(),
+                    method: method.name().to_owned(),
+                    full_path: format!("/{}/{}", svc.full_name(), method.name()),
+                    input_type: input.full_name().to_owned(),
+                    output_type: output.full_name().to_owned(),
+                    sample_request_json,
+                });
+            }
+        }
+        out.sort_by(|a, b| a.full_path.cmp(&b.full_path));
+        out
+    }
+
+    pub fn encode_grpc_request(
+        &self,
+        service: &str,
+        method: &str,
+        body_json: &str,
+    ) -> Result<Vec<u8>, VelaError> {
+        let clean_service = service
+            .trim()
+            .trim_start_matches('/')
+            .trim_start_matches('.');
+        let clean_method = method.trim().trim_start_matches('/');
+        if clean_service.is_empty() || clean_method.is_empty() {
+            return Err(VelaError::Configuration(
+                "gRPC service and method names must be non-empty".into(),
+            ));
+        }
+        let guard = self
+            .state
+            .read()
+            .map_err(|_| VelaError::Unavailable("Protobuf state lock poisoned".into()))?;
+        let trimmed_json = body_json.trim();
+        let effective_json = if trimmed_json.is_empty() {
+            "{}"
+        } else {
+            trimmed_json
+        };
+        let method_desc = guard
+            .pool
+            .get_service_by_name(clean_service)
+            .and_then(|svc| svc.methods().find(|m| m.name() == clean_method));
+
+        let Some(m) = method_desc else {
+            if effective_json == "{}" {
+                return wrap_grpc_frame(&[], false);
+            }
+            return Err(VelaError::Configuration(format!(
+                "gRPC method `{clean_service}/{clean_method}` not found in loaded `.proto` schemas"
+            )));
+        };
+
+        let input_desc = m.input();
+        let mut de = serde_json::Deserializer::from_str(effective_json);
+        let msg = DynamicMessage::deserialize(input_desc.clone(), &mut de).map_err(|e| {
+            VelaError::Configuration(format!(
+                "Failed to encode JSON for `{}`: {e}",
+                input_desc.full_name()
+            ))
+        })?;
+        wrap_grpc_frame(&msg.encode_to_vec(), false)
+    }
+
+    pub fn decode_grpc_response(
+        &self,
+        service: &str,
+        method: &str,
+        frame_bytes: &[u8],
+    ) -> Result<String, VelaError> {
+        let (payload, _, _) = unwrap_grpc_frame(frame_bytes)?;
+        let clean_service = service
+            .trim()
+            .trim_start_matches('/')
+            .trim_start_matches('.');
+        let clean_method = method.trim().trim_start_matches('/');
+        let guard = self
+            .state
+            .read()
+            .map_err(|_| VelaError::Unavailable("Protobuf state lock poisoned".into()))?;
+
+        if let Some(m) = guard
+            .pool
+            .get_service_by_name(clean_service)
+            .and_then(|svc| svc.methods().find(|m| m.name() == clean_method))
+        {
+            let output_desc = m.output();
+            let msg =
+                DynamicMessage::decode(output_desc.clone(), payload.as_slice()).map_err(|e| {
+                    VelaError::Configuration(format!(
+                        "Failed to decode gRPC response `{}`: {e}",
+                        output_desc.full_name()
+                    ))
+                })?;
+            let opts = SerializeOptions::new()
+                .stringify_64_bit_integers(false)
+                .skip_default_fields(false);
+            let json = msg
+                .serialize_with_options(serde_json::value::Serializer, &opts)
+                .map_err(|e| {
+                    VelaError::Configuration(format!("Protobuf JSON serialization failed: {e}"))
+                })?;
+            return Ok(serde_json::to_string_pretty(&json).unwrap_or_else(|_| json.to_string()));
+        }
+
+        if payload.is_empty() {
+            return Ok("{}".into());
+        }
+        let json = decode_raw_protobuf_wire(&payload, 0)?;
+        Ok(serde_json::to_string_pretty(&json).unwrap_or_else(|_| json.to_string()))
     }
 
     pub fn decode_by_type(
@@ -380,6 +505,45 @@ impl ProtocolDecoderPlugin for ProtobufDecoderPlugin {
             Ok(encoded)
         }
     }
+}
+
+fn sample_message_json(desc: &MessageDescriptor, depth: usize) -> Value {
+    if depth >= 3 {
+        return Value::Object(Map::new());
+    }
+    let mut obj = Map::new();
+    for field in desc.fields() {
+        let key = field.json_name().to_owned();
+        let val = if field.is_map() {
+            Value::Object(Map::new())
+        } else if field.is_list() {
+            Value::Array(Vec::new())
+        } else {
+            match field.kind() {
+                Kind::Bool => Value::Bool(false),
+                Kind::Int32
+                | Kind::Int64
+                | Kind::Sint32
+                | Kind::Sint64
+                | Kind::Sfixed32
+                | Kind::Sfixed64
+                | Kind::Uint32
+                | Kind::Uint64
+                | Kind::Fixed32
+                | Kind::Fixed64 => Value::from(0),
+                Kind::Float | Kind::Double => Value::from(0.0),
+                Kind::String | Kind::Bytes => Value::String(String::new()),
+                Kind::Enum(enum_desc) => enum_desc
+                    .values()
+                    .next()
+                    .map(|v| Value::String(v.name().to_owned()))
+                    .unwrap_or_else(|| Value::from(0)),
+                Kind::Message(sub_desc) => sample_message_json(&sub_desc, depth + 1),
+            }
+        };
+        obj.insert(key, val);
+    }
+    Value::Object(obj)
 }
 
 fn collect_proto_files(
@@ -734,6 +898,31 @@ message GetProfileResponse {
         assert!(!fallback.schema_resolved);
         assert_eq!(fallback.json["1"], "u-42");
         assert_eq!(fallback.json["2"], "Alice");
+
+        // Verify gRPC method discovery, sample JSON generation, and request/response frame codecs.
+        let methods = plugin.list_grpc_methods();
+        assert_eq!(methods.len(), 1);
+        assert_eq!(methods[0].service, "user.v1.UserService");
+        assert_eq!(methods[0].method, "GetProfile");
+        assert_eq!(methods[0].full_path, "/user.v1.UserService/GetProfile");
+        assert_eq!(methods[0].input_type, "user.v1.GetProfileRequest");
+        assert_eq!(methods[0].output_type, "user.v1.GetProfileResponse");
+        let sample: Value = serde_json::from_str(&methods[0].sample_request_json)?;
+        assert!(sample.get("userId").is_some());
+        assert!(sample.get("includeRoles").is_some());
+
+        let req_frame = plugin.encode_grpc_request(
+            "user.v1.UserService",
+            "GetProfile",
+            r#"{"userId":"u-99","includeRoles":true}"#,
+        )?;
+        assert!(req_frame.len() > 5);
+        assert_eq!(req_frame[0], 0);
+        let decoded_resp_text =
+            plugin.decode_grpc_response("user.v1.UserService", "GetProfile", &wire_grpc)?;
+        let decoded_resp: Value = serde_json::from_str(&decoded_resp_text)?;
+        assert_eq!(decoded_resp["name"], "Alice");
+        assert_eq!(decoded_resp["quota"], 100);
         Ok(())
     }
 }

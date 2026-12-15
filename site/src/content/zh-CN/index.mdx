@@ -9,16 +9,16 @@ Vela 是基于 Rust 与 GPUI 打造的原生 macOS 网络流量分析与调试�
 
 ## 核心能力
 
-- **抓包与 MITM 调试**：解密并检视 macOS 本机应用、局域网移动设备及 iOS 模拟器的 HTTPS、HTTP/2、gRPC、Protobuf、GraphQL、SSE 与 WebSocket 流量。
-- **声明式 YAML 改写与 Mock**：自动化注入请求头、改写响应内容、对 JSON 与二进制 Protobuf 执行 RFC 7396 `json_patch` 补丁、配置 Map Local 短路 Mock，支持持久化规则包和带 TTL 的 Agent 临时规则包。
-- **统一内置与自定义插件体系**：一切皆插件。内置能力（抓包、分流、探测、YAML 改写、Protobuf 解码）与用户安装的自定义 JSON-RPC 插件采用统一生命周期，支持 Python、Node.js、Go、Rust、Shell 等任意语言扩展。
-- **策略分流与网络诊断**：支持规则 / 全局 / 直连模式，兼容 System Proxy 与 TUN 模式同时开启，内置忽略列表、网络自动化联动、实时 DNS 流与连通性探测。
-- **GUI 与 CLI 统一 Runtime**：桌面端与 `vela` CLI 共用同一个 `vela-runtime` 内核（经 `vela-ctl.sock` 通信），全面支持 `--json` 与 NDJSON 流式输出。
+- **抓包、HTTP/2 与 gRPC MITM 及 `.vela` 会话归档**：解密并检视 macOS 本机应用、局域网移动设备及 iOS 模拟器的 HTTP/1.1、原生 ALPN `h2` HTTP/2、gRPC（完整保留 `grpc-status` 与 `grpc-message` 响应 Trailers）、Protobuf、GraphQL、SSE/LLM 流式响应与 WebSocket 流量；支持结构化过滤 DSL（`status:>=400`、`duration:>500ms`、`!host:telemetry.*`）、列头排序、**Connections → 一键加入 MITM** 与无损 `.vela` 会话归档。
+- **内置 HTTP 与 gRPC 客户端**：直接在 **抓包 → 客户端**（支持 `.proto` 方法发现与请求 JSON 骨架自动填充）、命令行 `vela call http` / `vela call grpc` 或 MCP 工具 `vela_client_http` / `vela_client_grpc` 中构造并发送 HTTP/HTTPS 与原生 HTTP/2 gRPC 请求。
+- **声明式 YAML 改写、Map Local 与延迟注入**：自动化注入请求头、改写响应内容、对 JSON 与二进制 Protobuf 执行 RFC 7396 `json_patch` 补丁，通过 `map_local` 映射本地文件（自动识别 MIME），并在 `map_local`、`mock` 与 `response` 中使用 `delay_ms` 模拟慢网与超时。
+- **内置能力与官方外部插件**：一切皆插件。统一管理官方内置能力（抓包、分流、探测、YAML 改写、Protobuf 解码），在 **插件** 页面官方插件目录一键安装三款零依赖 Python 3 插件（`llm-sse-decoder`、`jwt-inspector`、`graphql-inspector`），并实时查看插件调用诊断与自动热重载。
+- **统一 Runtime、无头守护进程、CLI 与原生 MCP Server**：桌面端、无头守护进程 `vela daemon`、`vela` CLI（`--json` / NDJSON、`vela call`、`vela capture replay --assert`）与原生 stdio MCP Server（`vela mcp`，11 个工具开箱接入 Claude Code、Cursor、Antigravity）共用同一个 `vela-runtime` 内核。
 
 ## 文档导航
 
-- [快速开始](/zh-CN/quick-start/) — 安装 Vela、信任本地根证书、完成首次抓包与 YAML 改写。
-- [抓包与 MITM](/zh-CN/guides/capture/) — 统一搜索与正则过滤、断点、限速、重放、构造请求及移动端调试。
-- [声明式 YAML 改写与 Mock](/zh-CN/guides/rewrite/) — YAML 规则包语法、Protobuf 二进制 `json_patch` 与临时 TTL 规则包。
-- [插件体系与外部插件规范](/zh-CN/guides/plugins/) — 外部插件接入规则（目录结构、`plugin.toml`、JSON-RPC 2.0 协议、Hook 契约与约束）。
-- [CLI 与 AI Agent 参考](/zh-CN/reference/cli/) — 完整的 `vela` 命令行参考与 Agent Skill 接入方式。
+- [快速开始](/zh-CN/quick-start/) — 安装 Vela、信任本地根证书、完成首次抓包并接入 `vela mcp`。
+- [抓包与 MITM](/zh-CN/guides/capture/) — 原生 HTTP/2 与 gRPC Trailers 解密、内置 HTTP/gRPC 客户端、结构化过滤 DSL、列排序、`.vela` 会话归档、SSE/LLM 视图与移动端调试。
+- [声明式 YAML 改写与 Mock](/zh-CN/guides/rewrite/) — YAML 规则包语法、`map_local` 本地映射、`delay_ms` 延迟注入、Protobuf 二进制 `json_patch` 与临时 TTL 规则包。
+- [插件体系与外部插件规范](/zh-CN/guides/plugins/) — 一键安装 `plugins/` 官方插件、实时诊断与热重载，以及外部 JSON-RPC 插件开发规范。
+- [CLI 与 AI Agent 参考](/zh-CN/reference/cli/) — 完整的 `vela` 命令行参考（`vela daemon`、`vela call`、`vela capture replay --assert`）与 `vela mcp`（11 个工具）配置指南。

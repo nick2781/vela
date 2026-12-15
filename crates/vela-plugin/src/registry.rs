@@ -10,8 +10,8 @@ use std::sync::RwLock;
 use vela_domain::{
     PLUGIN_CAPTURE, PLUGIN_DIAGNOSTICS, PLUGIN_PROTOBUF, PLUGIN_ROUTING, PLUGIN_YAML_RULES,
     PluginCapability, PluginHealth, PluginInfo, PluginKind, PluginOrigin, PluginPreferences,
-    PluginRegistrySnapshot, ProtobufConfig, ProtobufEndpointMapping, RulePackSummary,
-    RuleTestInput, RuleTestResult, VelaError,
+    PluginRegistrySnapshot, ProtoMethodInfo, ProtobufConfig, ProtobufEndpointMapping,
+    RulePackSummary, RuleTestInput, RuleTestResult, VelaError,
 };
 
 /// Central host registry coordinating Layer 1 capability modules and Layer 2 pipeline/protocol plugins.
@@ -137,6 +137,7 @@ impl PluginRegistry {
                 health: PluginHealth::Active,
                 source_path: None,
                 hooks: vec!["mitm_proxy".into(), "breakpoints".into(), "throttle".into()],
+                ..PluginInfo::default()
             },
             PluginInfo {
                 id: PLUGIN_ROUTING.into(),
@@ -155,6 +156,7 @@ impl PluginRegistry {
                 },
                 source_path: None,
                 hooks: vec!["system_proxy".into(), "tun".into(), "policy_rules".into()],
+                ..PluginInfo::default()
             },
             PluginInfo {
                 id: PLUGIN_DIAGNOSTICS.into(),
@@ -173,6 +175,7 @@ impl PluginRegistry {
                 },
                 source_path: None,
                 hooks: vec!["egress_audit".into(), "dns_probe".into()],
+                ..PluginInfo::default()
             },
             PluginInfo {
                 id: PLUGIN_YAML_RULES.into(),
@@ -191,6 +194,7 @@ impl PluginRegistry {
                 },
                 source_path: Some(self.rules.rules_dir().to_string_lossy().into_owned()),
                 hooks: vec!["on_request".into(), "on_mock".into(), "on_response".into()],
+                ..PluginInfo::default()
             },
             PluginInfo {
                 id: PLUGIN_PROTOBUF.into(),
@@ -211,6 +215,7 @@ impl PluginRegistry {
                 },
                 source_path: Some(self.protobuf_config_path().to_string_lossy().into_owned()),
                 hooks: vec!["decode_payload".into(), "encode_payload".into()],
+                ..PluginInfo::default()
             },
         ];
 
@@ -245,6 +250,26 @@ impl PluginRegistry {
             .ok_or_else(|| {
                 VelaError::Unavailable(format!(
                     "Installed plugin `{}` did not appear after reload",
+                    manifest.id
+                ))
+            })?;
+        Ok((info, snap))
+    }
+
+    pub fn install_official_plugin(
+        &self,
+        name: &str,
+    ) -> Result<(PluginInfo, PluginRegistrySnapshot), VelaError> {
+        let manifest = self.external.install_official_plugin(name)?;
+        let snap = self.snapshot();
+        let info = snap
+            .plugins
+            .iter()
+            .find(|p| p.id == manifest.id)
+            .cloned()
+            .ok_or_else(|| {
+                VelaError::Unavailable(format!(
+                    "Installed official plugin `{}` did not appear after reload",
                     manifest.id
                 ))
             })?;
@@ -317,6 +342,30 @@ impl PluginRegistry {
         raw: &[u8],
     ) -> Result<DecodedPayload, VelaError> {
         self.protobuf.decode_by_type(message_type, raw)
+    }
+
+    pub fn list_grpc_methods(&self) -> Vec<ProtoMethodInfo> {
+        self.protobuf.list_grpc_methods()
+    }
+
+    pub fn encode_grpc_request(
+        &self,
+        service: &str,
+        method: &str,
+        body_json: &str,
+    ) -> Result<Vec<u8>, VelaError> {
+        self.protobuf
+            .encode_grpc_request(service, method, body_json)
+    }
+
+    pub fn decode_grpc_response(
+        &self,
+        service: &str,
+        method: &str,
+        frame_bytes: &[u8],
+    ) -> Result<String, VelaError> {
+        self.protobuf
+            .decode_grpc_response(service, method, frame_bytes)
     }
 
     fn active_decoders(&self) -> Vec<&dyn ProtocolDecoderPlugin> {

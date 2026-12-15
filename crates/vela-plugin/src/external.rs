@@ -5,16 +5,18 @@ use crate::traits::{
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::RwLock;
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime};
 use vela_domain::{
     CaptureHeader, PluginCapability, PluginHealth, PluginInfo, PluginKind, PluginOrigin,
     PluginPreferences, RuleHitRecord, RuleHitStage, VelaError,
 };
+
+pub const OFFICIAL_PLUGINS: &[&str] = &["llm-sse-decoder", "jwt-inspector", "graphql-inspector"];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ExternalPluginManifest {
@@ -44,15 +46,29 @@ fn default_timeout_ms() -> u64 {
     2_000
 }
 
+#[derive(Clone, Debug, Default)]
+struct PluginDiagnostics {
+    invocations: u64,
+    last_duration_ms: Option<u64>,
+    last_stderr: Option<String>,
+    last_error: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ExternalPluginEntry {
     pub manifest: ExternalPluginManifest,
     pub dir: PathBuf,
     pub health: PluginHealth,
+    pub manifest_mtime: Option<SystemTime>,
+    pub script_mtime: Option<SystemTime>,
 }
 
 impl ExternalPluginEntry {
-    pub fn to_plugin_info(&self, prefs: &PluginPreferences) -> PluginInfo {
+    fn to_plugin_info_with_diag(
+        &self,
+        prefs: &PluginPreferences,
+        diag: Option<&PluginDiagnostics>,
+    ) -> PluginInfo {
         let enabled = prefs.is_enabled(&self.manifest.id);
         let mut capabilities = Vec::new();
         if self
@@ -89,29 +105,53 @@ impl ExternalPluginEntry {
             },
             source_path: Some(self.dir.to_string_lossy().into_owned()),
             hooks: self.manifest.hooks.clone(),
+            invocations: diag.map_or(0, |d| d.invocations),
+            last_duration_ms: diag.and_then(|d| d.last_duration_ms),
+            last_stderr: diag.and_then(|d| d.last_stderr.clone()),
+            last_error: diag.and_then(|d| d.last_error.clone()),
         }
     }
 
+    pub fn to_plugin_info(&self, prefs: &PluginPreferences) -> PluginInfo {
+        self.to_plugin_info_with_diag(prefs, None)
+    }
+
     pub fn invoke_json_rpc(&self, method: &str, params: Value) -> Result<Value, VelaError> {
+        self.invoke_json_rpc_detailed(method, params).0
+    }
+
+    fn invoke_json_rpc_detailed(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> (Result<Value, VelaError>, u64, Option<String>) {
+        let start = Instant::now();
         let payload = json!({
             "jsonrpc": "2.0",
             "id": 1,
             "method": method,
             "params": params,
         });
-        let mut child = Command::new(&self.manifest.command)
+        let mut child = match Command::new(&self.manifest.command)
             .args(&self.manifest.args)
             .current_dir(&self.dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| {
-                VelaError::Io(format!(
-                    "Failed to spawn external plugin `{}`: {e}",
-                    self.manifest.id
-                ))
-            })?;
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return (
+                    Err(VelaError::Io(format!(
+                        "Failed to spawn external plugin `{}`: {e}",
+                        self.manifest.id
+                    ))),
+                    start.elapsed().as_millis() as u64,
+                    None,
+                );
+            }
+        };
 
         if let Some(mut stdin) = child.stdin.take() {
             let line = serde_json::to_string(&payload).unwrap_or_default();
@@ -134,7 +174,6 @@ impl ExternalPluginEntry {
         });
 
         let timeout = Duration::from_millis(self.manifest.timeout_ms.clamp(100, 30_000));
-        let start = Instant::now();
         let status = loop {
             match child.try_wait() {
                 Ok(Some(st)) => break st,
@@ -142,63 +181,126 @@ impl ExternalPluginEntry {
                     if start.elapsed() >= timeout {
                         let _ = child.kill();
                         let _ = child.wait();
-                        return Err(VelaError::Unavailable(format!(
-                            "External plugin `{}` timed out after {}ms",
-                            self.manifest.id,
-                            timeout.as_millis()
-                        )));
+                        let stderr_bytes = stderr_handle
+                            .and_then(|h| h.join().ok())
+                            .unwrap_or_default();
+                        let stderr_opt = trim_diag_stderr(&stderr_bytes);
+                        return (
+                            Err(VelaError::Unavailable(format!(
+                                "External plugin `{}` timed out after {}ms",
+                                self.manifest.id,
+                                timeout.as_millis()
+                            ))),
+                            start.elapsed().as_millis() as u64,
+                            stderr_opt,
+                        );
                     }
                     std::thread::sleep(Duration::from_millis(8));
                 }
                 Err(e) => {
                     let _ = child.kill();
-                    return Err(VelaError::Io(format!(
-                        "External plugin `{}` wait failed: {e}",
-                        self.manifest.id
-                    )));
+                    return (
+                        Err(VelaError::Io(format!(
+                            "External plugin `{}` wait failed: {e}",
+                            self.manifest.id
+                        ))),
+                        start.elapsed().as_millis() as u64,
+                        None,
+                    );
                 }
             }
         };
 
+        let elapsed_ms = start.elapsed().as_millis() as u64;
         let stdout_bytes = stdout_handle
             .and_then(|h| h.join().ok())
             .unwrap_or_default();
         let stderr_bytes = stderr_handle
             .and_then(|h| h.join().ok())
             .unwrap_or_default();
+        let stderr_opt = trim_diag_stderr(&stderr_bytes);
 
         if !status.success() {
-            let stderr = String::from_utf8_lossy(&stderr_bytes);
-            return Err(VelaError::Unavailable(format!(
-                "External plugin `{}` exited with {}: {}",
-                self.manifest.id,
-                status,
-                stderr.trim()
-            )));
+            let stderr = stderr_opt.as_deref().unwrap_or("");
+            return (
+                Err(VelaError::Unavailable(format!(
+                    "External plugin `{}` exited with {}: {}",
+                    self.manifest.id, status, stderr
+                ))),
+                elapsed_ms,
+                stderr_opt,
+            );
         }
 
         let stdout = String::from_utf8_lossy(&stdout_bytes);
-        let first_line = stdout
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .ok_or(VelaError::Response)?;
-        let resp: Value = serde_json::from_str(first_line).map_err(|_| VelaError::Response)?;
+        let Some(first_line) = stdout.lines().find(|l| !l.trim().is_empty()) else {
+            return (Err(VelaError::Response), elapsed_ms, stderr_opt);
+        };
+        let resp: Value = match serde_json::from_str(first_line) {
+            Ok(v) => v,
+            Err(_) => return (Err(VelaError::Response), elapsed_ms, stderr_opt),
+        };
         if let Some(err) = resp.get("error")
             && !err.is_null()
         {
-            return Err(VelaError::Unavailable(format!(
-                "External plugin `{}` RPC error: {err}",
-                self.manifest.id
-            )));
+            return (
+                Err(VelaError::Unavailable(format!(
+                    "External plugin `{}` RPC error: {err}",
+                    self.manifest.id
+                ))),
+                elapsed_ms,
+                stderr_opt,
+            );
         }
-        Ok(resp.get("result").cloned().unwrap_or(Value::Null))
+        (
+            Ok(resp.get("result").cloned().unwrap_or(Value::Null)),
+            elapsed_ms,
+            stderr_opt,
+        )
     }
+}
+
+fn trim_diag_stderr(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    const MAX_STDERR_BYTES: usize = 2048;
+    if trimmed.len() <= MAX_STDERR_BYTES {
+        Some(trimmed.to_owned())
+    } else {
+        let mut end = MAX_STDERR_BYTES;
+        while !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        Some(format!("{}…", &trimmed[..end]))
+    }
+}
+
+fn file_mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
+fn script_mtime_for(dir: &Path, args: &[String]) -> Option<SystemTime> {
+    for arg in args {
+        if arg.starts_with('-') {
+            continue;
+        }
+        let candidate = dir.join(arg);
+        if candidate.is_file() {
+            return file_mtime(&candidate);
+        }
+    }
+    None
 }
 
 /// Discovers and hosts out-of-process JSON-RPC plugins in `~/.vela/plugins/*/plugin.toml`.
 pub struct ExternalPluginHost {
     plugins_dir: PathBuf,
     entries: RwLock<Vec<ExternalPluginEntry>>,
+    diagnostics: Mutex<HashMap<String, PluginDiagnostics>>,
+    dir_mtime: RwLock<Option<SystemTime>>,
 }
 
 impl ExternalPluginHost {
@@ -206,6 +308,8 @@ impl ExternalPluginHost {
         Self {
             plugins_dir,
             entries: RwLock::new(Vec::new()),
+            diagnostics: Mutex::new(HashMap::new()),
+            dir_mtime: RwLock::new(None),
         }
     }
 
@@ -213,10 +317,69 @@ impl ExternalPluginHost {
         &self.plugins_dir
     }
 
+    fn record_invocation(
+        &self,
+        id: &str,
+        elapsed_ms: u64,
+        stderr: Option<String>,
+        error: Option<String>,
+    ) {
+        if let Ok(mut guard) = self.diagnostics.lock() {
+            let entry = guard.entry(id.to_owned()).or_default();
+            entry.invocations = entry.invocations.saturating_add(1);
+            entry.last_duration_ms = Some(elapsed_ms);
+            if stderr.is_some() {
+                entry.last_stderr = stderr;
+            }
+            entry.last_error = error;
+        }
+    }
+
+    fn invoke_entry_tracked(
+        &self,
+        entry: &ExternalPluginEntry,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, VelaError> {
+        let (res, elapsed_ms, stderr) = entry.invoke_json_rpc_detailed(method, params);
+        let err_msg = res.as_ref().err().map(ToString::to_string);
+        self.record_invocation(&entry.manifest.id, elapsed_ms, stderr, err_msg);
+        res
+    }
+
+    /// Checks directory, manifest, and script mtimes and reloads changed plugins automatically.
+    pub fn maybe_hot_reload(&self) -> bool {
+        let current_dir_mtime = file_mtime(&self.plugins_dir);
+        let mut needs_reload = self
+            .dir_mtime
+            .read()
+            .ok()
+            .is_some_and(|prev| *prev != current_dir_mtime);
+
+        if !needs_reload && let Ok(guard) = self.entries.read() {
+            for entry in guard.iter() {
+                let manifest_now = file_mtime(&entry.dir.join("plugin.toml"));
+                let script_now = script_mtime_for(&entry.dir, &entry.manifest.args);
+                if manifest_now != entry.manifest_mtime || script_now != entry.script_mtime {
+                    needs_reload = true;
+                    break;
+                }
+            }
+        }
+
+        if needs_reload {
+            self.reload();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn reload(&self) -> usize {
         if !self.plugins_dir.exists() {
             let _ = std::fs::create_dir_all(&self.plugins_dir);
         }
+        let dir_mtime_now = file_mtime(&self.plugins_dir);
         let mut found = Vec::new();
         if let Ok(read_dir) = std::fs::read_dir(&self.plugins_dir) {
             let mut dirs: Vec<PathBuf> = read_dir
@@ -231,6 +394,7 @@ impl ExternalPluginHost {
                 if !manifest_path.exists() {
                     continue;
                 }
+                let manifest_mtime = file_mtime(&manifest_path);
                 let Ok(raw) = std::fs::read_to_string(&manifest_path) else {
                     continue;
                 };
@@ -239,10 +403,13 @@ impl ExternalPluginHost {
                         if !manifest.id.starts_with("ext.") {
                             manifest.id = format!("ext.{}", manifest.id);
                         }
+                        let script_mtime = script_mtime_for(&dir, &manifest.args);
                         found.push(ExternalPluginEntry {
                             manifest,
                             dir,
                             health: PluginHealth::Active,
+                            manifest_mtime,
+                            script_mtime,
                         });
                     }
                     Err(err) => {
@@ -268,6 +435,8 @@ impl ExternalPluginHost {
                             health: PluginHealth::Error {
                                 message: err.to_string(),
                             },
+                            manifest_mtime,
+                            script_mtime: None,
                         });
                     }
                 }
@@ -277,6 +446,9 @@ impl ExternalPluginHost {
         if let Ok(mut guard) = self.entries.write() {
             *guard = found;
         }
+        if let Ok(mut m) = self.dir_mtime.write() {
+            *m = dir_mtime_now;
+        }
         count
     }
 
@@ -284,7 +456,14 @@ impl ExternalPluginHost {
         let Ok(guard) = self.entries.read() else {
             return Vec::new();
         };
-        guard.iter().map(|e| e.to_plugin_info(prefs)).collect()
+        let diags = self.diagnostics.lock().ok();
+        guard
+            .iter()
+            .map(|e| {
+                let diag = diags.as_ref().and_then(|map| map.get(&e.manifest.id));
+                e.to_plugin_info_with_diag(prefs, diag)
+            })
+            .collect()
     }
 
     pub fn try_decode(
@@ -293,11 +472,10 @@ impl ExternalPluginHost {
         meta: &PayloadMeta,
         raw: &[u8],
     ) -> Option<DecodedPayload> {
-        let Ok(guard) = self.entries.read() else {
-            return None;
-        };
+        self.maybe_hot_reload();
+        let entries = self.entries.read().ok()?.clone();
         let ct_lower = meta.content_type.to_ascii_lowercase();
-        for entry in guard.iter() {
+        for entry in entries.iter() {
             if !prefs.is_enabled(&entry.manifest.id)
                 || !matches!(entry.health, PluginHealth::Active)
                 || !entry.manifest.hooks.iter().any(|h| h == "decode_payload")
@@ -321,7 +499,7 @@ impl ExternalPluginHost {
                 "content_type": meta.content_type,
                 "payload_base64": base64::engine::general_purpose::STANDARD.encode(raw),
             });
-            if let Ok(result) = entry.invoke_json_rpc("decode_payload", params)
+            if let Ok(result) = self.invoke_entry_tracked(entry, "decode_payload", params)
                 && !result.is_null()
             {
                 let protocol = result
@@ -351,6 +529,7 @@ impl ExternalPluginHost {
     }
 
     pub fn rewrite_request(&self, prefs: &PluginPreferences, req: &mut RequestContext) {
+        self.maybe_hot_reload();
         let entries = match self.entries.read() {
             Ok(guard) => guard.clone(),
             Err(_) => return,
@@ -375,7 +554,7 @@ impl ExternalPluginHost {
                 "headers": headers_map,
                 "body_base64": base64::engine::general_purpose::STANDARD.encode(&req.body),
             });
-            let Ok(result) = entry.invoke_json_rpc("rewrite_request", params) else {
+            let Ok(result) = self.invoke_entry_tracked(&entry, "rewrite_request", params) else {
                 continue;
             };
             if result.is_null() {
@@ -433,6 +612,7 @@ impl ExternalPluginHost {
         req: &RequestContext,
         res: &mut ResponseContext,
     ) {
+        self.maybe_hot_reload();
         let entries = match self.entries.read() {
             Ok(guard) => guard.clone(),
             Err(_) => return,
@@ -458,7 +638,7 @@ impl ExternalPluginHost {
                 "headers": headers_map,
                 "body_base64": base64::engine::general_purpose::STANDARD.encode(&res.body),
             });
-            let Ok(result) = entry.invoke_json_rpc("rewrite_response", params) else {
+            let Ok(result) = self.invoke_entry_tracked(&entry, "rewrite_response", params) else {
                 continue;
             };
             if result.is_null() {
@@ -579,11 +759,32 @@ impl ExternalPluginHost {
             ));
         }
         remove_path_any(&dir)?;
+        if let Ok(mut guard) = self.diagnostics.lock() {
+            guard.remove(&target_id);
+            guard.remove(id);
+        }
         self.reload();
         Ok(true)
     }
 
+    pub fn install_official_plugin(&self, name: &str) -> Result<ExternalPluginManifest, VelaError> {
+        let clean = name.trim().trim_start_matches("ext.");
+        if !OFFICIAL_PLUGINS.contains(&clean) {
+            return Err(VelaError::Configuration(format!(
+                "Unknown official plugin `{name}`. Available: {}",
+                OFFICIAL_PLUGINS.join(", ")
+            )));
+        }
+        let dir = discover_official_plugin_dir(clean).ok_or_else(|| {
+            VelaError::Unavailable(format!(
+                "Official plugin `{clean}` source directory could not be located on this machine"
+            ))
+        })?;
+        self.install_from_path(&dir, false)
+    }
+
     pub fn test_plugin(&self, id: &str, method: &str, params: Value) -> Result<Value, VelaError> {
+        self.maybe_hot_reload();
         let target_id = if id.starts_with("ext.") {
             id.to_owned()
         } else {
@@ -601,7 +802,7 @@ impl ExternalPluginHost {
             })
             .ok_or_else(|| VelaError::Configuration(format!("External plugin `{id}` not found")))?;
         let start = Instant::now();
-        let result = entry.invoke_json_rpc(method, params)?;
+        let result = self.invoke_entry_tracked(&entry, method, params)?;
         Ok(json!({
             "ok": true,
             "id": entry.manifest.id,
@@ -610,6 +811,32 @@ impl ExternalPluginHost {
             "result": result,
         }))
     }
+}
+
+pub fn discover_official_plugin_dir(name: &str) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(env_dir) = std::env::var_os("VELA_OFFICIAL_PLUGINS_DIR") {
+        candidates.push(PathBuf::from(env_dir).join(name));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        candidates.push(exe_dir.join("plugins").join(name));
+        candidates.push(exe_dir.join("../Resources/plugins").join(name));
+        candidates.push(exe_dir.join("../../plugins").join(name));
+        candidates.push(exe_dir.join("../../../plugins").join(name));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("plugins").join(name));
+    }
+    candidates.push(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins")
+            .join(name),
+    );
+    candidates
+        .into_iter()
+        .find(|dir| dir.join("plugin.toml").is_file())
 }
 
 fn set_header_vec(headers: &mut Vec<CaptureHeader>, name: &str, value: &str) {
@@ -846,6 +1073,7 @@ mod tests {
         };
         let mut res = ResponseContext {
             status: 200,
+            delay_ms: 0,
             headers: Vec::new(),
             body: b"{}".to_vec(),
             mutated: false,
@@ -886,11 +1114,122 @@ mod tests {
             },
             dir: dir.path().to_path_buf(),
             health: PluginHealth::Active,
+            manifest_mtime: None,
+            script_mtime: None,
         };
         let Err(err) = entry.invoke_json_rpc("decode_payload", json!({})) else {
             return Err("slow plugin should time out".into());
         };
         assert!(err.to_string().contains("timed out"));
+        Ok(())
+    }
+
+    #[test]
+    fn external_plugin_tracks_diagnostics_hot_reloads_and_installs_official()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let plugins_root = dir.path().join("plugins");
+        let host = ExternalPluginHost::new(plugins_root.clone());
+        let prefs = PluginPreferences::default();
+
+        // Create a plugin that prints to stderr and returns a header.
+        let p_dir = plugins_root.join("diag-plugin");
+        std::fs::create_dir_all(&p_dir)?;
+        std::fs::write(
+            p_dir.join("plugin.toml"),
+            r#"
+id = "ext.diag-plugin"
+name = "Diag Plugin"
+version = "0.1.0"
+command = "sh"
+args = ["run.sh"]
+hooks = ["rewrite_response"]
+"#,
+        )?;
+        std::fs::write(
+            p_dir.join("run.sh"),
+            "#!/bin/sh\nread -r _line\necho 'diag warning line' >&2\nprintf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"set_headers\":{\"X-Version\":\"v1\"}}}\\n'\n",
+        )?;
+        host.reload();
+
+        let req = RequestContext {
+            method: "GET".into(),
+            url: "https://example.test/ping".into(),
+            host: "example.test".into(),
+            path: "/ping".into(),
+            ..RequestContext::default()
+        };
+        let mut res = ResponseContext {
+            status: 200,
+            ..ResponseContext::default()
+        };
+        host.rewrite_response(&prefs, &req, &mut res);
+        assert!(
+            res.headers
+                .iter()
+                .any(|h| h.name == "X-Version" && h.value == "v1")
+        );
+
+        let infos = host.list_infos(&prefs);
+        let info = infos
+            .iter()
+            .find(|p| p.id == "ext.diag-plugin")
+            .ok_or("missing diag-plugin info")?;
+        assert_eq!(info.invocations, 1);
+        assert!(info.last_duration_ms.is_some());
+        assert_eq!(info.last_stderr.as_deref(), Some("diag warning line"));
+        assert!(info.last_error.is_none());
+
+        // Hot-reload test: sleep briefly so filesystem mtime advances, edit plugin.toml + run.sh,
+        // and invoke WITHOUT calling host.reload() manually.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(
+            p_dir.join("plugin.toml"),
+            r#"
+id = "ext.diag-plugin"
+name = "Diag Plugin v2"
+version = "0.2.0"
+command = "sh"
+args = ["run.sh"]
+hooks = ["rewrite_response"]
+"#,
+        )?;
+        std::fs::write(
+            p_dir.join("run.sh"),
+            "#!/bin/sh\nread -r _line\nprintf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"set_headers\":{\"X-Version\":\"v2\"}}}\\n'\n",
+        )?;
+        let mut res2 = ResponseContext {
+            status: 200,
+            ..ResponseContext::default()
+        };
+        host.rewrite_response(&prefs, &req, &mut res2);
+        assert!(
+            res2.headers
+                .iter()
+                .any(|h| h.name == "X-Version" && h.value == "v2")
+        );
+        let infos2 = host.list_infos(&prefs);
+        let info2 = infos2
+            .iter()
+            .find(|p| p.id == "ext.diag-plugin")
+            .ok_or("missing reloaded diag-plugin info")?;
+        assert_eq!(info2.version, "0.2.0");
+        assert_eq!(info2.invocations, 2);
+
+        // Official plugin installer test (discovers workspace `plugins/jwt-inspector`).
+        let manifest = host.install_official_plugin("jwt-inspector")?;
+        assert_eq!(manifest.id, "ext.jwt-inspector");
+        let jwt_out = host.test_plugin(
+            "ext.jwt-inspector",
+            "decode_payload",
+            json!({
+                "content_type": "text/plain",
+                "payload_base64": base64::engine::general_purpose::STANDARD.encode(
+                    "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1XzQyIn0.sig"
+                )
+            }),
+        )?;
+        assert_eq!(jwt_out["ok"], json!(true));
         Ok(())
     }
 }

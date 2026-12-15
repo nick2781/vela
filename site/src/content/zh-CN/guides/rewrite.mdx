@@ -1,6 +1,6 @@
 ---
 title: 声明式 YAML 改写与 Mock
-description: 使用声明式 YAML 规则包自动完成请求/响应改写、JSON 与二进制 Protobuf 补丁、Map Local 短路 Mock 以及 Agent TTL 临时规则。
+description: 使用声明式 YAML 规则包自动完成请求/响应改写、Map Local 本地文件映射、delay_ms 延迟注入、JSON 与二进制 Protobuf 补丁以及 Agent TTL 临时规则。
 ---
 
 Vela 的 **改写** 能力由内置插件 `vela.rules.yaml` 提供。持久化规则包存放于 `~/.vela/rules.d/*.yaml`，同时支持仅驻留内存、到期自动清理的 Agent 临时规则包。
@@ -12,7 +12,7 @@ Vela 的 **改写** 能力由内置插件 `vela.rules.yaml` 提供。持久化�
 ```yaml
 version: 1
 name: checkout-debug
-description: 注入灰度头、改写 gRPC Protobuf 响应并 Mock 特性开关
+description: 注入灰度头、改写 gRPC Protobuf 响应、映射本地文件并模拟延迟
 enabled: true
 priority: 10
 rules:
@@ -33,11 +33,24 @@ rules:
     match:
       path: "*/user.v1.UserService/GetProfile*"
     response:
+      delay_ms: 150
       set_headers:
         X-Vela-Patched: "grpc-vip"
       json_patch:
         isVip: true
         quota: 9999
+
+  - id: map-local-config
+    enabled: true
+    match:
+      method: GET
+      path: "/v1/app-config.json"
+    map_local:
+      path: "~/fixtures/app-config.json"
+      status: 200
+      delay_ms: 80
+      headers:
+        X-Served-By: "vela-map-local"
 
   - id: mock-flags
     enabled: true
@@ -46,10 +59,46 @@ rules:
       path: "/v1/feature-flags"
     mock:
       status: 200
+      delay_ms: 50
       headers:
         Content-Type: "application/json"
       body: '{"beta":true,"darkMode":true}'
 ```
+
+## Map Local 本地映射与延迟注入
+
+Vela 在 HTTP/1.1、HTTP/2 与 gRPC 规则中均支持原生的本地文件映射（`map_local`）与确定性延迟模拟（`delay_ms`）：
+
+### `map_local` 字段说明
+
+| 字段 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `path`（别名 `file`） | 是 | — | 本地文件路径（支持绝对路径、`~/...` 或相对规则包目录的路径）。 |
+| `status` | 否 | `200` | 返回给客户端的 HTTP 状态码。 |
+| `content_type` | 否 | 自动推断 | 自定义 `Content-Type`；留空时根据文件后缀安全识别 MIME（未知后缀回退至 `application/octet-stream`）。 |
+| `delay_ms` | 否 | `0` | 返回本地文件响应前注入的人工延迟（毫秒）。 |
+| `headers` | 否 | `{}` | 附加到响应中的自定义 HTTP 响应头。 |
+
+也可以在 `mock` 动作中通过 `file`（或 `body_file`）直接引用本地样本文件：
+
+```yaml
+- id: mock-fixture-file
+  enabled: true
+  match:
+    path: "/assets/banner.svg"
+  mock:
+    status: 200
+    file: "./fixtures/banner.svg"
+    delay_ms: 120
+```
+
+### 延迟注入（`delay_ms`）
+
+在任意 `map_local`、`mock` 或 `response` 动作中添加 `delay_ms: <毫秒>`，无需改动后端即可精准复现慢接口、加载态、竞态条件与客户端超时逻辑：
+
+- **`map_local.delay_ms`**：延迟返回本地映射文件内容。
+- **`mock.delay_ms`**：延迟返回内联或文件短路 Mock 响应。
+- **`response.delay_ms`**：延迟将上游响应返回给客户端（多条响应规则命中时会自动累加）。
 
 ## 匹配字段
 
@@ -66,8 +115,8 @@ rules:
 ## 执行阶段顺序
 
 1. **请求改写（`request`）**：转发至上游前修改请求头（`set_headers` / `del_headers`）、正则替换正文（`body_replace`）、合并 `json_patch` 或直接覆盖正文（`set_body`）。
-2. **短路 Mock（`mock`）**：命中后直接返回配置的 `status`、`headers` 和 `body`，不访问上游服务器。
-3. **响应改写（`response`）**：修改上游返回的状态码（`set_status`）、响应头、文本正文，或应用 RFC 7396 `json_patch`。
+2. **短路 Map Local / Mock（`map_local`、`mock`）**：命中后在等待配置的 `delay_ms` 后直接返回本地文件或配置的 `status`、`headers` 和 `body`，不访问上游服务器。
+3. **响应改写（`response`）**：修改上游返回的状态码（`set_status`）、响应头、文本正文，应用 RFC 7396 `json_patch`，并等待配置的 `delay_ms` 后下发给客户端。
 
 ### 自动 Protobuf 二进制补丁
 
@@ -81,7 +130,7 @@ rules:
 ## 持久化与临时 TTL 规则包
 
 - **持久化规则包**：保存为 `~/.vela/rules.d/<name>.yaml`，重启自动加载。
-- **Agent 临时规则包**：使用 `--ephemeral --ttl <时长>`（支持 `15m`、`1h`、`300s`），仅在内存中生效、到期自动失效，也可随时通过 `vela rules clear-ephemeral` 一键清空。
+- **Agent 临时规则包**：使用 `--ephemeral --ttl <时长>`（支持 `15m`、`1h`、`300s`）或通过 MCP 工具 `vela_rule_apply_ttl` 下发，仅在内存中生效、到期自动失效，也可随时通过 `vela rules clear-ephemeral` 一键清空。
 
 ```bash
 vela rules validate ./mock.yaml --json
