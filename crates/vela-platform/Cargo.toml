@@ -30,5 +30,5 @@ serde_json.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
-tray-icon = "0.21"
-muda = "0.17"
+# Only macOS and Windows use the tray. Leave the Linux GTK and libxdo backends out of the lockfile.
+tray-icon = { version = "0.24", default-features = false }
