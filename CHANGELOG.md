@@ -2,6 +2,12 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [1.2.1] - 2026-12-15
+### Maintenance
+- Updated `tray-icon` from 0.21.3 to 0.24.2 and switched to its menu API. Disabling unused Linux backends removes `glib` 0.18.5 from the lockfile and resolves Dependabot alert GHSA-wrw7-89jp-8q8g. Existing profiles and settings need no migration.
+- Moved the language and theme controls to the header on the Vela website and in the docs.
+- Updated CI to run macOS checks and packaging in parallel. Dependabot now groups compatible security updates by ecosystem.
+
 ## [1.2.0] - 2026-12-15
 ### Added
 - **Native HTTP/2 & gRPC MITM**: Negotiates ALPN `h2` / `http/1.1` on MITM TLS connections, captures & decodes HTTP/2 + gRPC unary traffic with `grpc-status`, `grpc-message`, and full response trailers, and runs declarative YAML Rewrite/Mock rules and Protobuf JSON-Patch pipelines on gRPC payloads.
