@@ -82,6 +82,7 @@ const resolveSectionHref = (href: string): string =>
     <div class="flex items-center gap-1 sm:gap-2 shrink-0">
       <slot name="actions" />
       <LanguageSwitch collection={collection} entryId={entryId} />
+      <ThemeToggle />
       {config.search !== false && <SearchTrigger />}
       {config.github && (
         <LinkButton
@@ -98,7 +99,6 @@ const resolveSectionHref = (href: string): string =>
           <Icon name="ph:github-logo" class="w-4 h-4" />
         </LinkButton>
       )}
-      <ThemeToggle />
       {showSidebar && (
         <Button
           variant="ghost"

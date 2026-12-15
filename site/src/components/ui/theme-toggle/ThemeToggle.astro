@@ -1,35 +1,15 @@
 ---
-/**
- * ThemeToggle — light/dark switcher. Persists to localStorage; theme
- * applies to `<html data-mode="dark">` via the inline script in BaseLayout
- * (no FOUC).
- */
-import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
-import { cn } from "@/lib/cn";
-import type { HTMLAttributes } from "astro/types";
-const label = Astro.url.pathname.split("/").includes("zh-CN") ? "切换深浅色主题" : "Toggle color theme";
-
-interface Props extends HTMLAttributes<"button"> {}
-
-const { class: className, ...attrs } = Astro.props;
+const chinese = Astro.url.pathname.split("/").includes("zh-CN");
+const label = chinese ? "主题：跟随系统。切换到浅色" : "Theme: System. Switch to Light";
 ---
 
 <button
   type="button"
-  data-nb-theme-toggle
-  class={cn(
-    "group flex items-center justify-center w-8 h-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2",
-    className,
-  )}
-  {...attrs}
+  class="site-control"
+  data-site-theme
+  data-theme-mode="system"
   aria-label={label}
-  title={label}
-  data-nb-state="light"
+  data-tooltip={chinese ? "切换到浅色" : "Switch to Light"}
 >
-  <Icon name="ph:sun" class="w-[1.125rem] h-[1.125rem] hidden group-data-[nb-state=dark]:block" />
-  <Icon name="ph:moon" class="w-[1.125rem] h-[1.125rem] group-data-[nb-state=dark]:hidden" />
+  <span class="site-symbol" data-theme-icon aria-hidden="true">desktop_windows</span>
 </button>
-
-<script>
-  import "./theme-toggle.client";
-</script>
