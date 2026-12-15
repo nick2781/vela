@@ -24,10 +24,13 @@ concurrency:
 
 jobs:
   build:
-    name: macOS (${{ matrix.arch }})
+    name: ${{ matrix.task == 'verify' && 'Verify macOS' || 'macOS' }} (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
+        # Use clean runners for both phases. The release requires the entire matrix.
+        arch: [arm64, x86_64]
+        task: [verify, package]
         include:
           - runner: macos-15
             arch: arm64
@@ -62,16 +65,17 @@ jobs:
           rustup show
           rustc --version
       - name: Verify the workspace
+        if: matrix.task == 'verify'
         run: |
           cargo fmt --all -- --check
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked --workspace
           python3 scripts/check-boundaries.py
       - name: Build and verify the disk image
+        if: matrix.task == 'package'
         env:
           VELA_TARGET_ARCH: ${{ matrix.arch }}
         run: |
-          cargo clean
           bash scripts/package-macos.sh "$VELA_TARGET_ARCH" dist
           git rev-parse HEAD > "dist/macos-$VELA_TARGET_ARCH.commit"
           cd dist
@@ -80,6 +84,7 @@ jobs:
             shasum -a 256 "$image" > "$image.sha256"
           done
       - uses: actions/upload-artifact@v6
+        if: matrix.task == 'package'
         with:
           name: Vela-macos-${{ matrix.arch }}
           path: |
