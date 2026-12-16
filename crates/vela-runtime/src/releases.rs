@@ -1,6 +1,6 @@
 use semver::Version;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{
         Arc,
@@ -84,10 +84,107 @@ impl AppUpdateState {
     pub fn is_ready(&self) -> bool {
         matches!(self, Self::ReadyToInstall { .. })
     }
+
+    pub fn is_downloading(&self) -> bool {
+        matches!(self, Self::Downloading { .. })
+    }
+
+    pub fn is_in_progress(&self) -> bool {
+        matches!(
+            self,
+            Self::Checking
+                | Self::Downloading { .. }
+                | Self::Verifying { .. }
+                | Self::Installing { .. }
+        )
+    }
+
+    pub fn progress_fraction(&self) -> Option<f32> {
+        match self {
+            Self::Downloading {
+                downloaded,
+                total: Some(total),
+                ..
+            } if *total > 0 => {
+                Some(((*downloaded as f64) / (*total as f64)).clamp(0.0, 1.0) as f32)
+            }
+            _ => None,
+        }
+    }
 }
 
 pub(super) fn publish(tx: &watch::Sender<Arc<AppUpdateState>>, state: AppUpdateState) {
-    tx.send_replace(Arc::new(state));
+    tx.send_if_modified(|current| {
+        if current.as_ref() == &state {
+            false
+        } else {
+            *current = Arc::new(state);
+            true
+        }
+    });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CachedReleaseAction {
+    ReuseCached,
+    PrepareLatest,
+}
+
+fn is_newer_version(candidate: &str, current: &str) -> bool {
+    match (Version::parse(candidate), Version::parse(current)) {
+        (Ok(candidate), Ok(current)) => candidate.cmp_precedence(&current).is_gt(),
+        _ => false,
+    }
+}
+
+fn decide_cached_release_action(
+    previously_ready: Option<&ReleaseInfo>,
+    latest: &ReleaseInfo,
+    latest_cached_valid: bool,
+    prev_cached_valid: bool,
+) -> CachedReleaseAction {
+    if let Some(prev) = previously_ready {
+        if is_newer_version(&latest.version, &prev.version) {
+            return if latest_cached_valid {
+                CachedReleaseAction::ReuseCached
+            } else {
+                CachedReleaseAction::PrepareLatest
+            };
+        }
+        if latest.version == prev.version {
+            return if latest_cached_valid {
+                CachedReleaseAction::ReuseCached
+            } else {
+                CachedReleaseAction::PrepareLatest
+            };
+        }
+        if is_newer_version(&prev.version, &latest.version) && prev_cached_valid {
+            return CachedReleaseAction::ReuseCached;
+        }
+    }
+    if latest_cached_valid {
+        CachedReleaseAction::ReuseCached
+    } else {
+        CachedReleaseAction::PrepareLatest
+    }
+}
+
+async fn check_cached_valid(updates_root: &Path, version: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let root = updates_root.to_path_buf();
+        let version = version.to_owned();
+        crate::live::disk(move || {
+            Ok(macos::verified_cached_archive_for_str(&root, &version).is_some())
+        })
+        .await
+        .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (updates_root, version);
+        true
+    }
 }
 
 pub(super) async fn check_and_prepare(
@@ -95,20 +192,20 @@ pub(super) async fn check_and_prepare(
     tx: watch::Sender<Arc<AppUpdateState>>,
     manual: bool,
 ) {
-    {
+    let previously_ready = {
         let current = tx.borrow().clone();
         match current.as_ref() {
             AppUpdateState::Downloading { .. }
             | AppUpdateState::Verifying { .. }
             | AppUpdateState::Installing { .. } => return,
-            AppUpdateState::ReadyToInstall { .. } if !manual => return,
-            _ => {}
+            AppUpdateState::ReadyToInstall { release } => Some(release.clone()),
+            _ => None,
         }
-    }
+    };
     if CHECK_IN_FLIGHT.swap(true, Ordering::AcqRel) {
         return;
     }
-    let result = run_check_and_prepare(updates_root, &tx, manual).await;
+    let result = run_check_and_prepare(&updates_root, &tx, manual, previously_ready.as_ref()).await;
     CHECK_IN_FLIGHT.store(false, Ordering::Release);
     if let Err(error) = result {
         let release = tx.borrow().release().cloned();
@@ -128,21 +225,24 @@ pub(super) async fn check_and_prepare(
                     | AppUpdateState::Downloading { .. }
                     | AppUpdateState::Verifying { .. }
             ) {
-                publish(&tx, AppUpdateState::Idle);
+                if let Some(prev) = previously_ready
+                    && check_cached_valid(&updates_root, &prev.version).await
+                {
+                    publish(&tx, AppUpdateState::ReadyToInstall { release: prev });
+                } else {
+                    publish(&tx, AppUpdateState::Idle);
+                }
             }
         }
     }
 }
 
 async fn run_check_and_prepare(
-    updates_root: PathBuf,
+    updates_root: &Path,
     tx: &watch::Sender<Arc<AppUpdateState>>,
     manual: bool,
+    previously_ready: Option<&ReleaseInfo>,
 ) -> Result<(), VelaError> {
-    let previously_ready = match tx.borrow().as_ref() {
-        AppUpdateState::ReadyToInstall { release } => Some(release.clone()),
-        _ => None,
-    };
     if manual && previously_ready.is_none() {
         publish(tx, AppUpdateState::Checking);
     }
@@ -153,7 +253,12 @@ async fn run_check_and_prepare(
     };
     let Some(payload) = payload else {
         if let Some(release) = previously_ready {
-            publish(tx, AppUpdateState::ReadyToInstall { release });
+            publish(
+                tx,
+                AppUpdateState::ReadyToInstall {
+                    release: release.clone(),
+                },
+            );
         } else if manual {
             publish(tx, AppUpdateState::Unavailable);
         }
@@ -168,21 +273,47 @@ async fn run_check_and_prepare(
     };
 
     let Some(release) = parsed else {
-        #[cfg(target_os = "macos")]
-        macos::prune_cache(&updates_root, None).await;
-        publish(tx, AppUpdateState::UpToDate);
+        if !matches!(tx.borrow().as_ref(), AppUpdateState::Installing { .. }) {
+            #[cfg(target_os = "macos")]
+            macos::prune_cache(updates_root, None).await;
+            publish(tx, AppUpdateState::UpToDate);
+        }
         return Ok(());
     };
 
-    #[cfg(target_os = "macos")]
+    if let Some(prev) = previously_ready
+        && is_newer_version(&prev.version, &release.version)
+        && check_cached_valid(updates_root, &prev.version).await
     {
-        macos::prepare_cached(&updates_root, &release, tx).await?;
+        return Ok(());
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = &updates_root;
+
+    let latest_cached_valid = check_cached_valid(updates_root, &release.version).await;
+    let prev_cached_valid = match previously_ready {
+        Some(prev) if prev.version == release.version => latest_cached_valid,
+        Some(prev) => check_cached_valid(updates_root, &prev.version).await,
+        None => false,
+    };
+    let action = decide_cached_release_action(
+        previously_ready,
+        &release,
+        latest_cached_valid,
+        prev_cached_valid,
+    );
+
+    if action == CachedReleaseAction::PrepareLatest {
+        #[cfg(target_os = "macos")]
+        {
+            macos::prepare_cached(updates_root, &release, tx).await?;
+        }
+    } else {
+        #[cfg(target_os = "macos")]
+        macos::prune_cache(updates_root, Some(&release.version)).await;
     }
-    publish(tx, AppUpdateState::ReadyToInstall { release });
+
+    if !matches!(tx.borrow().as_ref(), AppUpdateState::Installing { .. }) {
+        publish(tx, AppUpdateState::ReadyToInstall { release });
+    }
     Ok(())
 }
 
@@ -515,5 +646,131 @@ mod tests {
         assert_eq!(parsed.changelog[0].notes, "## Highlights\n- Feature C");
         assert_eq!(parsed.changelog[1].notes, "## Highlights\n- Feature B");
         Ok(())
+    }
+
+    fn sample_release(version: &str) -> ReleaseInfo {
+        ReleaseInfo {
+            version: version.into(),
+            published_at: Some("2026-12-16".into()),
+            notes: "Release notes".into(),
+            changelog: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn app_update_state_helpers_report_progress_and_status() {
+        let rel = sample_release("1.3.1");
+
+        assert!(!AppUpdateState::Idle.is_in_progress());
+        assert!(!AppUpdateState::Idle.is_downloading());
+        assert!(!AppUpdateState::Idle.is_ready());
+        assert_eq!(AppUpdateState::Idle.progress_fraction(), None);
+
+        assert!(AppUpdateState::Checking.is_in_progress());
+        assert!(!AppUpdateState::Checking.is_downloading());
+        assert!(!AppUpdateState::Checking.is_ready());
+        assert_eq!(AppUpdateState::Checking.progress_fraction(), None);
+
+        let downloading = AppUpdateState::Downloading {
+            release: rel.clone(),
+            downloaded: 48_600_000,
+            total: Some(74_200_000),
+        };
+        assert!(downloading.is_in_progress());
+        assert!(downloading.is_downloading());
+        assert!(!downloading.is_ready());
+        let fraction = downloading.progress_fraction().unwrap_or_default();
+        assert!((fraction - (48_600_000.0_f64 / 74_200_000.0_f64) as f32).abs() < 1e-5);
+
+        let clamped = AppUpdateState::Downloading {
+            release: rel.clone(),
+            downloaded: 200,
+            total: Some(100),
+        };
+        assert_eq!(clamped.progress_fraction(), Some(1.0));
+
+        let zero_total = AppUpdateState::Downloading {
+            release: rel.clone(),
+            downloaded: 50,
+            total: Some(0),
+        };
+        assert_eq!(zero_total.progress_fraction(), None);
+
+        let indeterminate = AppUpdateState::Downloading {
+            release: rel.clone(),
+            downloaded: 50,
+            total: None,
+        };
+        assert!(indeterminate.is_downloading());
+        assert!(indeterminate.is_in_progress());
+        assert_eq!(indeterminate.progress_fraction(), None);
+
+        let verifying = AppUpdateState::Verifying {
+            release: rel.clone(),
+        };
+        assert!(verifying.is_in_progress());
+        assert!(!verifying.is_downloading());
+        assert!(!verifying.is_ready());
+        assert_eq!(verifying.progress_fraction(), None);
+
+        let installing = AppUpdateState::Installing {
+            release: rel.clone(),
+        };
+        assert!(installing.is_in_progress());
+        assert!(!installing.is_downloading());
+        assert!(!installing.is_ready());
+        assert_eq!(installing.progress_fraction(), None);
+
+        let ready = AppUpdateState::ReadyToInstall { release: rel };
+        assert!(!ready.is_in_progress());
+        assert!(!ready.is_downloading());
+        assert!(ready.is_ready());
+        assert_eq!(ready.progress_fraction(), None);
+
+        assert!(!AppUpdateState::UpToDate.is_in_progress());
+        assert!(!AppUpdateState::Unavailable.is_in_progress());
+        assert!(!AppUpdateState::OfflineDemo.is_in_progress());
+    }
+
+    #[test]
+    fn cached_release_decision_upgrades_newer_version_and_reuses_valid_cache() {
+        let v1 = sample_release("1.3.1");
+        let v2 = sample_release("1.3.2");
+
+        // Newer release vY > vX triggers download when vY is not yet cached.
+        assert_eq!(
+            decide_cached_release_action(Some(&v1), &v2, false, true),
+            CachedReleaseAction::PrepareLatest
+        );
+        // Newer release vY > vX reuses cache if vY itself is already verified on disk.
+        assert_eq!(
+            decide_cached_release_action(Some(&v1), &v2, true, true),
+            CachedReleaseAction::ReuseCached
+        );
+        // Same version vX already verified on disk avoids redundant re-download.
+        assert_eq!(
+            decide_cached_release_action(Some(&v1), &v1, true, true),
+            CachedReleaseAction::ReuseCached
+        );
+        // Same version vX missing/invalid on disk triggers re-download to heal cache.
+        assert_eq!(
+            decide_cached_release_action(Some(&v1), &v1, false, false),
+            CachedReleaseAction::PrepareLatest
+        );
+        // Startup (no prior ready state) reuses already-verified cached DMG on disk.
+        assert_eq!(
+            decide_cached_release_action(None, &v1, true, false),
+            CachedReleaseAction::ReuseCached
+        );
+        // Startup without cached DMG downloads it.
+        assert_eq!(
+            decide_cached_release_action(None, &v1, false, false),
+            CachedReleaseAction::PrepareLatest
+        );
+        // Stale metadata older than verified v2 keeps v2 without re-downloading.
+        assert_eq!(
+            decide_cached_release_action(Some(&v2), &v1, false, true),
+            CachedReleaseAction::ReuseCached
+        );
     }
 }

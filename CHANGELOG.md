@@ -2,6 +2,14 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [1.3.1] - 2026-12-16
+### Changed
+- **Sidebar Navigation Grouping**: Grouped **Tools**, **Plugins**, and **Monitor ↗** into a dedicated **UTILITIES** (`工具与扩展`) section below **ROUTING**, keeping **Settings** cleanly isolated in its own bottom menu section above the connection status bar.
+- **Background Pre-Download & Instant Restart-to-Update**: Scheduled background checks automatically pre-download and SHA-256 verify new releases (continuing to detect newer versions even when a previous release is already cached), and **Restart & Update** immediately reuses the verified cached archive with zero re-download.
+- **Expressive Update Indicators & Settings Cleanup**:
+  - Replaced the sidebar Settings blue dot with a painted `16px` circular download progress ring while downloading/checking/verifying and an unmistakable emerald `RotateCw` Restart & Update icon badge when ready (both with detailed hover tooltips and collapsed-sidebar badges).
+  - Moved **Keyboard Shortcuts (⌘/)** out of the Version/Update card into its own dedicated row inside **Appearance**, and upgraded the Version & Updates card with a `28px` painted circular progress ring (with hover progress tooltip) and a prominent **Restart & Update** action when ready.
+
 ## [1.3.0] - 2026-12-16
 ### Added
 - **Zero-Dependency Built-in Rust Protocol Decoders & Codec Toolbox**:

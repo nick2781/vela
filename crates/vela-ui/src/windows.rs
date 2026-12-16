@@ -65,12 +65,12 @@ pub enum Page {
     History,
     Capture,
     RewriteRules,
-    Tools,
     Connectivity,
     Policy,
     Rules,
     Profiles,
     Logs,
+    Tools,
     Plugins,
     Settings,
 }
@@ -81,21 +81,22 @@ impl Page {
         Self::History,
         Self::Capture,
         Self::RewriteRules,
-        Self::Tools,
         Self::Connectivity,
         Self::Policy,
         Self::Rules,
         Self::Profiles,
         Self::Logs,
+        Self::Tools,
         Self::Plugins,
         Self::Settings,
     ];
-    fn section_header(self) -> Option<Text> {
+    fn section(self) -> Option<Text> {
         match self {
-            Self::Overview => Some(Text::SectionAnalysis),
-            Self::Capture => Some(Text::SectionInspect),
-            Self::Policy => Some(Text::SectionRouting),
-            _ => None,
+            Self::Overview | Self::Requests | Self::History => Some(Text::SectionAnalysis),
+            Self::Capture | Self::RewriteRules | Self::Connectivity => Some(Text::SectionInspect),
+            Self::Policy | Self::Rules | Self::Profiles | Self::Logs => Some(Text::SectionRouting),
+            Self::Tools | Self::Plugins => Some(Text::SectionUtilities),
+            Self::Settings => None,
         }
     }
     fn label(self) -> Text {
@@ -613,11 +614,84 @@ impl Render for MainWindow {
                     .flex_none(),
             );
         let capture_running = self.stores.capture.read(cx).0.running;
+        let update_state = self.stores.update.read(cx).0.clone();
         let plugins_snap = self.stores.settings.read(cx).snapshot.plugins.clone();
         let routing_enabled = plugins_snap.is_enabled(vela_domain::PLUGIN_ROUTING);
         let diagnostics_enabled = plugins_snap.is_enabled(vela_domain::PLUGIN_DIAGNOSTICS);
         let yaml_rules_enabled = plugins_snap.is_enabled(vela_domain::PLUGIN_YAML_RULES);
         let toolbox_enabled = plugins_snap.is_enabled(vela_domain::PLUGIN_TOOLBOX);
+        let mut current_section: Option<Text> = None;
+        let mut rendered_section = false;
+        let mut emit_section = |sidebar: Div, section: Text| -> Div {
+            if current_section == Some(section) {
+                return sidebar;
+            }
+            let first = !rendered_section;
+            current_section = Some(section);
+            rendered_section = true;
+            if self.collapsed {
+                if first {
+                    sidebar
+                } else {
+                    sidebar.child(
+                        div()
+                            .w_full()
+                            .h(px(1.))
+                            .my_1()
+                            .bg(cx.theme().sidebar_border),
+                    )
+                }
+            } else {
+                sidebar.child(
+                    div()
+                        .px_3()
+                        .pt(px(if first { 2. } else { 8. }))
+                        .pb(px(2.))
+                        .text_size(text::CAPTION)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().muted_foreground.opacity(0.8))
+                        .child(t(locale, section).to_uppercase()),
+                )
+            }
+        };
+
+        let mut dashboard = Button::new("dashboard")
+            .custom(sidebar_control(cx, false))
+            .h(if self.collapsed {
+                px(38.)
+            } else {
+                height::NAV_ITEM
+            })
+            .rounded(radius::PANEL)
+            .text_size(text::BODY)
+            .w_full()
+            .tooltip(t(locale, Text::Dashboard))
+            .on_click(|_, _, cx| open_dashboard(cx));
+        if self.collapsed {
+            dashboard = dashboard
+                .accessibility_label(t(locale, Text::Dashboard))
+                .child(Icon::new(IconName::Gauge).size(px(20.)));
+        } else {
+            dashboard = dashboard
+                .icon(IconName::Gauge)
+                .label(t(locale, Text::Dashboard))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .w(px(24.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(IconName::ArrowUpRight)
+                                .xsmall()
+                                .text_color(cx.theme().muted_foreground),
+                        ),
+                );
+        }
+        let mut dashboard = Some(dashboard);
+
         for (index, page) in Page::ALL.into_iter().enumerate() {
             if !routing_enabled && matches!(page, Page::Policy | Page::Rules | Page::Profiles) {
                 continue;
@@ -631,31 +705,23 @@ impl Render for MainWindow {
             if !toolbox_enabled && page == Page::Tools {
                 continue;
             }
-            if let Some(section) = page.section_header() {
-                if self.collapsed {
-                    if index > 0 {
-                        sidebar = sidebar.child(
-                            div()
-                                .w_full()
-                                .h(px(1.))
-                                .my_1()
-                                .bg(cx.theme().sidebar_border),
-                        );
-                    }
-                } else {
-                    sidebar = sidebar.child(
-                        div()
-                            .px_3()
-                            .pt(px(if index == 0 { 2. } else { 10. }))
-                            .pb(px(2.))
-                            .text_size(text::CAPTION)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().muted_foreground.opacity(0.8))
-                            .child(t(locale, section).to_uppercase()),
-                    );
+            if let Some(section) = page.section() {
+                sidebar = emit_section(sidebar, section);
+            }
+            if page == Page::Settings {
+                if let Some(monitor) = dashboard.take() {
+                    sidebar = emit_section(sidebar, Text::SectionUtilities);
+                    sidebar = sidebar.child(monitor);
                 }
+                sidebar = sidebar.child(div().flex_1());
             }
             let selected = self.page == page;
+            let tooltip_text = if page == Page::Settings {
+                app_info::update_tooltip_text(update_state.as_ref(), locale)
+                    .unwrap_or_else(|| t(locale, page.label()).to_owned())
+            } else {
+                t(locale, page.label()).to_owned()
+            };
             let mut button = Button::new(("nav", index))
                 .custom(sidebar_control(cx, selected))
                 .h(if self.collapsed {
@@ -667,11 +733,15 @@ impl Render for MainWindow {
                 .rounded(radius::PANEL)
                 .text_size(text::BODY)
                 .selected(selected)
-                .tooltip(t(locale, page.label()));
+                .tooltip(tooltip_text);
             if self.collapsed {
-                button = button
-                    .accessibility_label(t(locale, page.label()))
-                    .child(Icon::new(page.icon()).size(px(20.)));
+                button = button.accessibility_label(t(locale, page.label())).child(
+                    if page == Page::Settings {
+                        app_info::sidebar_collapsed_settings_icon(update_state.as_ref(), cx)
+                    } else {
+                        Icon::new(page.icon()).size(px(20.)).into_any_element()
+                    },
+                );
             } else {
                 button = button
                     .icon(page.icon())
@@ -752,58 +822,15 @@ impl Render for MainWindow {
                         );
                     }
                 }
-                if page == Page::Settings && self.stores.update.read(cx).0.is_ready() {
-                    button = button.child(
-                        div()
-                            .w(px(24.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(div().size(px(8.)).rounded(px(4.)).bg(cx.theme().primary)),
-                    );
+                if page == Page::Settings
+                    && let Some(indicator) =
+                        app_info::sidebar_update_indicator(update_state.as_ref(), locale, cx)
+                {
+                    button = button.child(indicator);
                 }
-            }
-            if page == Page::Plugins {
-                sidebar = sidebar.child(div().flex_1());
             }
             sidebar = sidebar
                 .child(button.on_click(cx.listener(move |this, _, _, cx| this.navigate(page, cx))));
-        }
-        let mut dashboard = Button::new("dashboard")
-            .custom(sidebar_control(cx, false))
-            .h(if self.collapsed {
-                px(38.)
-            } else {
-                height::NAV_ITEM
-            })
-            .rounded(radius::PANEL)
-            .text_size(text::BODY)
-            .w_full()
-            .tooltip(t(locale, Text::Dashboard))
-            .on_click(|_, _, cx| open_dashboard(cx));
-        if self.collapsed {
-            dashboard = dashboard
-                .accessibility_label(t(locale, Text::Dashboard))
-                .child(Icon::new(IconName::Gauge).size(px(20.)));
-        } else {
-            dashboard = dashboard
-                .icon(IconName::Gauge)
-                .label(t(locale, Text::Dashboard))
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .w(px(24.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            Icon::new(IconName::ArrowUpRight)
-                                .xsmall()
-                                .text_color(cx.theme().muted_foreground),
-                        ),
-                );
         }
         let status = t(
             locale,
@@ -813,7 +840,7 @@ impl Render for MainWindow {
                 Text::Disconnected
             },
         );
-        sidebar = sidebar.child(dashboard).child(
+        sidebar = sidebar.child(
             row()
                 .w_full()
                 .h(px(32.))
@@ -1119,6 +1146,9 @@ impl PageView {
             }
             Page::Profiles => {
                 subscriptions.push(cx.observe(&stores.profiles, |_, _, cx| cx.notify()))
+            }
+            Page::Settings => {
+                subscriptions.push(cx.observe(&stores.update, |_, _, cx| cx.notify()))
             }
             _ => {}
         }
@@ -1726,13 +1756,62 @@ impl Render for PageView {
                 let total_plugins = state.plugins.plugins.len();
                 let pb_files = state.plugins.protobuf_loaded_files;
                 let pb_msgs = state.plugins.protobuf_message_types;
+                let shortcut_key = if cfg!(target_os = "macos") {
+                    "⌘/"
+                } else {
+                    "Ctrl+/"
+                };
                 content = content
-                    .child(appearance::desktop_controls(
-                        &self.stores,
-                        &state.desktop,
-                        locale,
-                        cx,
-                    ))
+                    .child(
+                        appearance::desktop_controls(&self.stores, &state.desktop, locale, cx)
+                            .child(
+                                row()
+                                    .w_full()
+                                    .flex_wrap()
+                                    .justify_between()
+                                    .items_center()
+                                    .gap_3()
+                                    .min_h(height::SETTING_ROW)
+                                    .pt_2()
+                                    .pb_0p5()
+                                    .border_t_1()
+                                    .border_color(cx.theme().border)
+                                    .child(
+                                        column()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .text_size(text::BODY)
+                                                    .text_color(cx.theme().foreground)
+                                                    .child(t(locale, Text::KeyboardShortcuts)),
+                                            )
+                                            .child(
+                                                muted(
+                                                    format!(
+                                                        "{} ({shortcut_key})",
+                                                        t(locale, Text::KeyboardShortcutsHint)
+                                                    ),
+                                                    cx,
+                                                )
+                                                .text_size(text::CAPTION),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new("open-keyboard-shortcuts")
+                                            .small()
+                                            .outline()
+                                            .rounded(radius::CONTROL)
+                                            .icon(IconName::Keyboard)
+                                            .label(format!(
+                                                "{} ({shortcut_key})",
+                                                t(locale, Text::ViewShortcuts)
+                                            ))
+                                            .on_click(|_, window, cx| open_shortcuts(window, cx)),
+                                    ),
+                            ),
+                    )
                     .child(
                         card(cx).flex_none().w_full().p_4().child(
                             row()
@@ -1788,45 +1867,7 @@ impl Render for PageView {
                                 ),
                         ),
                     )
-                    .child(
-                        card(cx).p_4().child(
-                            row()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    data_text(app_info::version_label(locale), cx)
-                                        .text_sm()
-                                        .text_color(cx.theme().muted_foreground),
-                                )
-                                .child(
-                                    row()
-                                        .gap_1p5()
-                                        .child(
-                                            Button::new("open-keyboard-shortcuts")
-                                                .small()
-                                                .outline()
-                                                .rounded(radius::CONTROL)
-                                                .label(format!(
-                                                    "{} (⌘/)",
-                                                    t(locale, Text::KeyboardShortcuts)
-                                                ))
-                                                .on_click(|_, window, cx| {
-                                                    open_shortcuts(window, cx)
-                                                }),
-                                        )
-                                        .child(
-                                            Button::new("check-app-updates")
-                                                .small()
-                                                .outline()
-                                                .rounded(radius::CONTROL)
-                                                .label(t(locale, Text::CheckForUpdates))
-                                                .on_click(|_, window, cx| {
-                                                    open_update_check(window, cx)
-                                                }),
-                                        ),
-                                ),
-                        ),
-                    )
+                    .child(app_info::settings_update_card(&self.stores, locale, cx))
                     .when(cfg!(target_os = "macos"), |content| {
                         content
                             .child(appearance::proxy_guard_controls(

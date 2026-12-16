@@ -1,15 +1,21 @@
-use super::{Locale, Text, bytes, column, dashboard_open, data_text, muted, row, t};
-use crate::{stores::AppStores, tokens::text};
+use super::{Locale, Text, bytes, card, column, dashboard_open, data_text, muted, row, t};
+use crate::{
+    stores::AppStores,
+    tokens::{radius, text},
+};
 use gpui_kit::{
+    assets::IconName,
     component::{
-        ActiveTheme, Disableable, WindowExt,
+        ActiveTheme, Disableable, Icon, Sizable, WindowExt,
         button::{Button, ButtonVariants},
+        tooltip::Tooltip,
     },
     prelude::FluentBuilder as _,
     *,
 };
+use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::{Arc, LazyLock};
-use vela_runtime::{AppUpdateState, ReleaseInfo};
+use vela_runtime::{AppUpdateState, ReleaseInfo, RuntimeHandle};
 
 actions!(vela, [RestartForAppUpdate]);
 
@@ -208,13 +214,12 @@ pub fn open_shortcuts(window: &mut Window, cx: &mut App) {
     });
 }
 
-pub fn open_update_check(window: &mut Window, cx: &mut App) {
+pub fn open_update_dialog(window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
     let stores = cx.global::<AppStores>().clone();
     let locale = stores.locale(cx);
-    let runtime = stores.runtime.clone();
     let content = cx.new(|cx| {
         let subscriptions = vec![
             cx.observe(&stores.settings, |_, _, cx| cx.notify()),
@@ -231,7 +236,607 @@ pub fn open_update_check(window: &mut Window, cx: &mut App) {
             .title(t(locale, Text::CheckForUpdates))
             .child(content.clone())
     });
+}
+
+pub fn open_update_check(window: &mut Window, cx: &mut App) {
+    let runtime = cx.global::<AppStores>().runtime.clone();
+    open_update_dialog(window, cx);
     runtime.trigger_update_check();
+}
+
+fn trigger_install_update(runtime: RuntimeHandle, version: String, cx: &mut App) {
+    let keep_dashboard = dashboard_open(cx);
+    cx.spawn(async move |cx| {
+        if runtime
+            .install_app_update(version, keep_dashboard)
+            .await
+            .is_ok()
+        {
+            cx.update(|cx| cx.dispatch_action(&RestartForAppUpdate));
+        }
+    })
+    .detach();
+}
+
+fn bytes_compact(value: u64) -> String {
+    if value >= 1 << 30 {
+        format!("{:.2} GiB", value as f64 / (1_u64 << 30) as f64)
+    } else if value >= 1 << 20 {
+        format!("{:.1} MiB", value as f64 / (1_u64 << 20) as f64)
+    } else if value >= 1024 {
+        format!("{:.1} KiB", value as f64 / 1024.)
+    } else {
+        format!("{value} B")
+    }
+}
+
+fn update_ring_fraction(state: &AppUpdateState) -> Option<f32> {
+    if let Some(fraction) = state.progress_fraction() {
+        return Some(fraction.clamp(0.04, 1.0));
+    }
+    match state {
+        AppUpdateState::Checking => Some(0.28),
+        AppUpdateState::Downloading { downloaded, .. } => {
+            Some(if *downloaded > 0 { 0.35 } else { 0.22 })
+        }
+        AppUpdateState::Verifying { .. } => Some(0.86),
+        AppUpdateState::Installing { .. } => Some(0.95),
+        _ => None,
+    }
+}
+
+/// Paints a crisp circular progress ring (subtle background track + clockwise arc from 12 o'clock).
+fn update_progress_ring(
+    diameter: Pixels,
+    stroke_width: f32,
+    fraction: f32,
+    track_color: Hsla,
+    arc_color: Hsla,
+) -> impl IntoElement {
+    let clamped = fraction.clamp(0.0, 1.0);
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let side = bounds.size.width.as_f32().min(bounds.size.height.as_f32());
+            let radius = (side - stroke_width) * 0.5 - 0.5;
+            if radius <= 0.5 {
+                return;
+            }
+            let cx = bounds.origin.x.as_f32() + bounds.size.width.as_f32() * 0.5;
+            let cy = bounds.origin.y.as_f32() + bounds.size.height.as_f32() * 0.5;
+            let stroke_options = StrokeOptions {
+                line_width: stroke_width,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Default::default()
+            };
+
+            // Background track circle.
+            const TRACK_STEPS: usize = 48;
+            let mut track =
+                PathBuilder::stroke(px(stroke_width)).with_style(PathStyle::Stroke(stroke_options));
+            for i in 0..TRACK_STEPS {
+                let theta = -FRAC_PI_2 + TAU * (i as f32 / TRACK_STEPS as f32);
+                let pt = point(px(cx + radius * theta.cos()), px(cy + radius * theta.sin()));
+                if i == 0 {
+                    track.move_to(pt);
+                } else {
+                    track.line_to(pt);
+                }
+            }
+            track.close();
+            if let Ok(path) = track.build() {
+                window.paint_path(path, track_color);
+            }
+
+            // Clockwise foreground progress arc starting at 12 o'clock (-pi/2).
+            if clamped > 0.001 {
+                let sweep = TAU * clamped;
+                let steps = ((clamped * 48.0).ceil() as usize).clamp(6, 48);
+                let mut arc = PathBuilder::stroke(px(stroke_width))
+                    .with_style(PathStyle::Stroke(stroke_options));
+                for i in 0..=steps {
+                    let theta = -FRAC_PI_2 + sweep * (i as f32 / steps as f32);
+                    let pt = point(px(cx + radius * theta.cos()), px(cy + radius * theta.sin()));
+                    if i == 0 {
+                        arc.move_to(pt);
+                    } else {
+                        arc.line_to(pt);
+                    }
+                }
+                if clamped >= 0.999 {
+                    arc.close();
+                }
+                if let Ok(path) = arc.build() {
+                    window.paint_path(path, arc_color);
+                }
+            }
+        },
+    )
+    .size(diameter)
+    .flex_none()
+}
+
+pub(super) fn update_tooltip_text(state: &AppUpdateState, locale: Locale) -> Option<String> {
+    let is_zh = matches!(locale, Locale::ZhCn);
+    match state {
+        AppUpdateState::Checking => Some(t(locale, Text::CheckingForUpdates).to_owned()),
+        AppUpdateState::Downloading {
+            release,
+            downloaded,
+            total,
+        } => {
+            if let Some(total) = total.filter(|&total| total > 0) {
+                let pct = ((*downloaded as f64 / total as f64) * 100.0).round() as u8;
+                Some(if is_zh {
+                    format!(
+                        "正在下载 v{} · {pct}% ({} / {})",
+                        release.version,
+                        bytes_compact(*downloaded),
+                        bytes_compact(total)
+                    )
+                } else {
+                    format!(
+                        "Downloading v{} · {pct}% ({} / {})",
+                        release.version,
+                        bytes_compact(*downloaded),
+                        bytes_compact(total)
+                    )
+                })
+            } else if *downloaded > 0 {
+                Some(if is_zh {
+                    format!(
+                        "正在下载 v{} ({})…",
+                        release.version,
+                        bytes_compact(*downloaded)
+                    )
+                } else {
+                    format!(
+                        "Downloading v{} ({})…",
+                        release.version,
+                        bytes_compact(*downloaded)
+                    )
+                })
+            } else {
+                Some(if is_zh {
+                    format!("正在下载 v{}…", release.version)
+                } else {
+                    format!("Downloading v{}…", release.version)
+                })
+            }
+        }
+        AppUpdateState::Verifying { release } => Some(if is_zh {
+            format!("正在校验 v{}…", release.version)
+        } else {
+            format!("Verifying v{}…", release.version)
+        }),
+        AppUpdateState::Installing { release } => Some(if is_zh {
+            format!("正在安装 v{} 并重启…", release.version)
+        } else {
+            format!("Installing v{}…", release.version)
+        }),
+        AppUpdateState::ReadyToInstall { release } => Some(if is_zh {
+            format!("v{} 已下载就绪 — 点击重启并更新", release.version)
+        } else {
+            format!("v{} ready — Restart & Update", release.version)
+        }),
+        _ => None,
+    }
+}
+
+pub(super) fn sidebar_update_indicator(
+    state: &AppUpdateState,
+    locale: Locale,
+    cx: &App,
+) -> Option<AnyElement> {
+    let theme = cx.theme();
+    let dark = theme.mode.is_dark();
+    let tooltip_text = update_tooltip_text(state, locale)?;
+
+    if matches!(state, AppUpdateState::ReadyToInstall { .. }) {
+        let tip: SharedString = tooltip_text.into();
+        return Some(
+            div()
+                .id("sidebar-settings-update-ready")
+                .w(px(24.))
+                .h(px(24.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(
+                    div()
+                        .size(px(20.))
+                        .rounded_full()
+                        .bg(theme.success.opacity(if dark { 0.22 } else { 0.16 }))
+                        .border_1()
+                        .border_color(theme.success.opacity(if dark { 0.62 } else { 0.5 }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(IconName::RotateCw)
+                                .size(px(11.5))
+                                .text_color(theme.success),
+                        ),
+                )
+                .into_any_element(),
+        );
+    }
+
+    let fraction = update_ring_fraction(state)?;
+    let track_color = theme
+        .muted_foreground
+        .opacity(if dark { 0.30 } else { 0.24 });
+    let arc_color = if matches!(state, AppUpdateState::Installing { .. }) {
+        theme.success
+    } else {
+        theme.progress_bar
+    };
+    let tip: SharedString = tooltip_text.into();
+    Some(
+        div()
+            .id("sidebar-settings-update-progress")
+            .w(px(24.))
+            .h(px(24.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(update_progress_ring(
+                px(16.),
+                2.0,
+                fraction,
+                track_color,
+                arc_color,
+            ))
+            .into_any_element(),
+    )
+}
+
+pub(super) fn sidebar_collapsed_settings_icon(state: &AppUpdateState, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let dark = theme.mode.is_dark();
+    let base = Icon::new(IconName::Settings).size(px(20.));
+
+    if matches!(state, AppUpdateState::ReadyToInstall { .. }) {
+        return div()
+            .relative()
+            .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(base)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(-3.))
+                    .right(px(-4.))
+                    .size(px(14.))
+                    .rounded_full()
+                    .bg(theme.success)
+                    .border_1()
+                    .border_color(theme.sidebar)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(IconName::RotateCw)
+                            .size(px(8.5))
+                            .text_color(theme.success_foreground),
+                    ),
+            )
+            .into_any_element();
+    }
+
+    if let Some(fraction) = update_ring_fraction(state) {
+        let track_color = theme
+            .muted_foreground
+            .opacity(if dark { 0.32 } else { 0.24 });
+        let arc_color = if matches!(state, AppUpdateState::Installing { .. }) {
+            theme.success
+        } else {
+            theme.progress_bar
+        };
+        return div()
+            .relative()
+            .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(base)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(-3.))
+                    .right(px(-4.))
+                    .size(px(14.))
+                    .rounded_full()
+                    .bg(theme.sidebar)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(update_progress_ring(
+                        px(12.),
+                        1.8,
+                        fraction,
+                        track_color,
+                        arc_color,
+                    )),
+            )
+            .into_any_element();
+    }
+
+    base.into_any_element()
+}
+
+pub(super) fn settings_update_card(stores: &AppStores, locale: Locale, cx: &App) -> Div {
+    let theme = cx.theme();
+    let dark = theme.mode.is_dark();
+    let is_zh = matches!(locale, Locale::ZhCn);
+    let state = stores.update.read(cx).0.clone();
+    let supported = cfg!(target_os = "macos");
+
+    let version_title = format!("Vela v{}", env!("CARGO_PKG_VERSION"));
+    let version_badge = match state.as_ref() {
+        AppUpdateState::Downloading { release, .. } | AppUpdateState::Verifying { release } => {
+            Some((
+                format!("→ v{}", release.version),
+                theme.accent,
+                theme.accent_foreground,
+            ))
+        }
+        AppUpdateState::ReadyToInstall { release } | AppUpdateState::Installing { release } => {
+            Some((
+                format!("→ v{}", release.version),
+                theme.success.opacity(if dark { 0.20 } else { 0.14 }),
+                theme.success,
+            ))
+        }
+        _ => None,
+    };
+
+    let (subtitle, subtitle_color) = match state.as_ref() {
+        AppUpdateState::Idle => (
+            t(locale, Text::UpdateBackgroundIdle).to_owned(),
+            theme.muted_foreground,
+        ),
+        AppUpdateState::UpToDate => (
+            t(locale, Text::UpdateUpToDateShort).to_owned(),
+            theme.muted_foreground,
+        ),
+        AppUpdateState::OfflineDemo => (
+            t(locale, Text::UpdateOfflineDemo).to_owned(),
+            theme.muted_foreground,
+        ),
+        AppUpdateState::Unavailable => (
+            t(locale, Text::UpdateCheckUnavailable).to_owned(),
+            theme.muted_foreground,
+        ),
+        AppUpdateState::Checking => (
+            t(locale, Text::CheckingForUpdates).to_owned(),
+            theme.muted_foreground,
+        ),
+        AppUpdateState::Downloading {
+            release,
+            downloaded,
+            total,
+        } => {
+            let text = if let Some(total) = total.filter(|&total| total > 0) {
+                let pct = ((*downloaded as f64 / total as f64) * 100.0).round() as u8;
+                if is_zh {
+                    format!(
+                        "正在后台下载 v{} · {pct}% ({} / {})",
+                        release.version,
+                        bytes_compact(*downloaded),
+                        bytes_compact(total)
+                    )
+                } else {
+                    format!(
+                        "Downloading v{} in background · {pct}% ({} / {})",
+                        release.version,
+                        bytes_compact(*downloaded),
+                        bytes_compact(total)
+                    )
+                }
+            } else if *downloaded > 0 {
+                if is_zh {
+                    format!(
+                        "正在后台下载 v{} ({})…",
+                        release.version,
+                        bytes_compact(*downloaded)
+                    )
+                } else {
+                    format!(
+                        "Downloading v{} in background ({})…",
+                        release.version,
+                        bytes_compact(*downloaded)
+                    )
+                }
+            } else if is_zh {
+                format!("正在后台下载 v{}…", release.version)
+            } else {
+                format!("Downloading v{} in background…", release.version)
+            };
+            (text, theme.muted_foreground)
+        }
+        AppUpdateState::Verifying { release } => (
+            if is_zh {
+                format!("正在校验 v{} 安装包与签名…", release.version)
+            } else {
+                format!("Verifying v{}…", release.version)
+            },
+            theme.muted_foreground,
+        ),
+        AppUpdateState::ReadyToInstall { release } => (
+            if is_zh {
+                format!("v{} 已下载就绪 — 重启即可完成更新", release.version)
+            } else {
+                format!(
+                    "v{} downloaded — ready to restart and update",
+                    release.version
+                )
+            },
+            theme.success,
+        ),
+        AppUpdateState::Installing { release } => (
+            if is_zh {
+                format!("正在安装 v{} 并重启…", release.version)
+            } else {
+                format!("Applying v{} and restarting…", release.version)
+            },
+            theme.success,
+        ),
+        AppUpdateState::Error { message, .. } => (message.clone(), theme.danger),
+    };
+
+    let trailing: AnyElement = match state.as_ref() {
+        AppUpdateState::ReadyToInstall { release } => {
+            let runtime = stores.runtime.clone();
+            let version = release.version.clone();
+            row()
+                .flex_none()
+                .gap_2()
+                .child(
+                    Button::new("settings-update-release-notes")
+                        .small()
+                        .ghost()
+                        .rounded(radius::CONTROL)
+                        .label(t(locale, Text::ReleaseNotesAction))
+                        .on_click(|_, window, cx| open_update_dialog(window, cx)),
+                )
+                .child(
+                    Button::new("settings-restart-and-update")
+                        .small()
+                        .primary()
+                        .rounded(radius::CONTROL)
+                        .icon(IconName::RotateCw)
+                        .label(t(locale, Text::RestartAndUpdate))
+                        .disabled(!supported)
+                        .on_click(move |_, _, cx| {
+                            trigger_install_update(runtime.clone(), version.clone(), cx);
+                        }),
+                )
+                .into_any_element()
+        }
+        AppUpdateState::Checking
+        | AppUpdateState::Downloading { .. }
+        | AppUpdateState::Verifying { .. }
+        | AppUpdateState::Installing { .. } => {
+            let fraction = update_ring_fraction(state.as_ref()).unwrap_or(0.28);
+            let track_color = theme
+                .muted_foreground
+                .opacity(if dark { 0.28 } else { 0.22 });
+            let arc_color = if matches!(state.as_ref(), AppUpdateState::Installing { .. }) {
+                theme.success
+            } else {
+                theme.progress_bar
+            };
+            let center_icon = match state.as_ref() {
+                AppUpdateState::Downloading { .. } => IconName::Download,
+                AppUpdateState::Verifying { .. } => IconName::ShieldCheck,
+                AppUpdateState::Installing { .. } => IconName::RotateCw,
+                _ => IconName::RefreshCw,
+            };
+            let tip: SharedString = update_tooltip_text(state.as_ref(), locale)
+                .unwrap_or_else(|| t(locale, Text::CheckingForUpdates).to_owned())
+                .into();
+            div()
+                .id("settings-update-progress-ring")
+                .size(px(36.))
+                .flex_none()
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.list_hover))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(|_, window, cx| open_update_dialog(window, cx))
+                .child(
+                    div()
+                        .relative()
+                        .size(px(28.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(update_progress_ring(
+                            px(28.),
+                            2.6,
+                            fraction,
+                            track_color,
+                            arc_color,
+                        ))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(Icon::new(center_icon).size(px(11.)).text_color(arc_color)),
+                        ),
+                )
+                .into_any_element()
+        }
+        AppUpdateState::Idle
+        | AppUpdateState::UpToDate
+        | AppUpdateState::Unavailable
+        | AppUpdateState::OfflineDemo
+        | AppUpdateState::Error { .. } => Button::new("check-app-updates")
+            .small()
+            .outline()
+            .rounded(radius::CONTROL)
+            .icon(IconName::RefreshCw)
+            .label(t(locale, Text::CheckForUpdates))
+            .on_click(|_, window, cx| open_update_check(window, cx))
+            .into_any_element(),
+    };
+
+    card(cx).flex_none().w_full().p_4().child(
+        row()
+            .w_full()
+            .justify_between()
+            .items_center()
+            .gap_4()
+            .child(
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                data_text(version_title, cx)
+                                    .text_size(text::SECTION)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground),
+                            )
+                            .children(version_badge.map(|(badge, bg, fg)| {
+                                data_text(badge, cx)
+                                    .flex_none()
+                                    .whitespace_nowrap()
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded(radius::BADGE)
+                                    .bg(bg)
+                                    .text_size(text::BADGE)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg)
+                            })),
+                    )
+                    .child(
+                        data_text(subtitle, cx)
+                            .text_size(text::CAPTION)
+                            .text_color(subtitle_color),
+                    ),
+            )
+            .child(trailing),
+    )
 }
 
 struct ReleaseStatus {
@@ -399,22 +1004,11 @@ impl Render for ReleaseStatus {
                     row().w_full().justify_end().pt_1().child(
                         Button::new("install-app-update")
                             .primary()
-                            .label(t(locale, Text::InstallUpdate))
+                            .icon(IconName::RotateCw)
+                            .label(t(locale, Text::RestartAndUpdate))
                             .disabled(!supported)
                             .on_click(move |_, _, cx| {
-                                let version = version.clone();
-                                let runtime = runtime.clone();
-                                let keep_dashboard = dashboard_open(cx);
-                                cx.spawn(async move |cx| {
-                                    if runtime
-                                        .install_app_update(version, keep_dashboard)
-                                        .await
-                                        .is_ok()
-                                    {
-                                        cx.update(|cx| cx.dispatch_action(&RestartForAppUpdate));
-                                    }
-                                })
-                                .detach();
+                                trigger_install_update(runtime.clone(), version.clone(), cx);
                             }),
                     ),
                 )

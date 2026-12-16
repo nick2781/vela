@@ -25,7 +25,7 @@ impl Locale {
 
 macro_rules! labels {
     ($($key:ident => ($en:literal, $zh:literal)),+ $(,)?) => {
-        #[derive(Clone, Copy)]
+        #[derive(Clone, Copy, PartialEq, Eq)]
         pub enum Text { $($key),+ }
         pub fn t(locale: Locale, text: Text) -> &'static str {
             match (locale, text) {
@@ -466,6 +466,7 @@ labels! {
     SectionAnalysis => ("Traffic", "流量"),
     SectionInspect => ("Inspect", "调试"),
     SectionRouting => ("Routing", "路由"),
+    SectionUtilities => ("Utilities", "工具与扩展"),
     ServerHost => ("Proxy Host", "代理服务器"),
     ServerPort => ("Port", "端口"),
     DecryptAllHosts => ("Decrypt All (*)", "解密全部 (*)"),
@@ -526,6 +527,12 @@ labels! {
     ImportRulesJson => ("Import JSON", "导入规则"),
     StartCaptureNow => ("Start Capturing This Mac", "一键开启本机抓包"),
     KeyboardShortcuts => ("Keyboard Shortcuts", "快捷键速查"),
+    KeyboardShortcutsHint => ("View all global and page shortcuts", "查看所有全局与页面快捷键"),
+    ViewShortcuts => ("View Shortcuts", "查看快捷键"),
+    RestartAndUpdate => ("Restart & Update", "重启并更新"),
+    ReleaseNotesAction => ("Release Notes", "更新日志"),
+    UpdateBackgroundIdle => ("Automatic background update checks enabled", "已开启后台自动检查与预下载更新"),
+    UpdateUpToDateShort => ("Up to date", "当前已是最新版本"),
     OnboardingTitle => ("Get Started with Vela", "快速开始使用 Vela"),
     OnboardingHint => ("Inspect HTTPS, SSE, WebSocket & Protobuf traffic right away without any subscription, or import a YAML profile for policy routing.", "无需任何订阅即可直接开启本机/手机 HTTPS、SSE、WebSocket 与 Protobuf 抓包分析，或导入 YAML 配置开启智能分流。"),
     OnboardingCaptureAction => ("Start HTTPS Capture", "直接开启 HTTPS 抓包"),

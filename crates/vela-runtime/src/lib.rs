@@ -1059,7 +1059,15 @@ impl RuntimeEngine {
             });
         }
         if options.mock {
-            runtime.spawn(run_mock(options.mock_stress, senders, commands, stop));
+            let mock_update = mock_update_state_from_env();
+            senders.update.send_replace(Arc::new(mock_update.clone()));
+            runtime.spawn(run_mock(
+                options.mock_stress,
+                mock_update,
+                senders,
+                commands,
+                stop,
+            ));
         } else if options.dashboard_client {
             runtime.spawn(live::dashboard_session::run_dashboard_client(
                 options, senders, commands, stop,
@@ -1359,8 +1367,47 @@ fn rank_connections(active: &[Connection]) -> [Vec<TrafficRank>; 3] {
     })
 }
 
+fn demo_release(version: &str) -> ReleaseInfo {
+    let notes = "## Highlights\n- Background pre-download and instant Restart & Update\n- Reorganized sidebar with dedicated Utilities section\n- Circular download progress ring with live hover tooltips".to_owned();
+    let published_at = Some("2026-12-16".to_owned());
+    ReleaseInfo {
+        version: version.to_owned(),
+        published_at: published_at.clone(),
+        notes: notes.clone(),
+        changelog: vec![ReleaseEntry {
+            version: version.to_owned(),
+            published_at,
+            notes,
+        }],
+    }
+}
+
+fn mock_update_state(value: Option<&str>) -> AppUpdateState {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("downloading") => AppUpdateState::Downloading {
+            release: demo_release("1.3.1"),
+            downloaded: 48_600_000,
+            total: Some(74_200_000),
+        },
+        Some("verifying") => AppUpdateState::Verifying {
+            release: demo_release("1.3.1"),
+        },
+        Some("ready") => AppUpdateState::ReadyToInstall {
+            release: demo_release("1.3.1"),
+        },
+        Some("checking") => AppUpdateState::Checking,
+        _ => AppUpdateState::OfflineDemo,
+    }
+}
+
+fn mock_update_state_from_env() -> AppUpdateState {
+    let value = std::env::var("VELA_MOCK_UPDATE").ok();
+    mock_update_state(value.as_deref())
+}
+
 async fn run_mock(
     stress: bool,
+    mock_update: AppUpdateState,
     tx: Publishers,
     mut commands: mpsc::Receiver<RuntimeCommand>,
     mut stop: StopSignal,
@@ -1782,7 +1829,7 @@ rules:
                         continue;
                     }
                     RuntimeCommand::CheckAppUpdate => {
-                        tx.update.send_replace(Arc::new(AppUpdateState::OfflineDemo));
+                        tx.update.send_replace(Arc::new(mock_update.clone()));
                         continue;
                     }
                     RuntimeCommand::InstallAppUpdate { reply, .. } => {
@@ -2463,5 +2510,34 @@ mod tests {
         })?;
         assert_eq!(*update.borrow(), Arc::new(AppUpdateState::OfflineDemo));
         Ok(())
+    }
+
+    #[test]
+    fn mock_update_state_parses_all_deterministic_variants() {
+        assert_eq!(mock_update_state(None), AppUpdateState::OfflineDemo);
+        assert_eq!(
+            mock_update_state(Some("unknown")),
+            AppUpdateState::OfflineDemo
+        );
+        assert_eq!(
+            mock_update_state(Some("checking")),
+            AppUpdateState::Checking
+        );
+        assert!(matches!(
+            mock_update_state(Some("downloading")),
+            AppUpdateState::Downloading {
+                ref release,
+                downloaded: 48_600_000,
+                total: Some(74_200_000),
+            } if release.version == "1.3.1"
+        ));
+        assert!(matches!(
+            mock_update_state(Some("verifying")),
+            AppUpdateState::Verifying { ref release } if release.version == "1.3.1"
+        ));
+        assert!(matches!(
+            mock_update_state(Some("ready")),
+            AppUpdateState::ReadyToInstall { ref release } if release.version == "1.3.1"
+        ));
     }
 }

@@ -36,6 +36,35 @@ fn asset_names(version: &Version) -> (String, String) {
     (image, checksum)
 }
 
+fn cached_archive_paths(updates_root: &Path, version: &Version) -> (PathBuf, PathBuf, String) {
+    let (image, checksum) = asset_names(version);
+    let cache_dir = updates_root.join(format!("v{version}"));
+    (cache_dir.join(&image), cache_dir.join(&checksum), image)
+}
+
+pub(super) fn verified_cached_archive(
+    updates_root: &Path,
+    version: &Version,
+) -> Option<(PathBuf, PathBuf)> {
+    let (archive, manifest, image) = cached_archive_paths(updates_root, version);
+    if archive.is_file()
+        && manifest.is_file()
+        && verify_checksum(&archive, &manifest, &image).is_ok()
+    {
+        Some((archive, manifest))
+    } else {
+        None
+    }
+}
+
+pub(super) fn verified_cached_archive_for_str(
+    updates_root: &Path,
+    version: &str,
+) -> Option<(PathBuf, PathBuf)> {
+    let version = newer_version(version).ok()?;
+    verified_cached_archive(updates_root, &version)
+}
+
 pub(super) async fn prune_cache(updates_root: &Path, keep_version: Option<&str>) {
     let root = updates_root.to_path_buf();
     let keep = keep_version.map(|v| format!("v{v}"));
@@ -72,24 +101,21 @@ pub(super) async fn prepare_cached(
     let cache_dir = updates_root.join(format!("v{version}"));
     let archive_path = cache_dir.join(&image);
     let manifest_path = cache_dir.join(&checksum);
+    let version_label = version.to_string();
 
-    let already_valid = {
-        let archive = archive_path.clone();
-        let manifest = manifest_path.clone();
-        let image_name = image.clone();
-        crate::live::disk(move || {
-            Ok(archive.is_file()
-                && manifest.is_file()
-                && verify_checksum(&archive, &manifest, &image_name).is_ok())
-        })
-        .await
-        .unwrap_or(false)
+    let cached = {
+        let root = updates_root.to_path_buf();
+        let ver = version.clone();
+        crate::live::disk(move || Ok(verified_cached_archive(&root, &ver)))
+            .await
+            .ok()
+            .flatten()
     };
-    if already_valid {
-        return Ok((archive_path, manifest_path));
+    if let Some(paths) = cached {
+        prune_cache(updates_root, Some(&version_label)).await;
+        return Ok(paths);
     }
 
-    prune_cache(updates_root, Some(&release.version)).await;
     tokio::fs::create_dir_all(&cache_dir).await.map_err(io)?;
 
     let temp_dir = {
@@ -122,6 +148,7 @@ pub(super) async fn prepare_cached(
                     &format!("v{version}"),
                     "--repo",
                     &format!("github.com/{REPO}"),
+                    "--clobber",
                 ])
                 .args(["--pattern", &image, "--pattern", &checksum, "--dir"])
                 .arg(temp_dir.path())
@@ -148,7 +175,7 @@ pub(super) async fn prepare_cached(
         },
     );
 
-    let version_str = version.to_string();
+    let version_str = version_label.clone();
     let archive_dest = archive_path.clone();
     let manifest_dest = manifest_path.clone();
     crate::live::disk(move || {
@@ -162,6 +189,7 @@ pub(super) async fn prepare_cached(
     })
     .await?;
 
+    prune_cache(updates_root, Some(&version_label)).await;
     Ok((archive_path, manifest_path))
 }
 
@@ -612,6 +640,55 @@ mod tests {
     fn verifies_native_binary_architecture_with_lipo() -> Result<(), Box<dyn std::error::Error>> {
         let current = std::env::current_exe()?;
         verify_arch(&current)?;
+        Ok(())
+    }
+
+    #[test]
+    fn prepare_cached_reuses_verified_dmg_without_downloading()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let updates_root = tempfile::tempdir()?;
+        let version = Version::parse("99.0.0")?;
+        let (archive, manifest, image) = cached_archive_paths(updates_root.path(), &version);
+        if let Some(parent) = archive.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let stale_dir = updates_root.path().join("v98.0.0");
+        fs::create_dir_all(&stale_dir)?;
+
+        let payload = b"verified-vela-dmg-fixture";
+        fs::write(&archive, payload)?;
+        fs::write(
+            &manifest,
+            format!("{:x}  {image}\n", Sha256::digest(payload)),
+        )?;
+
+        assert_eq!(
+            verified_cached_archive(updates_root.path(), &version),
+            Some((archive.clone(), manifest.clone()))
+        );
+
+        let release = ReleaseInfo {
+            version: "99.0.0".into(),
+            published_at: Some("2026-12-16".into()),
+            notes: "Cached release".into(),
+            changelog: Vec::new(),
+        };
+        let (tx, rx) = watch::channel(Arc::new(AppUpdateState::Idle));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let (got_archive, got_manifest) =
+            rt.block_on(prepare_cached(updates_root.path(), &release, &tx))?;
+        assert_eq!(got_archive, archive);
+        assert_eq!(got_manifest, manifest);
+        // No Downloading or Verifying transitions occurred because cache hit directly.
+        assert_eq!(*rx.borrow(), Arc::new(AppUpdateState::Idle));
+        // Older cached version directory was pruned.
+        assert!(!stale_dir.exists());
+
+        // Corrupted DMG must be rejected by verified_cached_archive.
+        fs::write(&archive, b"tampered-dmg-bytes")?;
+        assert_eq!(verified_cached_archive(updates_root.path(), &version), None);
         Ok(())
     }
 }
