@@ -1,6 +1,6 @@
 ---
 title: CLI 与 AI Agent 参考
-description: vela 命令行工具完整参考，涵盖抓包过滤、声明式 YAML 规则、官方插件、Protobuf Schema 与原生 stdio MCP Server（vela mcp）。
+description: vela 命令行工具完整参考，涵盖抓包过滤、声明式 YAML 规则、内置插件与多语言外部 SDK、Protobuf Schema 与原生 stdio MCP Server（vela mcp）。
 ---
 
 `vela`（二进制名 `vela-cli`）是零 UI 依赖的轻量原生命令行工具，通过私有本地 Unix Socket（`vela-ctl.sock`，支持 `VELA_SOCKET` 环境变量覆写）直接控制运行中的 `vela-runtime`。所有命令均支持 `--json` 结构化输出，并内置 `vela mcp` 原生 stdio MCP Server 供 AI 编程助手直接调用。
@@ -151,20 +151,23 @@ vela rules clear-ephemeral --json
 ## 插件与 Protobuf Schema
 
 ```bash
-# 插件生命周期
+# 插件目录与生命周期（9 款常驻内置 Rust 插件 + 可独立启停的自定义外部插件）
 vela plugin list --json
-vela plugin inspect vela.decoder.protobuf --json
-vela plugin enable vela.routing --json
-vela plugin disable vela.routing --json
+vela plugin inspect vela.decoder.sse --json
+vela plugin inspect vela.tools.codec --json
 vela plugin reload --json
 
-# 外部 JSON-RPC 插件（官方插件与自定义脚手架）
-vela plugin install ./plugins/llm-sse-decoder --link --json
-vela plugin install ./plugins/jwt-inspector --link --json
-vela plugin install ./plugins/graphql-inspector --link --json
-vela plugin new my-decoder --lang python --install --link --json
-vela plugin test ext.jwt-inspector --method describe --json
-vela plugin remove ext.my-decoder --json
+# 任意语言外部 JSON-RPC 插件（rust | go | node | python | shell）
+vela plugin new my-plugin --lang rust --install --link --json
+vela plugin new my-plugin --lang go --install --link --json
+vela plugin new my-plugin --lang node --install --link --json
+vela plugin new my-plugin --lang python --install --link --json
+vela plugin new my-plugin --lang shell --install --link --json
+vela plugin install ./plugins/header-tagger-node --link --json
+vela plugin test ext.header-tagger-node --method describe --json
+vela plugin disable ext.header-tagger-node --json
+vela plugin enable ext.header-tagger-node --json
+vela plugin remove ext.my-plugin --json
 
 # Protobuf Schema 注册表
 vela plugin protobuf status --json

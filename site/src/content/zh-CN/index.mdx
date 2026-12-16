@@ -12,7 +12,7 @@ Vela 是基于 Rust 与 GPUI 打造的原生 macOS 网络流量分析与调试�
 - **抓包、HTTP/2 与 gRPC MITM 及 `.vela` 会话归档**：解密并检视 macOS 本机应用、局域网移动设备及 iOS 模拟器的 HTTP/1.1、原生 ALPN `h2` HTTP/2、gRPC（完整保留 `grpc-status` 与 `grpc-message` 响应 Trailers）、Protobuf、GraphQL、SSE/LLM 流式响应与 WebSocket 流量；支持结构化过滤 DSL（`status:>=400`、`duration:>500ms`、`!host:telemetry.*`）、列头排序、**Connections → 一键加入 MITM** 与无损 `.vela` 会话归档。
 - **内置 HTTP 与 gRPC 客户端**：直接在 **抓包 → 客户端**（支持 `.proto` 方法发现与请求 JSON 骨架自动填充）、命令行 `vela call http` / `vela call grpc` 或 MCP 工具 `vela_client_http` / `vela_client_grpc` 中构造并发送 HTTP/HTTPS 与原生 HTTP/2 gRPC 请求。
 - **声明式 YAML 改写、Map Local 与延迟注入**：自动化注入请求头、改写响应内容、对 JSON 与二进制 Protobuf 执行 RFC 7396 `json_patch` 补丁，通过 `map_local` 映射本地文件（自动识别 MIME），并在 `map_local`、`mock` 与 `response` 中使用 `delay_ms` 模拟慢网与超时。
-- **内置能力与官方外部插件**：一切皆插件。统一管理官方内置能力（抓包、分流、探测、YAML 改写、Protobuf 解码），在 **插件** 页面官方插件目录一键安装三款零依赖 Python 3 插件（`llm-sse-decoder`、`jwt-inspector`、`graphql-inspector`），并实时查看插件调用诊断与自动热重载。
+- **9 款常驻内置 Rust 插件与编解码工具箱**：一切皆插件。零 Python/Node 依赖内置 9 款常驻纯 Rust 核心插件（`抓包`、`分流`、`诊断`、`YAML 规则包`、`Protobuf 解码`、通用 `SSE 解码器`、`JWT 检视器`、`GraphQL 检视器` 与 `编解码工具箱`），开箱提供侧边栏工作台（`工具箱`、`改写`、`探测`、`策略`）与抓包详情页签（`SSE`、`JWT`、`GraphQL`）；并支持用**任意语言**（`rust`、`go`、`node`、`python`、`shell`）编写可独立启停的自定义外部 JSON-RPC 插件，提供实时运行诊断与自动热重载。
 - **统一 Runtime、无头守护进程、CLI 与原生 MCP Server**：桌面端、无头守护进程 `vela daemon`、`vela` CLI（`--json` / NDJSON、`vela call`、`vela capture replay --assert`）与原生 stdio MCP Server（`vela mcp`，11 个工具开箱接入 Claude Code、Cursor、Antigravity）共用同一个 `vela-runtime` 内核。
 
 ## 文档导航
@@ -20,5 +20,5 @@ Vela 是基于 Rust 与 GPUI 打造的原生 macOS 网络流量分析与调试�
 - [快速开始](/zh-CN/quick-start/) — 安装 Vela、信任本地根证书、完成首次抓包并接入 `vela mcp`。
 - [抓包与 MITM](/zh-CN/guides/capture/) — 原生 HTTP/2 与 gRPC Trailers 解密、内置 HTTP/gRPC 客户端、结构化过滤 DSL、列排序、`.vela` 会话归档、SSE/LLM 视图与移动端调试。
 - [声明式 YAML 改写与 Mock](/zh-CN/guides/rewrite/) — YAML 规则包语法、`map_local` 本地映射、`delay_ms` 延迟注入、Protobuf 二进制 `json_patch` 与临时 TTL 规则包。
-- [插件体系与外部插件规范](/zh-CN/guides/plugins/) — 一键安装 `plugins/` 官方插件、实时诊断与热重载，以及外部 JSON-RPC 插件开发规范。
+- [插件体系与外部插件规范](/zh-CN/guides/plugins/) — 全部 9 款常驻内置 Rust 插件（含 `SSE`、`JWT`、`GraphQL` 与 `编解码工具箱`）、可启停自定义外部插件、多语言 `plugins/` SDK 示例与外部 JSON-RPC 插件开发规范（`vela plugin new --lang rust|go|node|python|shell`）。
 - [CLI 与 AI Agent 参考](/zh-CN/reference/cli/) — 完整的 `vela` 命令行参考（`vela daemon`、`vela call`、`vela capture replay --assert`）与 `vela mcp`（11 个工具）配置指南。

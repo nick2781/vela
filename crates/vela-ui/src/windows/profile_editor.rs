@@ -563,10 +563,25 @@ impl ProfileEditorView {
                             .small()
                             .ghost()
                             .child(
-                                data_text(format!("{line}:{column}  {message}"), cx)
-                                    .text_color(color),
+                                row()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap_2()
+                                    .child(
+                                        data_text(format!("{line}:{column}"), cx)
+                                            .w(px(56.))
+                                            .flex_none()
+                                            .whitespace_nowrap()
+                                            .text_color(color),
+                                    )
+                                    .child(
+                                        data_text(message, cx)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(color),
+                                    ),
                             )
-                            .child(div().flex_1())
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.jump(document, line, column, window, cx)
                             }))
@@ -664,6 +679,7 @@ impl Render for ProfileEditorView {
                 div()
                     .max_w(px(200.))
                     .min_w_0()
+                    .whitespace_nowrap()
                     .truncate()
                     .text_size(px(13.))
                     .text_color(cx.theme().muted_foreground)

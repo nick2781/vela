@@ -1,44 +1,65 @@
 ---
 title: Plugins and External Plugin Spec
-description: Understand Vela's unified Built-in and Custom Plugin model and follow the exact specification required to build, install, and test external JSON-RPC plugins.
+description: Explore Vela's 9 always-on Built-in Rust plugins, unified Built-in and Custom catalog, and multi-language external JSON-RPC plugin specification.
 ---
 
-Everything in Vela is modeled as a **Plugin**. Built-in capabilities (`Capture`, `Routing`, `Diagnostics`, `YAML Rule Packs`, `Protobuf / RPC Decoder`) and user-installed custom plugins share one lifecycle: enabling or disabling a plugin controls both its runtime pipeline behavior and its UI entry points.
+Everything in Vela is modeled as a **Plugin**. All **9 Built-in Rust Plugins** (always-on core modules compiled directly into Vela with **zero Python or Node.js runtime required**) and any user-installed **Custom External Plugins** (independently toggleable and hot-reloaded) live together in one unified **Plugins** catalog (`All` | `Built-in` | `Custom`).
 
 ![Vela Plugins View](/assets/plugins-light.png)
 
-## Built-in Plugins
+## 9 Built-in Rust Plugins (Always-On Core Modules)
 
-| Plugin ID | Capability | UI Surface Controlled |
-| --- | --- | --- |
-| `vela.capture` | HTTPS/SSE/WS/gRPC MITM capture proxy, breakpoints, throttle | Core capture engine (`Capture`) |
-| `vela.routing` | Policy routing, System Proxy, TUN, DNS & profiles | `Policies`, `Rules`, `Profiles` |
-| `vela.diagnostics` | Egress IP/ASN audit, DNS stream, endpoint reachability | `Probe` |
-| `vela.rules.yaml` | Declarative YAML Rule Packs, JSON/Protobuf patch, Map Local & `delay_ms` | `Rewrite` |
-| `vela.decoder.protobuf` | Pure-Rust `.proto` compiler, gRPC & HTTP+Protobuf codec | `Protobuf Schemas` tab |
+All nine built-in plugins are always active as non-toggleable Rust core modules and display a single **`Built-in`** badge in the unified Plugins catalog. Each card also displays its exact UI surface pills so you can see where it hooks in at a glance:
+
+| Plugin ID | Name | Capability | Vela UI Surface |
+| --- | --- | --- | --- |
+| `vela.capture` | Traffic Capture & MITM | Pure-Rust HTTP/1.1, HTTP/2, gRPC, SSE & WebSocket MITM capture proxy, breakpoints, throttle | Core `Capture` workspace |
+| `vela.routing` | Policy Routing Engine | Policy routing (`Rule` / `Global` / `Direct`), System Proxy, TUN, DNS & profiles | `Sidebar · Policies & Rules` (`Policies`, `Rules`, `Profiles`) |
+| `vela.diagnostics` | Network Diagnostics | Proxy vs. Direct egress IP/ASN audit, DNS stream, endpoint reachability | `Sidebar · Probe` |
+| `vela.rules.yaml` | Declarative YAML Rule Packs | Request/response rewrites, RFC 7396 `json_patch` (JSON & Protobuf), `map_local` & `delay_ms` | `Sidebar · Rewrite` |
+| `vela.decoder.protobuf` | Protobuf / RPC Decoder | Pure-Rust `.proto` compiler (`protox` + `prost-reflect`), gRPC & HTTP+Protobuf codec | `Capture · Protobuf & gRPC` (`Protobuf Schemas`) |
+| `vela.decoder.sse` | SSE Decoder | General-purpose `text/event-stream` parser for **all** SSE streams (`event`, `id`, `retry`, multi-line `data`, JSON auto-formatting) plus automatic AI transcript aggregation (OpenAI / Anthropic / Gemini) | `Capture · SSE Tab` |
+| `vela.decoder.jwt` | JWT Inspector | Detects & decodes JWTs in `Authorization: Bearer`, `Cookie`, and JSON bodies: header, claims, `exp`/`iat`/`nbf` expiry status & one-click **Open in Toolbox** | `Capture · JWT Tab` |
+| `vela.decoder.graphql` | GraphQL Inspector | Detects GraphQL requests (including batched arrays) and extracts operation type, operation name, root fields, variables & formatted query | `Capture · GraphQL Tab` |
+| `vela.tools.codec` | Codec Toolbox | Built-in developer workbench: URL encode/decode + query parser, Base64 (Standard / URL-safe), JWT Decode/Verify & Encode/Sign (`HS256`/`HS384`/`HS512`/`none`), JSON format/minify/escape, Timestamp (Unix ↔ ISO-8601 UTC) & Hash/HMAC (SHA-256, SHA-512, HMAC-SHA256) | `Sidebar · Tools` |
+
+### Unified Plugins Catalog & Lifecycle Model
+
+Vela organizes built-in and custom plugins with clear, predictable roles:
+
+- **Always-On Built-in Modules**: All 9 built-in Rust plugins are always enabled (non-toggleable) so core sidebar workbenches (`Tools`, `Rewrite`, `Probe`, `Policies`) and Capture inspector tabs (`SSE`, `JWT`, `GraphQL`, `Protobuf`) are consistently available out of the box with zero external runtime setup.
+- **Toggleable Custom External Plugins**: User-installed external JSON-RPC plugins (`ext.*`) can be freely enabled, disabled, tested, hot-reloaded on file change, or uninstalled at any time without restarting Vela.
+- **Clean Origin Badges**: In **Plugins**, built-in Rust modules display a single **`Built-in`** badge, while user-installed external plugins display a **`Custom`** badge (or **`Official`** for official external packs) alongside an interactive toggle switch. Filter the grid by **`All`**, **`Built-in`**, or **`Custom`**.
 
 ---
 
-## Official External Plugins (`plugins/`)
+## Custom External Plugins in Any Language
 
-Vela ships with three zero-dependency official Python 3 JSON-RPC plugins in the repository's `plugins/` directory. Install them directly in one click from the **Official Plugins** catalog strip under **Plugins → Custom Plugins** in the desktop app, or via `vela plugin install`:
+Need a proprietary binary protocol decoder, custom request signer, or team-specific header injector? Vela's out-of-process **stdin/stdout JSON-RPC 2.0** contract works with **any programming language** — **Rust**, **Go**, **Node.js**, **Python**, **Shell**, or any compiled binary.
 
-| Plugin Directory | Plugin ID | Target Content Types | Structured Decoded Output |
+### How External Plugin Hooks Appear in Vela UI
+
+External plugins (`ext.*`) never need to author custom UI widgets. They return structured JSON through three hooks, and Vela renders them in uniform, predictable **Capture** slots:
+
+| JSON-RPC Hook | Pipeline Stage | How It Appears in Vela UI |
+| --- | --- | --- |
+| `decode_payload` | Matches captured payloads by `content_types` | Displays structured JSON output in the **Capture** inspector decoded view with a `Plugin · <Name>` attribution badge. |
+| `rewrite_request` | Before forwarding a captured request upstream | Mutates URL, headers, or body live and marks the exchange with a `REQ` badge + **Before / After** diff in **Capture**. |
+| `rewrite_response` | After receiving upstream response, before client delivery | Mutates status, headers, or body live and marks the exchange with a `RES` badge + **Before / After** diff in **Capture**. |
+
+### Multi-Language SDK Examples (`plugins/`)
+
+Because SSE, JWT, GraphQL, and Codec Toolbox are now zero-dependency Built-in Rust plugins, the repository's [`plugins/`](https://github.com/nick2781/vela/tree/main/plugins) folder serves as a suite of runnable **Multi-Language External JSON-RPC Plugin SDK Examples**:
+
+| Example Directory | Language | Plugin ID | Hooks Demonstrated |
 | --- | --- | --- | --- |
-| `plugins/llm-sse-decoder` | `ext.llm-sse-decoder` | `text/event-stream` | Aggregates OpenAI, Anthropic, and Gemini SSE deltas into `provider`, `model`, `assistant_text`, `tool_calls`, `usage`, and `chunk_count`. |
-| `plugins/jwt-inspector` | `ext.jwt-inspector` | `application/json`, `text/plain`, `application/jwt`, `application/x-www-form-urlencoded` | Detects JWTs in JSON, text, or `Bearer` payloads and decodes `header`, `claims`, UTC `exp`/`iat` timestamps, and expiration `status` (without signature verification). |
-| `plugins/graphql-inspector` | `ext.graphql-inspector` | `application/json`, `application/graphql` | Detects GraphQL request bodies (including batched arrays) and extracts `operation`, `type`, root `fields`, `variables`, and formatted `query`. |
+| `plugins/header-tagger-node` | **Node.js** (zero-dep) | `ext.header-tagger-node` | `decode_payload`, `rewrite_request`, `rewrite_response` |
+| `plugins/echo-rewriter-shell` | **POSIX Shell (`sh`)** (zero-dep) | `ext.echo-rewriter-shell` | `rewrite_request`, `rewrite_response` |
+| `plugins/llm-sse-decoder` | **Python 3** (zero-dep) | `ext.llm-sse-decoder` | `decode_payload` (streaming transcript reference) |
+| `plugins/jwt-inspector` | **Python 3** (zero-dep) | `ext.jwt-inspector` | `decode_payload` (token extraction reference) |
+| `plugins/graphql-inspector` | **Python 3** (zero-dep) | `ext.graphql-inspector` | `decode_payload` (query parser reference) |
 
-Install all three official plugins from a repository checkout:
-
-```bash
-vela plugin install ./plugins/llm-sse-decoder --link --json
-vela plugin install ./plugins/jwt-inspector --link --json
-vela plugin install ./plugins/graphql-inspector --link --json
-vela plugin list --json
-```
-
-Run the automated stdio JSON-RPC verification suite for all official plugins:
+Run the automated multi-language stdio JSON-RPC verification suite:
 
 ```bash
 python3 plugins/test_plugins.py
@@ -46,25 +67,25 @@ python3 plugins/test_plugins.py
 
 ### Live Runtime Diagnostics and Automatic Hot Reload
 
-Every installed external plugin exposes live telemetry on its **Plugins** card and in `vela plugin list --json`:
+Every installed external plugin exposes live telemetry on its **`Custom`** card in **Plugins** and in `vela plugin list --json`:
 
 - **Runtime Telemetry**: Displays total `invocations`, `last_duration_ms`, and compact/collapsible `last_stderr` or `last_error` diagnostics when a plugin logs to stderr or fails.
-- **Automatic Hot Reload**: Before invoking an external plugin, Vela checks the modification time (`mtime`) of `plugin.toml` and the plugin entrypoint — edits made in linked plugin directories take effect immediately without restarting Vela.
+- **Automatic Hot Reload**: Before invoking an external plugin, Vela checks the modification time (`mtime`) of `plugin.toml` and the plugin entrypoint — edits made in `--link` plugin directories take effect immediately without restarting Vela.
 
 ---
 
 ## External Plugin Specification (Rules to Follow)
 
-Any external plugin that follows the contract below can be installed into Vela (via **Plugins → Install Plugin…** or `vela plugin install`) and will execute live in the MITM traffic pipeline.
+Any executable program in any language that follows the 3 rules below can be installed into Vela (via **Plugins → Install Folder…** or `vela plugin install`) and will execute live in the MITM traffic pipeline.
 
 ### Rule 1: Directory Layout and `plugin.toml`
 
-Every external plugin must be a folder containing a valid `plugin.toml` manifest at its root (installed under `<vela-data-dir>/plugins/<dir>/` by copy or `--link` symlink):
+Every external plugin is a folder containing a `plugin.toml` manifest at its root (installed under `<vela-data-dir>/plugins/<dir>/` by copy or `--link` symlink):
 
 ```text
-my-decoder/
+my-plugin/
 ├── plugin.toml
-└── plugin.py
+└── main.mjs   # or compiled Rust/Go binary, main.py, main.sh
 ```
 
 Required and optional `plugin.toml` fields:
@@ -73,9 +94,9 @@ Required and optional `plugin.toml` fields:
 id = "ext.my-decoder"
 name = "My Custom Decoder"
 version = "0.1.0"
-description = "Decodes custom binary frames and injects diagnostic headers"
-command = "python3"
-args = ["plugin.py"]
+description = "Decodes custom frames and injects diagnostic headers"
+command = "node"
+args = ["main.mjs"]
 hooks = ["decode_payload", "rewrite_request", "rewrite_response"]
 content_types = ["application/x-my-proto"]
 timeout_ms = 2000
@@ -87,10 +108,10 @@ timeout_ms = 2000
 | `name` | Yes | Human-readable display name shown in UI and CLI. |
 | `version` | No | SemVer string (defaults to `"0.1.0"`). |
 | `description` | No | Short summary shown on the plugin card. |
-| `command` | Yes | Executable to spawn (e.g., `python3`, `node`, `sh`, or a compiled binary such as `./my-plugin`). |
+| `command` | Yes | Executable to spawn (`./target/release/my-plugin`, `./my-go-plugin`, `node`, `python3`, `sh`, etc.). |
 | `args` | No | Argument array passed to `command`. Process `CWD` is always the plugin folder. |
 | `hooks` | Yes | Non-empty subset of `"decode_payload"`, `"rewrite_request"`, `"rewrite_response"`. |
-| `content_types` | No | Case-insensitive substring filters for `decode_payload` (e.g., `["application/x-vela-custom"]`). Empty matches all content types. |
+| `content_types` | No | Case-insensitive substring filters for `decode_payload` (e.g., `["application/x-vela-kv"]`). Empty matches all content types. |
 | `timeout_ms` | No | Hard execution deadline in milliseconds (`100` to `30000`, default `2000`). Slow processes are killed automatically. |
 
 ### Rule 2: JSON-RPC 2.0 Transport Over Stdin / Stdout
@@ -111,8 +132,8 @@ Vela invokes external plugins out-of-process using **single-request JSON-RPC 2.0
 
 3. **No-op / Pass-through**: Return `"result": null` when a hook chooses not to decode or mutate the exchange.
 4. **Error reporting**: Return `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"reason"}}` or exit non-zero.
-5. **Stdout hygiene (critical)**: Never write `print(...)` or debug logs to `stdout` — `stdout` is strictly reserved for the JSON-RPC response line. Send all diagnostic logs to `stderr`.
-6. **Timeout safety**: Finish well inside `timeout_ms`. Vela enforces a hard kill timeout so a buggy plugin can never stall live network traffic.
+5. **Stdout hygiene (critical)**: Never write debug logs to `stdout` — `stdout` is strictly reserved for the JSON-RPC response line. Send all diagnostic logs to `stderr`.
+6. **Timeout safety**: Finish well inside `timeout_ms`. Vela enforces a hard kill timeout so a slow plugin can never stall live network traffic.
 
 ### Rule 3: Hook Method Contracts
 
@@ -125,10 +146,10 @@ Invoked when a plugin declares `"decode_payload"` and the payload matches `conte
 ```json
 {
   "method": "POST",
-  "url": "https://api.example.com/custom/binary",
+  "url": "https://api.example.com/custom/kv",
   "host": "api.example.com",
-  "path": "/custom/binary",
-  "content_type": "application/x-vela-custom",
+  "path": "/custom/kv",
+  "content_type": "application/x-vela-kv",
   "payload_base64": "ZW52PXN0YWdpbmc7ZmxhZz1vbg=="
 }
 ```
@@ -137,8 +158,8 @@ Invoked when a plugin declares `"decode_payload"` and the payload matches `conte
 
 ```json
 {
-  "protocol": "VelaCustom",
-  "message_type": "KeyValueFrame",
+  "protocol": "VelaKV",
+  "message_type": "KeyValuePayload",
   "json": {
     "env": "staging",
     "flag": "on"
@@ -148,7 +169,7 @@ Invoked when a plugin declares `"decode_payload"` and the payload matches `conte
 
 #### `describe` (Recommended Self-Description Convention)
 
-Official plugins also handle `"method": "describe"` to return their metadata (`id`, `name`, `version`, `description`, `hooks`, `content_types`) for automated smoke tests and `vela plugin test <id> --method describe`.
+External plugins can also handle `"method": "describe"` to return metadata (`id`, `name`, `version`, `description`, `hooks`, `content_types`) for automated tests and `vela plugin test <id> --method describe`.
 
 #### `rewrite_request`
 
@@ -187,11 +208,11 @@ Invoked after receiving an upstream response and before delivering it to the cli
 ```json
 {
   "method": "POST",
-  "url": "https://api.example.com/custom/binary",
+  "url": "https://api.example.com/custom/kv",
   "host": "api.example.com",
-  "path": "/custom/binary",
+  "path": "/custom/kv",
   "status": 200,
-  "headers": {"content-type": "application/x-vela-custom"},
+  "headers": {"content-type": "application/x-vela-kv"},
   "body_base64": "ZW52PXN0YWdpbmc7ZmxhZz1vbg=="
 }
 ```
@@ -201,62 +222,53 @@ Invoked after receiving an upstream response and before delivering it to the cli
 ```json
 {
   "status": 200,
-  "set_headers": {"X-Vela-Example-Plugin": "custom-header-decoder"},
-  "del_headers": ["Server"],
+  "set_headers": {"X-Vela-Tagged-By": "ext.header-tagger-node"},
+  "del_headers": ["X-Powered-By"],
   "body": "{\"ok\":true}"
 }
 ```
 
-## Minimal Runnable Python Plugin
+## Minimal Runnable Node.js Plugin
 
-```python
-#!/usr/bin/env python3
-import base64
-import json
-import sys
+```javascript
+#!/usr/bin/env node
+import fs from "node:fs";
 
-
-def main() -> None:
-    line = sys.stdin.readline().strip()
-    if not line:
-        return
-    req = json.loads(line)
-    method = req.get("method")
-    params = req.get("params") or {}
-    result = None
-
-    if method == "decode_payload":
-        raw = base64.b64decode(params.get("payload_base64", ""))
-        text = raw.decode("utf-8", errors="replace")
-        fields = dict(
-            pair.split("=", 1) for pair in text.split(";") if "=" in pair
-        )
-        result = {
-            "protocol": "VelaCustom",
-            "message_type": "KeyValueFrame",
-            "json": {"byte_length": len(raw), "fields": fields},
-        }
-    elif method == "rewrite_response":
-        result = {"set_headers": {"X-Vela-Example-Plugin": "custom-header-decoder"}}
-
-    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req.get("id", 1), "result": result}) + "\n")
-
-
-if __name__ == "__main__":
-    main()
+const line = fs.readFileSync(0, "utf8").trim();
+if (line) {
+  const req = JSON.parse(line);
+  let result = null;
+  if (req.method === "decode_payload") {
+    const raw = Buffer.from(req.params?.payload_base64 || "", "base64").toString("utf8");
+    const fields = Object.fromEntries(
+      raw.split(";").map((s) => s.split("=", 2)).filter((p) => p.length === 2)
+    );
+    result = { protocol: "VelaKV", message_type: "KeyValuePayload", json: { fields } };
+  } else if (req.method === "rewrite_response") {
+    result = { set_headers: { "X-Vela-Tagged-By": "ext.header-tagger-node" } };
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id ?? 1, result }) + "\n");
+}
 ```
 
-## Scaffold, Install, and Live Test
+## Scaffold, Install, and Live Test (`rust | go | node | python | shell`)
 
-Generate a runnable starter in Python, Node.js, or Shell, symlink it for live editing, and run a smoke test directly against Vela:
+Generate a ready-to-run external plugin scaffold in **Rust**, **Go**, **Node.js**, **Python**, or **Shell**, symlink it for live hot-reload editing, and run a smoke test directly against Vela:
 
 ```bash
-vela plugin new my-decoder --lang python --install --link --json
+# Scaffold in any of the 5 supported languages (default: python)
+vela plugin new my-plugin --lang rust --install --link --json
+vela plugin new my-plugin --lang go --install --link --json
+vela plugin new my-plugin --lang node --install --link --json
+vela plugin new my-plugin --lang python --install --link --json
+vela plugin new my-plugin --lang shell --install --link --json
+
+# Inspect catalog, run hook tests, toggle, or remove
 vela plugin list --json
-vela plugin test ext.my-decoder --method decode_payload \
-  --input '{"content_type":"application/x-custom","payload_base64":"aGVsbG8="}' --json
-vela plugin disable ext.my-decoder --json
-vela plugin remove ext.my-decoder --json
+vela plugin test ext.my-plugin --method decode_payload \
+  --input '{"content_type":"application/x-vela-kv","payload_base64":"ZW52PXN0YWdpbmc="}' --json
+vela plugin disable ext.my-plugin --json
+vela plugin remove ext.my-plugin --json
 ```
 
-See the complete runnable reference plugin inside the repository at `examples/plugins/custom-header-decoder/`.
+See the runnable multi-language SDK examples inside the repository at `plugins/header-tagger-node/`, `plugins/echo-rewriter-shell/`, and `plugins/llm-sse-decoder/`.

@@ -1,6 +1,8 @@
 # LLM SSE Stream Decoder (`ext.llm-sse-decoder`)
 
-Official zero-dependency Python 3 JSON-RPC plugin for Vela that decodes streaming LLM `text/event-stream` (SSE) responses into a clean structured transcript.
+> **SDK Reference Example**: Vela now includes a zero-dependency **Built-in Rust** **SSE Decoder** (`vela.decoder.sse`) that parses all `text/event-stream` streams and aggregates OpenAI, Anthropic, and Gemini transcripts out of the box. This directory is kept as a standalone **Python 3 External JSON-RPC SDK Example** demonstrating how to write custom streaming decoders.
+
+Zero-dependency Python 3 JSON-RPC external plugin example for Vela that decodes streaming LLM `text/event-stream` (SSE) responses into a clean structured transcript.
 
 ## Supported Providers
 

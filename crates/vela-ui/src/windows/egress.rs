@@ -368,6 +368,7 @@ impl EgressView {
                     .gap_2()
                     .child(
                         div()
+                            .flex_none()
                             .px_2p5()
                             .py_1()
                             .rounded(px(6.))
@@ -379,6 +380,7 @@ impl EgressView {
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.success)
+                            .whitespace_nowrap()
                             .child(format!(
                                 "{reachable} / {total} {}",
                                 t(locale, Text::ReachableSummary)
@@ -387,12 +389,14 @@ impl EgressView {
                     .when_some(avg, |r, ms| {
                         r.child(
                             data_text(format!("{} {ms} ms", t(locale, Text::AverageLatency)), cx)
+                                .flex_none()
                                 .px_2p5()
                                 .py_1()
                                 .rounded(px(6.))
                                 .bg(theme.muted)
                                 .text_size(px(12.5))
-                                .text_color(latency_color(ms, cx)),
+                                .text_color(latency_color(ms, cx))
+                                .whitespace_nowrap(),
                         )
                     }),
             );
@@ -408,6 +412,7 @@ impl EgressView {
                         (Text::MatchesDirectIp, theme.warning)
                     };
                     div()
+                        .flex_none()
                         .px_2()
                         .py(px(1.5))
                         .rounded_full()
@@ -415,6 +420,7 @@ impl EgressView {
                         .text_size(text::BADGE)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(color)
+                        .whitespace_nowrap()
                         .child(t(locale, label))
                 });
                 row()
@@ -528,18 +534,13 @@ impl EgressView {
                     );
                 }
 
-                let cards = row()
-                    .w_full()
-                    .items_stretch()
-                    .gap_2p5()
-                    .flex_wrap()
-                    .children(
-                        report
-                            .checks
-                            .iter()
-                            .filter(|c| self.category.matches(c.category))
-                            .map(|check| service_tile(check, locale, cx)),
-                    );
+                let cards = div().w_full().grid().grid_cols(4).gap_2p5().children(
+                    report
+                        .checks
+                        .iter()
+                        .filter(|c| self.category.matches(c.category))
+                        .map(|check| service_tile(check, locale, cx)),
+                );
 
                 Some(
                     card(cx)
@@ -637,13 +638,19 @@ fn exit_card(
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
-    let mut header = row().w_full().justify_between().gap_2().child(
-        div()
-            .text_size(px(13.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.muted_foreground)
-            .child(title.to_uppercase()),
-    );
+    let mut header = row()
+        .w_full()
+        .min_h(px(22.))
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .whitespace_nowrap()
+                .child(title.to_uppercase()),
+        );
     if let Some(badge) = badge {
         header = header.child(badge);
     }
@@ -693,6 +700,8 @@ fn exit_card(
                         )
                         .child(
                             data_text(format!("{} ms", address.elapsed_ms), cx)
+                                .flex_none()
+                                .whitespace_nowrap()
                                 .text_size(px(12.5))
                                 .text_color(latency_color(address.elapsed_ms, cx)),
                         ),
@@ -779,6 +788,8 @@ fn probe_leg_tile(label: &str, leg: &EndpointProbeLeg, locale: Locale, cx: &App)
                 )
                 .child(
                     data_text(format!("{} ms", leg.elapsed_ms), cx)
+                        .flex_none()
+                        .whitespace_nowrap()
                         .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(latency),
@@ -787,16 +798,25 @@ fn probe_leg_tile(label: &str, leg: &EndpointProbeLeg, locale: Locale, cx: &App)
         .child(
             row()
                 .gap_2()
-                .child(div().size(px(7.)).rounded_full().bg(status_color))
+                .child(
+                    div()
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(status_color)
+                        .flex_none(),
+                )
                 .child(
                     div()
                         .text_size(px(13.))
                         .text_color(status_color)
+                        .whitespace_nowrap()
                         .child(t(locale, status_label)),
                 )
                 .when_some(leg.http_status, |r, code| {
                     r.child(
                         data_text(format!("HTTP {code}"), cx)
+                            .flex_none()
+                            .whitespace_nowrap()
                             .text_size(px(12.5))
                             .text_color(theme.muted_foreground),
                     )
@@ -821,10 +841,11 @@ fn service_tile(check: &ServiceCheck, locale: Locale, cx: &App) -> Div {
         theme.muted_foreground
     };
     column()
+        .w_full()
+        .h_full()
+        .min_w_0()
         .gap_1p5()
         .p_3()
-        .min_w(px(176.))
-        .flex_1()
         .rounded(px(8.))
         .bg(theme.muted)
         .child(
@@ -835,6 +856,7 @@ fn service_tile(check: &ServiceCheck, locale: Locale, cx: &App) -> Div {
                 .child(
                     row()
                         .gap_1p5()
+                        .flex_1()
                         .min_w_0()
                         .child(div().size(px(7.)).rounded_full().bg(color).flex_none())
                         .child(
@@ -853,6 +875,7 @@ fn service_tile(check: &ServiceCheck, locale: Locale, cx: &App) -> Div {
                         cx,
                     )
                     .flex_none()
+                    .whitespace_nowrap()
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(lat_color),
@@ -865,6 +888,8 @@ fn service_tile(check: &ServiceCheck, locale: Locale, cx: &App) -> Div {
                 .gap_2()
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(12.5))
                         .text_color(color)
                         .child(t(locale, label)),
@@ -872,6 +897,8 @@ fn service_tile(check: &ServiceCheck, locale: Locale, cx: &App) -> Div {
                 .when_some(check.http_status, |r, status| {
                     r.child(
                         data_text(format!("HTTP {status}"), cx)
+                            .flex_none()
+                            .whitespace_nowrap()
                             .text_size(text::CAPTION)
                             .text_color(theme.muted_foreground),
                     )
@@ -1003,6 +1030,8 @@ fn compact_report_result(report: &EgressReport, locale: Locale, cx: &App) -> Div
                 .when_some(check.http_status, |r, _| {
                     r.child(
                         data_text(format!("{}ms", check.elapsed_ms), cx)
+                            .flex_none()
+                            .whitespace_nowrap()
                             .text_size(text::CAPTION)
                             .text_color(theme.muted_foreground),
                     )

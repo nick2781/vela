@@ -229,9 +229,17 @@ impl Render for NetworkSettingsView {
                         row()
                             .gap_2()
                             .child(
-                                Icon::new(IconName::Shield)
-                                    .small()
-                                    .text_color(cx.theme().primary),
+                                div()
+                                    .w(px(16.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(IconName::Shield)
+                                            .small()
+                                            .text_color(cx.theme().primary),
+                                    ),
                             )
                             .child(
                                 div()
@@ -241,10 +249,16 @@ impl Render for NetworkSettingsView {
                     )
                     .child(
                         row()
+                            .flex_none()
                             .gap_1p5()
-                            .child(muted(t(locale, Text::EffectiveBypassCount), cx))
+                            .child(
+                                muted(t(locale, Text::EffectiveBypassCount), cx)
+                                    .whitespace_nowrap(),
+                            )
                             .child(
                                 data_text(effective_count.to_string(), cx)
+                                    .flex_none()
+                                    .whitespace_nowrap()
                                     .text_size(text::CAPTION)
                                     .text_color(cx.theme().accent_foreground),
                             ),
@@ -397,11 +411,19 @@ impl Render for NetworkSettingsView {
                     .justify_between()
                     .child(
                         row()
-                            .gap_1p5()
+                            .gap_2()
                             .child(
-                                Icon::new(IconName::Wifi)
-                                    .small()
-                                    .text_color(cx.theme().primary),
+                                div()
+                                    .w(px(16.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(IconName::Wifi)
+                                            .small()
+                                            .text_color(cx.theme().primary),
+                                    ),
                             )
                             .child(
                                 div()
@@ -442,12 +464,14 @@ impl Render for NetworkSettingsView {
                             .when_some(state.active_automation_rule.as_ref(), |r, active| {
                                 r.child(
                                     div()
+                                        .flex_none()
                                         .px_1p5()
                                         .py_0p5()
                                         .rounded(px(4.))
                                         .bg(cx.theme().accent)
                                         .text_color(cx.theme().accent_foreground)
                                         .text_size(text::BADGE)
+                                        .whitespace_nowrap()
                                         .child(format!(
                                             "{}: {active}",
                                             t(locale, Text::MatchedRuleActive)
@@ -569,12 +593,18 @@ impl Render for NetworkSettingsView {
                         })
                         .child(
                             div()
+                                .w(px(64.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .px_1p5()
                                 .py_0p5()
                                 .rounded(px(4.))
                                 .bg(cx.theme().muted)
                                 .text_size(text::BADGE)
                                 .text_color(cx.theme().muted_foreground)
+                                .whitespace_nowrap()
                                 .child(t(locale, match_kind_label(rule.match_kind))),
                         )
                         .child(
@@ -590,6 +620,8 @@ impl Render for NetworkSettingsView {
                         .child(div().flex_1())
                         .child(
                             div()
+                                .flex_none()
+                                .whitespace_nowrap()
                                 .text_size(text::CAPTION)
                                 .text_color(cx.theme().accent_foreground)
                                 .child(actions_summary.join(" · ")),

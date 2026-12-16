@@ -1,6 +1,8 @@
 # JWT Token Inspector (`ext.jwt-inspector`)
 
-Official zero-dependency Python 3 JSON-RPC plugin for Vela that detects JSON Web Tokens (JWTs) in JSON, plain text, `Bearer ...`, or form-encoded payloads and decodes their header, claims, human-readable UTC timestamps, and expiration status.
+> **SDK Reference Example**: Vela now includes a zero-dependency **Built-in Rust** **JWT Inspector** (`vela.decoder.jwt`) that automatically unlocks the `JWT` tab in Capture (and pairs with `vela.tools.codec` for signature verification and signing). This directory is kept as a standalone **Python 3 External JSON-RPC SDK Example**.
+
+Zero-dependency Python 3 JSON-RPC external plugin example for Vela that detects JSON Web Tokens (JWTs) in JSON, plain text, `Bearer ...`, or form-encoded payloads and decodes their header, claims, human-readable UTC timestamps, and expiration status.
 
 > **Security Note**: This plugin inspects JWT structure and timestamps for debugging only — it **does not** verify cryptographic signatures (`signature_verified: false`).
 

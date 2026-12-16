@@ -74,17 +74,20 @@ vela skill install
 vela mcp
 ```
 
-你还可以一键安装仓库 `plugins/` 目录下的三款零依赖官方 Python 3 插件：
+全部 9 款内置 Rust 插件 —— 包括通用 **SSE 解码器**（`vela.decoder.sse`）、**JWT 检视器**（`vela.decoder.jwt`）、**GraphQL 检视器**（`vela.decoder.graphql`）与 **编解码工具箱**（`vela.tools.codec`）—— 均开箱即用，无需安装 Python 或 Node.js。如需用 **Rust**、**Go**、**Node.js**、**Python** 或 **Shell** 编写自定义外部插件，可一键生成脚手架或直接体验 `plugins/` 中的多语言 SDK 示例：
 
 ```bash
-vela plugin install ./plugins/llm-sse-decoder --link
-vela plugin install ./plugins/jwt-inspector --link
-vela plugin install ./plugins/graphql-inspector --link
+# 用任意语言一键生成外部 JSON-RPC 插件脚手架
+vela plugin new my-plugin --lang node --install --link --json
+
+# 或直接安装体验 Node.js / Shell 多语言 SDK 示例
+vela plugin install ./plugins/header-tagger-node --link --json
+vela plugin install ./plugins/echo-rewriter-shell --link --json
 ```
 
 ## 下一步
 
 - 查阅完整的 [声明式 YAML 改写与 Mock](/zh-CN/guides/rewrite/) 规范（含 `map_local` 与 `delay_ms`）。
 - 配置 `.proto` 源文件实现 [Protobuf 与 gRPC 解码](/zh-CN/guides/protobuf/)。
-- 了解官方插件并按照 [插件体系与外部插件规范](/zh-CN/guides/plugins/) 编写自定义插件。
+- 了解全部 9 款常驻内置 Rust 插件与 [多语言外部插件规范](/zh-CN/guides/plugins/)。
 - 前往 [CLI 与 AI Agent 参考](/zh-CN/reference/cli/) 获取 Claude Code / Cursor / Antigravity 的 MCP 配置片段。

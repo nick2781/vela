@@ -84,9 +84,9 @@ pub enum DecodeConfidence {
 }
 
 /// Decoded representation of a binary/structured protocol payload.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DecodedPayload {
-    /// Short display badge (`"gRPC"`, `"Protobuf"`, or custom plugin name).
+    /// Short display badge (`"gRPC"`, `"Protobuf"`, `"SSE"`, `"JWT"`, `"GraphQL"`, or custom plugin name).
     pub protocol: String,
     /// Full message type name if schema-resolved (e.g., `"user.v1.GetProfileResponse"`).
     pub message_type: Option<String>,
@@ -100,6 +100,10 @@ pub struct DecodedPayload {
     pub pretty_text: String,
     /// Whether decoding used an explicit `.proto` schema (vs schema-less wire fallback).
     pub schema_resolved: bool,
+    /// Identifier of the plugin that produced this decode (e.g. `"vela.decoder.protobuf"` or `"ext.my-plugin"`).
+    pub plugin_id: Option<String>,
+    /// Human-readable name of the plugin that produced this decode.
+    pub plugin_name: Option<String>,
 }
 
 /// Layer 2 protocol decoder plugin contract (built-in Protobuf/RPC or external JSON-RPC plugin).

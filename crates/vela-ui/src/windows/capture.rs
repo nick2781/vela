@@ -1,8 +1,9 @@
 use super::{
     Locale, Text, bytes,
     capture_helpers::{
-        CaptureSort, CaptureSortColumn, LlmTranscript, extract_grpc_status, frame_payload_preview,
-        matches_capture_search, parse_llm_sse_transcript, sort_exchanges, step_selection,
+        CaptureSort, CaptureSortColumn, LlmTranscript, exchange_has_jwt, external_plugin_badge,
+        extract_grpc_status, frame_payload_preview, is_sse_exchange, matches_capture_search,
+        parse_llm_sse_transcript, sort_exchanges, step_selection,
     },
     card, column, data_text, error_text, muted, row, segment_group, segment_tab, t,
 };
@@ -26,11 +27,14 @@ use gpui_kit::{
 use std::{collections::HashSet, sync::Arc};
 use vela_domain::{
     BreakpointDecision, BreakpointPhase, BreakpointRule, CaptureAction, CaptureConfig,
-    CapturedExchange, ComposeRequest, DiffEntry, DiffKind, GrpcClientRequest, JsonValueKind,
-    PendingBreakpoint, ProtoMethodInfo, RuleHitStage, SimulatorDevice, StreamKind, ThrottleConfig,
-    ThrottlePreset, build_incident_bundle, decode_base64, diff_exchanges, flatten_json_tree,
-    format_headers_text, parse_form_fields, parse_headers_text, parse_request_cookies,
-    parse_response_cookies, redact_body, redact_header_value, redact_url,
+    CapturedExchange, ComposeRequest, DiffEntry, DiffKind, GraphQlParsed, GrpcClientRequest,
+    JsonValueKind, JwtFinding, PLUGIN_GRAPHQL, PLUGIN_JWT, PLUGIN_SSE, PLUGIN_TOOLBOX,
+    PendingBreakpoint, ProtoMethodInfo, RuleHitStage, SimulatorDevice, SseEvent, SseSummary,
+    StreamKind, ThrottleConfig, ThrottlePreset, build_incident_bundle, decode_base64,
+    diff_exchanges, extract_jwts_from_exchange, flatten_json_tree, format_headers_text,
+    format_unix_iso_utc, parse_form_fields, parse_graphql_exchange, parse_headers_text,
+    parse_request_cookies, parse_response_cookies, parse_sse_exchange, redact_body,
+    redact_header_value, redact_url,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -81,6 +85,8 @@ enum InspectorTab {
     #[default]
     Headers,
     Frames,
+    Jwt,
+    GraphQl,
     ResponseBody,
     RequestBody,
     Raw,
@@ -271,9 +277,31 @@ impl CaptureView {
                         .0
                         .exchanges
                         .iter()
-                        .find(|ex| ex.stream_kind == StreamKind::Sse)
+                        .find(|ex| is_sse_exchange(ex))
                         .map(|ex| ex.id);
                     (sse_id, InspectorTab::Frames)
+                }
+                Ok("jwt") => {
+                    let jwt_id = stores
+                        .capture
+                        .read(cx)
+                        .0
+                        .exchanges
+                        .iter()
+                        .find(|ex| exchange_has_jwt(ex))
+                        .map(|ex| ex.id);
+                    (jwt_id, InspectorTab::Jwt)
+                }
+                Ok("graphql") | Ok("gql") => {
+                    let gql_id = stores
+                        .capture
+                        .read(cx)
+                        .0
+                        .exchanges
+                        .iter()
+                        .find(|ex| parse_graphql_exchange(ex).is_some())
+                        .map(|ex| ex.id);
+                    (gql_id, InspectorTab::GraphQl)
                 }
                 Ok("ws") => {
                     let ws_id = stores
@@ -293,8 +321,11 @@ impl CaptureView {
         };
         let initial_body_search =
             is_mock && std::env::var("VELA_MOCK_CAPTURE_BODY_SEARCH").as_deref() == Ok("1");
-        let initial_sse_llm_view = !(is_mock
-            && std::env::var("VELA_MOCK_CAPTURE_FRAMES_MODE").as_deref() == Ok("timeline"));
+        let initial_sse_llm_view = is_mock
+            && matches!(
+                std::env::var("VELA_MOCK_CAPTURE_FRAMES_MODE").as_deref(),
+                Ok("transcript") | Ok("llm")
+            );
         let mut view = Self {
             stores,
             show_capture_toggle,
@@ -1850,6 +1881,11 @@ impl CaptureView {
             .min_h_0()
             .overflow_y_scroll();
 
+        let plugins_snap = self.stores.settings.read(cx).snapshot.plugins.clone();
+        let sse_plugin_enabled = plugins_snap.is_enabled(PLUGIN_SSE);
+        let jwt_plugin_enabled = plugins_snap.is_enabled(PLUGIN_JWT);
+        let graphql_plugin_enabled = plugins_snap.is_enabled(PLUGIN_GRAPHQL);
+
         if filtered.is_empty() {
             rows_col = rows_col.child(
                 div()
@@ -1879,13 +1915,27 @@ impl CaptureView {
                     format!("{}{}", ex.host, ex.path)
                 };
                 let size_text = bytes(ex.response_bytes as u64);
-                let gql_op = ex.graphql_operation();
+                let row_is_sse = is_sse_exchange(ex);
+                let row_is_ws = ex.stream_kind == StreamKind::WebSocket;
+                let gql_op = if graphql_plugin_enabled {
+                    parse_graphql_exchange(ex)
+                        .and_then(|g| g.operation_name)
+                        .or_else(|| ex.graphql_operation())
+                } else {
+                    None
+                };
+                let has_jwt = jwt_plugin_enabled && exchange_has_jwt(ex);
+                let ext_badge = external_plugin_badge(ex);
                 let (proto_label, proto_color, proto_tinted): (String, Hsla, bool) =
                     if let Some(proto) = ex.protocol_tag.as_deref() {
                         (proto.to_owned(), theme.chart_2, true)
-                    } else if ex.stream_kind != StreamKind::None {
-                        (ex.stream_kind.label().to_owned(), theme.primary, true)
-                    } else if gql_op.is_some() {
+                    } else if row_is_ws {
+                        ("WS".to_owned(), theme.primary, true)
+                    } else if row_is_sse && sse_plugin_enabled {
+                        ("SSE".to_owned(), theme.primary, true)
+                    } else if graphql_plugin_enabled
+                        && (gql_op.is_some() || parse_graphql_exchange(ex).is_some())
+                    {
                         ("GraphQL".to_owned(), theme.warning, true)
                     } else if ex.method.eq_ignore_ascii_case("CONNECT")
                         || ex.action == CaptureAction::Tunnel
@@ -2021,7 +2071,35 @@ impl CaptureView {
                                                     .text_size(text::BADGE)
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(theme.warning)
-                                                    .child(op),
+                                                    .child(format!("GQL {op}")),
+                                            )
+                                        })
+                                        .when(has_jwt, |r| {
+                                            r.child(
+                                                div()
+                                                    .flex_none()
+                                                    .px_1p5()
+                                                    .py(px(1.))
+                                                    .rounded(radius::BADGE)
+                                                    .bg(theme.chart_1.opacity(0.16))
+                                                    .text_size(text::BADGE)
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(theme.chart_1)
+                                                    .child("JWT"),
+                                            )
+                                        })
+                                        .when_some(ext_badge.clone(), |r, badge| {
+                                            r.child(
+                                                div()
+                                                    .flex_none()
+                                                    .px_1p5()
+                                                    .py(px(1.))
+                                                    .rounded(radius::BADGE)
+                                                    .bg(theme.chart_3.opacity(0.16))
+                                                    .text_size(text::BADGE)
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.chart_3)
+                                                    .child(badge),
                                             )
                                         })
                                         .when(!ex.matched_rules.is_empty(), |r| {
@@ -2175,18 +2253,67 @@ impl CaptureView {
                                                 .gap_1()
                                                 .items_center()
                                                 .overflow_hidden()
-                                                .when(ex.stream_kind != StreamKind::None, |r| {
+                                                .when(
+                                                    row_is_ws || (row_is_sse && sse_plugin_enabled),
+                                                    |r| {
+                                                        r.child(
+                                                            div()
+                                                                .flex_none()
+                                                                .px_1()
+                                                                .py(px(1.))
+                                                                .rounded(radius::BADGE)
+                                                                .bg(theme.primary.opacity(0.16))
+                                                                .text_size(text::BADGE)
+                                                                .font_weight(FontWeight::BOLD)
+                                                                .text_color(theme.primary)
+                                                                .child(if row_is_ws {
+                                                                    "WS"
+                                                                } else {
+                                                                    "SSE"
+                                                                }),
+                                                        )
+                                                    },
+                                                )
+                                                .when_some(gql_op.clone(), |r, op| {
                                                     r.child(
                                                         div()
                                                             .flex_none()
                                                             .px_1()
                                                             .py(px(1.))
                                                             .rounded(radius::BADGE)
-                                                            .bg(theme.primary.opacity(0.16))
+                                                            .bg(theme.warning.opacity(0.16))
                                                             .text_size(text::BADGE)
                                                             .font_weight(FontWeight::BOLD)
-                                                            .text_color(theme.primary)
-                                                            .child(ex.stream_kind.label()),
+                                                            .text_color(theme.warning)
+                                                            .child(format!("GQL {op}")),
+                                                    )
+                                                })
+                                                .when(has_jwt, |r| {
+                                                    r.child(
+                                                        div()
+                                                            .flex_none()
+                                                            .px_1()
+                                                            .py(px(1.))
+                                                            .rounded(radius::BADGE)
+                                                            .bg(theme.chart_1.opacity(0.16))
+                                                            .text_size(text::BADGE)
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(theme.chart_1)
+                                                            .child("JWT"),
+                                                    )
+                                                })
+                                                .when_some(ext_badge.clone(), |r, badge| {
+                                                    r.child(
+                                                        div()
+                                                            .flex_none()
+                                                            .px_1()
+                                                            .py(px(1.))
+                                                            .rounded(radius::BADGE)
+                                                            .bg(theme.chart_3.opacity(0.16))
+                                                            .text_size(text::BADGE)
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(theme.chart_3)
+                                                            .child(badge),
                                                     )
                                                 })
                                                 .when_some(ex.protocol_tag.clone(), |r, proto| {
@@ -3118,13 +3245,53 @@ impl CaptureView {
             .iter()
             .find(|other| other.id != ex.id)
             .map(|other| other.id);
+        let plugins_snap = self.stores.settings.read(cx).snapshot.plugins.clone();
+        let sse_plugin_enabled = plugins_snap.is_enabled(PLUGIN_SSE);
+        let jwt_plugin_enabled = plugins_snap.is_enabled(PLUGIN_JWT);
+        let graphql_plugin_enabled = plugins_snap.is_enabled(PLUGIN_GRAPHQL);
+        let toolbox_plugin_enabled = plugins_snap.is_enabled(PLUGIN_TOOLBOX);
+
         let has_rewrite_diff =
             ex.original_request_body.is_some() || ex.original_response_body.is_some();
         let has_resp_diff = ex.original_response_body.is_some();
         let grpc_status = extract_grpc_status(&[&ex.response_headers, &ex.response_trailers]);
-        let llm_transcript = parse_llm_sse_transcript(ex);
-        let show_frames_tab = ex.is_stream() || llm_transcript.is_some();
+        let is_sse = is_sse_exchange(ex);
+        let is_ws = ex.stream_kind == StreamKind::WebSocket;
+        let sse_parsed = if sse_plugin_enabled && is_sse {
+            parse_sse_exchange(ex)
+        } else {
+            None
+        };
+        let llm_transcript = if sse_plugin_enabled && is_sse {
+            parse_llm_sse_transcript(ex)
+        } else {
+            None
+        };
+        let show_frames_tab = is_ws || (sse_plugin_enabled && (is_sse || sse_parsed.is_some()));
+        let jwt_findings = if jwt_plugin_enabled {
+            extract_jwts_from_exchange(ex)
+        } else {
+            Vec::new()
+        };
+        let show_jwt_tab = !jwt_findings.is_empty();
+        let graphql_parsed = if graphql_plugin_enabled {
+            parse_graphql_exchange(ex)
+        } else {
+            None
+        };
+        let show_graphql_tab = graphql_parsed.is_some();
+        let gql_header_label = if graphql_plugin_enabled {
+            graphql_parsed
+                .as_ref()
+                .and_then(|g| g.operation_name.clone())
+                .or_else(|| ex.graphql_operation())
+                .or_else(|| graphql_parsed.as_ref().map(|g| g.operation_type.clone()))
+        } else {
+            None
+        };
+        let ext_plugin_badge = external_plugin_badge(ex);
         let show_strip = ex.protocol_tag.is_some()
+            || ext_plugin_badge.is_some()
             || !ex.matched_rules.is_empty()
             || has_rewrite_diff
             || grpc_status.as_ref().is_some_and(|g| g.message.is_some());
@@ -3220,7 +3387,7 @@ impl CaptureView {
                                 .child(format!("gRPC {} {}", grpc.code, grpc.name)),
                         )
                     })
-                    .when(ex.stream_kind != StreamKind::None, |r| {
+                    .when(is_ws || (is_sse && sse_plugin_enabled), |r| {
                         r.child(
                             div()
                                 .flex_none()
@@ -3231,10 +3398,24 @@ impl CaptureView {
                                 .text_size(text::BADGE)
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(theme.primary)
-                                .child(ex.stream_kind.label()),
+                                .child(if is_ws { "WS" } else { "SSE" }),
                         )
                     })
-                    .when_some(ex.graphql_operation(), |r, op| {
+                    .when(show_jwt_tab, |r| {
+                        r.child(
+                            div()
+                                .flex_none()
+                                .px_1p5()
+                                .py(px(2.))
+                                .rounded(radius::BADGE)
+                                .bg(theme.chart_1.opacity(badge_alpha))
+                                .text_size(text::BADGE)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.chart_1)
+                                .child("JWT"),
+                        )
+                    })
+                    .when_some(gql_header_label, |r, op| {
                         r.child(
                             div()
                                 .flex_none()
@@ -3246,6 +3427,20 @@ impl CaptureView {
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(theme.warning)
                                 .child(format!("GQL {op}")),
+                        )
+                    })
+                    .when_some(ext_plugin_badge.clone(), |r, badge| {
+                        r.child(
+                            div()
+                                .flex_none()
+                                .px_1p5()
+                                .py(px(2.))
+                                .rounded(radius::BADGE)
+                                .bg(theme.chart_3.opacity(badge_alpha))
+                                .text_size(text::BADGE)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.chart_3)
+                                .child(badge),
                         )
                     })
                     .child(
@@ -3525,6 +3720,28 @@ impl CaptureView {
                     .flex_wrap()
                     .items_center()
                     .gap_1p5();
+                if let Some(badge) = ext_plugin_badge.as_deref() {
+                    let decoded_ty = ex
+                        .decoded_response_type
+                        .as_deref()
+                        .or(ex.decoded_request_type.as_deref());
+                    let label = match decoded_ty {
+                        Some(ty) if !ty.is_empty() => format!("{badge} · {ty}"),
+                        _ => badge.to_owned(),
+                    };
+                    left_items = left_items.child(
+                        div()
+                            .flex_none()
+                            .px_1p5()
+                            .py(px(1.))
+                            .rounded(radius::BADGE)
+                            .bg(theme.chart_3.opacity(badge_alpha))
+                            .text_size(text::BADGE)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.chart_3)
+                            .child(label),
+                    );
+                }
                 if let Some(proto) = ex.protocol_tag.as_deref() {
                     let proto_text = match ex
                         .decoded_response_type
@@ -3662,9 +3879,29 @@ impl CaptureView {
             format!("{} ({headers_count})", t(locale, Text::HeadersTab)),
         )];
         if show_frames_tab {
+            let tab_label = if is_sse {
+                let count = sse_parsed
+                    .as_ref()
+                    .map(|(evs, _)| evs.len())
+                    .unwrap_or(ex.frames.len());
+                format!("{} ({count})", t(locale, Text::SseEventsTab))
+            } else {
+                format!("{} ({})", t(locale, Text::FramesTab), ex.frames.len())
+            };
+            inspector_tabs.push((InspectorTab::Frames, tab_label));
+        }
+        if show_jwt_tab {
+            let label = if jwt_findings.len() > 1 {
+                format!("{} ({})", t(locale, Text::JwtTab), jwt_findings.len())
+            } else {
+                t(locale, Text::JwtTab).to_owned()
+            };
+            inspector_tabs.push((InspectorTab::Jwt, label));
+        }
+        if show_graphql_tab {
             inspector_tabs.push((
-                InspectorTab::Frames,
-                format!("{} ({})", t(locale, Text::FramesTab), ex.frames.len()),
+                InspectorTab::GraphQl,
+                t(locale, Text::GraphQlTab).to_owned(),
             ));
         }
         inspector_tabs.push((
@@ -3688,10 +3925,11 @@ impl CaptureView {
                 t(locale, Text::CompareAction).to_owned(),
             ));
         }
-        let active_itab = if self.inspector_tab == InspectorTab::Frames && !show_frames_tab {
-            InspectorTab::Headers
-        } else {
-            self.inspector_tab
+        let active_itab = match self.inspector_tab {
+            InspectorTab::Frames if !show_frames_tab => InspectorTab::ResponseBody,
+            InspectorTab::Jwt if !show_jwt_tab => InspectorTab::Headers,
+            InspectorTab::GraphQl if !show_graphql_tab => InspectorTab::Headers,
+            other => other,
         };
 
         let mut tab_bar = row()
@@ -3857,8 +4095,25 @@ impl CaptureView {
                     .into_any_element()
             }
             InspectorTab::Frames => self
-                .render_stream_inspector(ex, llm_transcript.as_ref(), locale, cx)
+                .render_stream_inspector(
+                    ex,
+                    sse_parsed.as_ref(),
+                    llm_transcript.as_ref(),
+                    locale,
+                    cx,
+                )
                 .into_any_element(),
+            InspectorTab::Jwt => self
+                .render_jwt_inspector(&jwt_findings, toolbox_plugin_enabled, locale, cx)
+                .into_any_element(),
+            InspectorTab::GraphQl => {
+                if let Some(gql) = graphql_parsed.as_ref() {
+                    self.render_graphql_inspector(gql, locale, cx)
+                        .into_any_element()
+                } else {
+                    muted(t(locale, Text::Empty), cx).into_any_element()
+                }
+            }
             InspectorTab::ResponseBody => {
                 let raw_body = ex.formatted_response_body();
                 let body = if self.privacy_mode {
@@ -3888,10 +4143,22 @@ impl CaptureView {
                     Some(Arc::new(Image::from_bytes(fmt, bytes_vec)))
                 });
                 let show_diff = self.show_rewrite_diff && orig_resp.is_some();
+                let resp_ext_attr = ext_plugin_badge
+                    .as_ref()
+                    .filter(|_| ex.decoded_response_body.is_some())
+                    .map(|badge| (badge.clone(), ex.decoded_response_type.clone()));
                 column()
                     .w_full()
                     .min_w_0()
                     .gap_3()
+                    .when_some(resp_ext_attr, |col, (badge, dec_ty)| {
+                        col.child(render_external_plugin_decode_banner(
+                            &badge,
+                            dec_ty.as_deref(),
+                            locale,
+                            cx,
+                        ))
+                    })
                     .when_some(image_preview, |col, image| {
                         col.child(
                             div()
@@ -3945,10 +4212,22 @@ impl CaptureView {
                     .to_owned();
                 let form_fields = parse_form_fields(&content_type, &ex.request_body);
                 let show_diff = self.show_rewrite_diff && orig_req.is_some();
+                let req_ext_attr = ext_plugin_badge
+                    .as_ref()
+                    .filter(|_| ex.decoded_request_body.is_some())
+                    .map(|badge| (badge.clone(), ex.decoded_request_type.clone()));
                 column()
                     .w_full()
                     .min_w_0()
                     .gap_3()
+                    .when_some(req_ext_attr, |col, (badge, dec_ty)| {
+                        col.child(render_external_plugin_decode_banner(
+                            &badge,
+                            dec_ty.as_deref(),
+                            locale,
+                            cx,
+                        ))
+                    })
                     .when_some(form_fields, |col, pairs| {
                         col.child(render_kv_table(
                             "kv-form-fields",
@@ -5520,22 +5799,51 @@ impl CaptureView {
     fn render_stream_inspector(
         &self,
         ex: &CapturedExchange,
+        sse_parsed: Option<&(Vec<SseEvent>, SseSummary)>,
         llm_transcript: Option<&LlmTranscript>,
         locale: Locale,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme().clone();
+        let is_sse = is_sse_exchange(ex) || sse_parsed.is_some();
         let total_frame_bytes: u64 = ex.frames.iter().map(|f| f.bytes as u64).sum();
-        let stream_label = match ex.stream_kind {
-            StreamKind::Sse => "SSE",
-            StreamKind::WebSocket => "WebSocket",
-            StreamKind::None => "Stream",
+        let stream_label = if is_sse {
+            "SSE"
+        } else if ex.stream_kind == StreamKind::WebSocket {
+            "WebSocket"
+        } else {
+            "Stream"
         };
         let duration_ms = ex
             .frames
             .last()
             .map(|f| f.offset_ms)
             .unwrap_or(ex.elapsed_ms);
+
+        let has_ai_transcript =
+            llm_transcript.is_some() || sse_parsed.is_some_and(|(_, s)| s.ai_transcript.is_some());
+
+        let summary_text = if let Some((events, summary)) = sse_parsed {
+            let mut parts = vec![format!("{} events", events.len())];
+            if !summary.event_types.is_empty() {
+                parts.push(summary.event_types.join(", "));
+            }
+            if summary.has_done_marker {
+                parts.push("[DONE]".to_owned());
+            }
+            if total_frame_bytes > 0 {
+                parts.push(bytes(total_frame_bytes));
+            }
+            parts.push(format!("{duration_ms} ms"));
+            parts.join(" · ")
+        } else {
+            format!(
+                "{} frames · {} · {} ms",
+                ex.frames.len(),
+                bytes(total_frame_bytes),
+                duration_ms
+            )
+        };
 
         let header = row()
             .w_full()
@@ -5559,22 +5867,30 @@ impl CaptureView {
                             .child(stream_label),
                     )
                     .child(
-                        data_text(
-                            format!(
-                                "{} frames · {} · {} ms",
-                                ex.frames.len(),
-                                bytes(total_frame_bytes),
-                                duration_ms
-                            ),
-                            cx,
-                        )
-                        .text_size(text::CAPTION)
-                        .text_color(theme.muted_foreground),
+                        data_text(summary_text, cx)
+                            .text_size(text::CAPTION)
+                            .text_color(theme.muted_foreground),
                     ),
             )
-            .when(llm_transcript.is_some(), |r| {
+            .when(has_ai_transcript, |r| {
                 r.child(
                     segment_group(cx)
+                        .child(
+                            segment_tab(
+                                "stream-mode-timeline",
+                                if is_sse {
+                                    t(locale, Text::SseEventsTab)
+                                } else {
+                                    t(locale, Text::FramesTimelineTab)
+                                },
+                                !self.sse_llm_view,
+                                cx,
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.sse_llm_view = false;
+                                cx.notify();
+                            })),
+                        )
                         .child(
                             segment_tab(
                                 "stream-mode-llm",
@@ -5586,24 +5902,20 @@ impl CaptureView {
                                 view.sse_llm_view = true;
                                 cx.notify();
                             })),
-                        )
-                        .child(
-                            segment_tab(
-                                "stream-mode-timeline",
-                                t(locale, Text::FramesTimelineTab),
-                                !self.sse_llm_view,
-                                cx,
-                            )
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.sse_llm_view = false;
-                                cx.notify();
-                            })),
                         ),
                 )
             });
 
-        let content = if let (Some(transcript), true) = (llm_transcript, self.sse_llm_view) {
-            render_llm_transcript(transcript, locale, cx)
+        let content = if self.sse_llm_view && has_ai_transcript {
+            if let Some(transcript) = llm_transcript {
+                render_llm_transcript(transcript, locale, cx)
+            } else if let Some((_, summary)) = sse_parsed {
+                render_sse_ai_summary(summary, locale, cx)
+            } else {
+                self.render_frames_timeline(ex, locale, cx)
+            }
+        } else if let Some((events, _)) = sse_parsed.filter(|(evs, _)| !evs.is_empty()) {
+            self.render_sse_events_timeline(events, locale, cx)
         } else {
             self.render_frames_timeline(ex, locale, cx)
         };
@@ -5614,6 +5926,640 @@ impl CaptureView {
             .gap_3()
             .child(header)
             .child(content)
+    }
+
+    fn render_sse_events_timeline(
+        &self,
+        events: &[SseEvent],
+        locale: Locale,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = cx.theme().clone();
+        let dark = theme.mode.is_dark();
+        let badge_alpha = if dark { 0.22 } else { 0.14 };
+
+        let mut list = column()
+            .gap_0()
+            .w_full()
+            .min_w_0()
+            .rounded(radius::PANEL)
+            .border_1()
+            .border_color(theme.border)
+            .overflow_hidden();
+
+        list = list.child(
+            row()
+                .w_full()
+                .h(height::TABLE_HEADER)
+                .px_3()
+                .gap_2p5()
+                .items_center()
+                .bg(theme.muted.opacity(0.6))
+                .border_b_1()
+                .border_color(theme.border)
+                .text_size(text::CAPTION)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .child(div().w(px(36.)).flex_none().child("#"))
+                .child(div().w(px(120.)).flex_none().child(match locale {
+                    Locale::ZhCn => "事件",
+                    Locale::En => "Event",
+                }))
+                .child(div().w(px(88.)).flex_none().child("ID"))
+                .child(div().flex_1().min_w_0().child("Data"))
+                .child(div().w(px(28.)).flex_none()),
+        );
+
+        let last_idx = events.len().saturating_sub(1);
+        for (idx, ev) in events.iter().enumerate() {
+            let seq = ev.index as u64;
+            let expanded = self.expanded_frame_seq == Some(seq);
+            let display_data = ev.data_json.as_deref().unwrap_or(&ev.data);
+            let copy_payload = display_data.to_owned();
+            let ev_type = ev
+                .event
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("message");
+            let is_done = ev.data.trim() == "[DONE]";
+            let ev_color = if is_done {
+                theme.success
+            } else if ev.data_json.is_some() {
+                theme.primary
+            } else {
+                theme.warning
+            };
+            let preview = if expanded {
+                display_data.to_owned()
+            } else {
+                frame_payload_preview(&ev.data, 150)
+            };
+            let row_bg = if expanded {
+                theme.accent.opacity(0.65)
+            } else if idx % 2 == 1 {
+                theme.muted.opacity(0.22)
+            } else {
+                theme.transparent
+            };
+
+            list = list.child(
+                row()
+                    .id(("sse-event-row", idx))
+                    .w_full()
+                    .min_w_0()
+                    .px_3()
+                    .py_2()
+                    .gap_2p5()
+                    .when(expanded, |r| r.items_start())
+                    .when(!expanded, |r| r.items_center())
+                    .bg(row_bg)
+                    .when(idx < last_idx, |r| {
+                        r.border_b_1().border_color(theme.border.opacity(0.45))
+                    })
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(if expanded {
+                            theme.accent.opacity(0.75)
+                        } else {
+                            theme.list_hover
+                        })
+                    })
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.expanded_frame_seq = if view.expanded_frame_seq == Some(seq) {
+                            None
+                        } else {
+                            Some(seq)
+                        };
+                        cx.notify();
+                    }))
+                    .child(
+                        data_text(format!("#{}", ev.index), cx)
+                            .w(px(36.))
+                            .flex_none()
+                            .text_size(text::CAPTION)
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        row()
+                            .w(px(120.))
+                            .flex_none()
+                            .gap_1()
+                            .items_center()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded(radius::BADGE)
+                                    .bg(ev_color.opacity(badge_alpha))
+                                    .text_size(text::BADGE)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ev_color)
+                                    .truncate()
+                                    .child(ev_type.to_owned()),
+                            ),
+                    )
+                    .child(div().w(px(88.)).flex_none().overflow_hidden().child(
+                        if let Some(id) = ev.id.as_deref() {
+                            data_text(id.to_owned(), cx)
+                                .text_size(text::CAPTION)
+                                .text_color(theme.foreground.opacity(0.85))
+                                .truncate()
+                        } else {
+                            data_text("—", cx)
+                                .text_size(text::CAPTION)
+                                .text_color(theme.muted_foreground.opacity(0.5))
+                        },
+                    ))
+                    .child(
+                        column().flex_1().min_w_0().gap_1().child(
+                            row()
+                                .w_full()
+                                .min_w_0()
+                                .gap_1p5()
+                                .items_start()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(text::COMPACT)
+                                        .font_family(theme.mono_font_family.clone())
+                                        .text_color(theme.foreground)
+                                        .when(!expanded, |d| d.whitespace_nowrap().truncate())
+                                        .child(preview),
+                                )
+                                .when(ev.data_json.is_some() && !expanded, |r| {
+                                    r.child(
+                                        div()
+                                            .flex_none()
+                                            .px_1()
+                                            .py(px(1.))
+                                            .rounded(radius::BADGE)
+                                            .bg(theme.muted)
+                                            .text_size(text::BADGE)
+                                            .text_color(theme.muted_foreground)
+                                            .child("JSON"),
+                                    )
+                                })
+                                .when_some(ev.retry_ms, |r, ms| {
+                                    r.child(
+                                        data_text(format!("retry {ms}ms"), cx)
+                                            .flex_none()
+                                            .px_1()
+                                            .py(px(1.))
+                                            .rounded(radius::BADGE)
+                                            .bg(theme.chart_2.opacity(badge_alpha))
+                                            .text_size(text::BADGE)
+                                            .text_color(theme.chart_2),
+                                    )
+                                }),
+                        ),
+                    )
+                    .child(
+                        Button::new(("sse-event-copy", idx))
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Copy)
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    copy_payload.clone(),
+                                ));
+                            }),
+                    ),
+            );
+        }
+        list
+    }
+
+    fn render_jwt_inspector(
+        &self,
+        findings: &[JwtFinding],
+        toolbox_enabled: bool,
+        locale: Locale,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = cx.theme().clone();
+        let dark = theme.mode.is_dark();
+        let badge_alpha = if dark { 0.22 } else { 0.14 };
+
+        let mut container = column().w_full().min_w_0().gap_4();
+        for (idx, finding) in findings.iter().enumerate() {
+            let dec = &finding.decoded;
+            let raw_copy = dec.raw_token.clone();
+            let raw_toolbox = dec.raw_token.clone();
+            let header_copy = dec.header_json.clone();
+            let payload_copy = dec.payload_json.clone();
+            let stores_toolbox = self.stores.clone();
+            let stores_copy = self.stores.clone();
+
+            let (exp_label, exp_color) = match dec.is_expired {
+                Some(false) => (t(locale, Text::JwtValidBadge), theme.success),
+                Some(true) => (t(locale, Text::JwtExpiredBadge), theme.danger),
+                None => (t(locale, Text::JwtNoExpiryBadge), theme.muted_foreground),
+            };
+
+            let mut meta_pills = row()
+                .flex_1()
+                .min_w_0()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .py(px(2.))
+                        .rounded(radius::BADGE)
+                        .bg(theme.chart_1.opacity(badge_alpha))
+                        .text_size(text::CAPTION)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.chart_1)
+                        .child(finding.source.clone()),
+                )
+                .child(
+                    data_text(dec.algorithm.clone(), cx)
+                        .flex_none()
+                        .px_2()
+                        .py(px(2.))
+                        .rounded(radius::BADGE)
+                        .bg(theme.muted)
+                        .text_size(text::CAPTION)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.foreground),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .py(px(2.))
+                        .rounded(radius::BADGE)
+                        .bg(exp_color.opacity(badge_alpha))
+                        .text_size(text::CAPTION)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(exp_color)
+                        .child(exp_label),
+                );
+
+            if let Some(iat) = dec.issued_at {
+                meta_pills = meta_pills.child(
+                    data_text(format!("iat: {}", format_unix_iso_utc(iat)), cx)
+                        .flex_none()
+                        .text_size(text::CAPTION)
+                        .text_color(theme.muted_foreground),
+                );
+            }
+            if let Some(exp) = dec.expires_at {
+                meta_pills = meta_pills.child(
+                    data_text(format!("exp: {}", format_unix_iso_utc(exp)), cx)
+                        .flex_none()
+                        .text_size(text::CAPTION)
+                        .text_color(exp_color),
+                );
+            }
+
+            let json_panel = |panel_id: (&'static str, usize),
+                              title: &str,
+                              accent: Hsla,
+                              content: &str,
+                              copy_val: String| {
+                let mut lines_box = column()
+                    .flex_1()
+                    .gap_0()
+                    .w_full()
+                    .min_w_0()
+                    .p_3()
+                    .rounded(radius::PANEL)
+                    .bg(theme.muted.opacity(0.38))
+                    .border_1()
+                    .border_color(theme.border)
+                    .overflow_hidden();
+                for line in content.lines() {
+                    lines_box = lines_box.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(text::COMPACT)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.foreground)
+                            .child(if line.is_empty() {
+                                " ".to_owned()
+                            } else {
+                                line.to_owned()
+                            }),
+                    );
+                }
+                column()
+                    .w_full()
+                    .h_full()
+                    .min_w_0()
+                    .gap_1p5()
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_size(text::CAPTION)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(accent)
+                                    .child(title.to_owned()),
+                            )
+                            .child(
+                                Button::new(panel_id)
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(IconName::Copy)
+                                    .label(t(locale, Text::Copy))
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy_val.clone(),
+                                        ));
+                                    }),
+                            ),
+                    )
+                    .child(lines_box)
+            };
+
+            container = container.child(
+                column()
+                    .w_full()
+                    .min_w_0()
+                    .p_3p5()
+                    .gap_3()
+                    .rounded(radius::CARD)
+                    .bg(theme.group_box)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        row()
+                            .w_full()
+                            .min_w_0()
+                            .justify_between()
+                            .items_center()
+                            .gap_2()
+                            .child(meta_pills)
+                            .child(
+                                row()
+                                    .flex_none()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(
+                                        Button::new(("jwt-copy-raw", idx))
+                                            .xsmall()
+                                            .ghost()
+                                            .rounded(radius::CONTROL)
+                                            .icon(IconName::Copy)
+                                            .label(t(locale, Text::Copy))
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    raw_copy.clone(),
+                                                ));
+                                                stores_copy.push_success_toast(
+                                                    "Copied raw JWT token.",
+                                                    cx,
+                                                );
+                                            }),
+                                    )
+                                    .when(toolbox_enabled, |r| {
+                                        r.child(
+                                            Button::new(("jwt-open-toolbox", idx))
+                                                .xsmall()
+                                                .primary()
+                                                .rounded(radius::CONTROL)
+                                                .icon(IconName::Command)
+                                                .label(t(locale, Text::OpenInToolbox))
+                                                .on_click(move |_, _, cx| {
+                                                    stores_toolbox
+                                                        .open_toolbox_jwt(raw_toolbox.clone(), cx);
+                                                }),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .grid()
+                            .grid_cols(2)
+                            .gap_3()
+                            .child(json_panel(
+                                ("jwt-copy-hdr", idx),
+                                t(locale, Text::JwtHeaderSection),
+                                theme.chart_2,
+                                &dec.header_json,
+                                header_copy,
+                            ))
+                            .child(json_panel(
+                                ("jwt-copy-pay", idx),
+                                t(locale, Text::JwtPayloadSection),
+                                theme.primary,
+                                &dec.payload_json,
+                                payload_copy,
+                            )),
+                    ),
+            );
+        }
+        container
+    }
+
+    fn render_graphql_inspector(
+        &self,
+        gql: &GraphQlParsed,
+        locale: Locale,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = cx.theme().clone();
+        let dark = theme.mode.is_dark();
+        let badge_alpha = if dark { 0.22 } else { 0.14 };
+        let op_type_upper = gql.operation_type.to_ascii_uppercase();
+        let op_color = match gql.operation_type.to_ascii_lowercase().as_str() {
+            "mutation" => theme.warning,
+            "subscription" => theme.chart_2,
+            _ => theme.primary,
+        };
+        let query_copy = gql.formatted_query.clone();
+
+        let mut fields_row = row().w_full().flex_wrap().items_center().gap_1p5();
+        for field in &gql.fields {
+            fields_row = fields_row.child(
+                data_text(field.clone(), cx)
+                    .flex_none()
+                    .px_2()
+                    .py(px(2.))
+                    .rounded(radius::BADGE)
+                    .bg(theme.muted)
+                    .border_1()
+                    .border_color(theme.border.opacity(0.75))
+                    .text_size(text::CAPTION)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.foreground),
+            );
+        }
+
+        let summary_card = column()
+            .w_full()
+            .min_w_0()
+            .p_3p5()
+            .gap_2p5()
+            .rounded(radius::PANEL)
+            .bg(theme.muted.opacity(0.35))
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_none()
+                            .px_2()
+                            .py(px(2.))
+                            .rounded(radius::BADGE)
+                            .bg(op_color.opacity(badge_alpha))
+                            .text_size(text::CAPTION)
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(op_color)
+                            .child(op_type_upper),
+                    )
+                    .child(
+                        div()
+                            .text_size(text::BODY)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(
+                                gql.operation_name
+                                    .clone()
+                                    .unwrap_or_else(|| "(anonymous)".to_owned()),
+                            ),
+                    ),
+            )
+            .when(!gql.fields.is_empty(), |col| {
+                col.child(
+                    column()
+                        .w_full()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(text::CAPTION)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.muted_foreground)
+                                .child(t(locale, Text::GraphQlFieldsSection)),
+                        )
+                        .child(fields_row),
+                )
+            });
+
+        let mut query_lines = column()
+            .gap_0()
+            .w_full()
+            .min_w_0()
+            .rounded(radius::PANEL)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.muted.opacity(0.32))
+            .overflow_hidden();
+        for (idx, line) in gql.formatted_query.lines().enumerate() {
+            query_lines = query_lines.child(
+                row()
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .w(px(36.))
+                            .flex_none()
+                            .px_2()
+                            .py(px(2.))
+                            .border_r_1()
+                            .border_color(theme.border.opacity(0.45))
+                            .text_right()
+                            .text_size(text::CAPTION)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground.opacity(0.7))
+                            .child((idx + 1).to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_3()
+                            .py(px(2.))
+                            .text_size(text::COMPACT)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.foreground)
+                            .child(if line.is_empty() {
+                                " ".to_owned()
+                            } else {
+                                line.to_owned()
+                            }),
+                    ),
+            );
+        }
+
+        let query_section = column()
+            .w_full()
+            .min_w_0()
+            .gap_1p5()
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(text::COMPACT)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(t(locale, Text::GraphQlQuerySection)),
+                    )
+                    .child(
+                        Button::new("gql-copy-query")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Copy)
+                            .label(t(locale, Text::Copy))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    query_copy.clone(),
+                                ));
+                            }),
+                    ),
+            )
+            .child(query_lines);
+
+        let mut out = column()
+            .w_full()
+            .min_w_0()
+            .gap_4()
+            .child(summary_card)
+            .child(query_section);
+
+        if let Some(vars) = gql.variables_json.as_deref() {
+            out = out.child(
+                column()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_size(text::COMPACT)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(t(locale, Text::GraphQlVariablesSection)),
+                    )
+                    .child(self.render_body_viewer(
+                        "gql-variables",
+                        "application/json",
+                        vars.len(),
+                        vars,
+                        locale,
+                        cx,
+                    )),
+            );
+        }
+
+        out
     }
 
     fn render_frames_timeline(
@@ -5709,7 +6655,8 @@ impl CaptureView {
                     .px_3()
                     .py_2()
                     .gap_2p5()
-                    .items_start()
+                    .when(expanded, |r| r.items_start())
+                    .when(!expanded, |r| r.items_center())
                     .bg(row_bg)
                     .when(idx < last_idx, |r| {
                         r.border_b_1().border_color(theme.border.opacity(0.45))
@@ -5806,6 +6753,174 @@ impl CaptureView {
         }
         list
     }
+}
+
+fn render_external_plugin_decode_banner(
+    badge: &str,
+    decoded_type: Option<&str>,
+    locale: Locale,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let dark = theme.mode.is_dark();
+    let badge_alpha = if dark { 0.22 } else { 0.14 };
+    let is_zh = matches!(locale, Locale::ZhCn);
+    row()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .rounded(radius::CONTROL)
+        .bg(theme.chart_3.opacity(if dark { 0.12 } else { 0.08 }))
+        .border_1()
+        .border_color(theme.chart_3.opacity(0.35))
+        .child(
+            div()
+                .flex_none()
+                .px_1p5()
+                .py(px(1.))
+                .rounded(radius::BADGE)
+                .bg(theme.chart_3.opacity(badge_alpha))
+                .text_size(text::BADGE)
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme.chart_3)
+                .child(badge.to_owned()),
+        )
+        .when_some(decoded_type.filter(|s| !s.is_empty()), |r, ty| {
+            r.child(
+                data_text(ty.to_owned(), cx)
+                    .flex_none()
+                    .px_1p5()
+                    .py(px(1.))
+                    .rounded(radius::BADGE)
+                    .bg(theme.muted)
+                    .text_size(text::BADGE)
+                    .text_color(theme.foreground),
+            )
+        })
+        .child(
+            muted(
+                if is_zh {
+                    "由自定义外部插件通过 decode_payload 钩子解码"
+                } else {
+                    "Decoded by custom external plugin via decode_payload hook"
+                },
+                cx,
+            )
+            .flex_1()
+            .min_w_0()
+            .text_size(text::CAPTION)
+            .truncate(),
+        )
+}
+
+fn render_sse_ai_summary(summary: &SseSummary, locale: Locale, cx: &App) -> Div {
+    let theme = cx.theme();
+    let dark = theme.mode.is_dark();
+    let badge_alpha = if dark { 0.22 } else { 0.14 };
+    let transcript = summary.ai_transcript.clone().unwrap_or_default();
+    let copy_val = transcript.clone();
+    column()
+        .w_full()
+        .min_w_0()
+        .gap_3()
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded(radius::PANEL)
+                .bg(theme.muted.opacity(0.45))
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .when_some(summary.ai_provider.clone(), |r, provider| {
+                            r.child(
+                                div()
+                                    .px_2()
+                                    .py(px(2.))
+                                    .rounded(radius::BADGE)
+                                    .bg(theme.chart_2.opacity(badge_alpha))
+                                    .text_size(text::BADGE)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme.chart_2)
+                                    .child(provider),
+                            )
+                        })
+                        .when_some(summary.ai_model.clone(), |r, model| {
+                            r.child(
+                                data_text(model, cx)
+                                    .px_2()
+                                    .py(px(2.))
+                                    .rounded(radius::BADGE)
+                                    .bg(theme.muted)
+                                    .text_size(text::CAPTION)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground),
+                            )
+                        })
+                        .when_some(summary.ai_usage.clone(), |r, usage| {
+                            r.child(
+                                data_text(usage, cx)
+                                    .px_2()
+                                    .py(px(2.))
+                                    .rounded(radius::BADGE)
+                                    .bg(theme.primary.opacity(badge_alpha))
+                                    .text_size(text::BADGE)
+                                    .text_color(theme.primary),
+                            )
+                        }),
+                )
+                .when(!copy_val.is_empty(), |r| {
+                    r.child(
+                        Button::new("sse-ai-summary-copy")
+                            .small()
+                            .ghost()
+                            .h(height::CONTROL_SM)
+                            .rounded(radius::CONTROL)
+                            .icon(IconName::Copy)
+                            .label(t(locale, Text::CopyBody))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_val.clone()));
+                            }),
+                    )
+                }),
+        )
+        .child(
+            column()
+                .w_full()
+                .min_w_0()
+                .gap_1p5()
+                .p_3p5()
+                .rounded(radius::PANEL)
+                .bg(theme.group_box)
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .text_size(text::CAPTION)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.primary)
+                        .child(t(locale, Text::LlmAssistantLabel)),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(text::BODY)
+                        .text_color(theme.foreground)
+                        .child(transcript),
+                ),
+        )
 }
 
 fn render_llm_transcript(transcript: &LlmTranscript, locale: Locale, cx: &App) -> Div {

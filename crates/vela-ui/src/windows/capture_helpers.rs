@@ -132,6 +132,34 @@ pub struct LlmTranscript {
     pub chunk_count: usize,
 }
 
+/// Returns true when the exchange is an SSE (`text/event-stream`) stream.
+pub fn is_sse_exchange(ex: &CapturedExchange) -> bool {
+    ex.stream_kind == StreamKind::Sse
+        || ex.response_headers.iter().any(|h| {
+            h.name.eq_ignore_ascii_case("content-type")
+                && h.value.to_ascii_lowercase().contains("text/event-stream")
+        })
+}
+
+/// Returns true when the exchange contains at least one decodable JWT.
+pub fn exchange_has_jwt(ex: &CapturedExchange) -> bool {
+    !vela_domain::extract_jwts_from_exchange(ex).is_empty()
+}
+
+/// Returns the display badge for a custom external plugin that decoded this exchange.
+pub fn external_plugin_badge(ex: &CapturedExchange) -> Option<String> {
+    if !ex.is_decoded_by_external_plugin() {
+        return None;
+    }
+    let name = ex
+        .decoded_by
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or(ex.decoded_by_id.as_deref().filter(|s| !s.trim().is_empty()))
+        .unwrap_or("Custom");
+    Some(format!("Plugin · {name}"))
+}
+
 /// Steps keyboard selection up/down across filtered exchange IDs.
 pub fn step_selection(ids: &[u64], current: Option<u64>, delta: isize) -> Option<(usize, u64)> {
     if ids.is_empty() {
@@ -1895,5 +1923,26 @@ mod tests {
         by_status.toggle(CaptureSortColumn::Status);
         sort_exchanges(&mut rows, by_status);
         assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![2, 1]);
+    }
+
+    #[test]
+    fn plugin_attribution_and_sse_detection_helpers() {
+        let mut ex = CapturedExchange {
+            stream_kind: StreamKind::None,
+            response_headers: vec![CaptureHeader {
+                name: "Content-Type".into(),
+                value: "text/event-stream; charset=utf-8".into(),
+            }],
+            ..CapturedExchange::default()
+        };
+        assert!(is_sse_exchange(&ex));
+        assert_eq!(external_plugin_badge(&ex), None);
+
+        ex.decoded_by = Some("MsgPack Decoder".into());
+        ex.decoded_by_id = Some("ext.msgpack".into());
+        assert_eq!(
+            external_plugin_badge(&ex).as_deref(),
+            Some("Plugin · MsgPack Decoder")
+        );
     }
 }

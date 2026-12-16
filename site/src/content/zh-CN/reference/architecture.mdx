@@ -24,14 +24,14 @@ Vela 采用多 Crate Rust 工作区设计，并在 CI 中通过 `scripts/check-b
 ```
 
 - **零重复逻辑**：桌面端通过 `RuntimeHandle` 发送命令并订阅 `tokio::sync::watch` 快照；CLI 经 `vela-ctl.sock` 路由到**同一个 `RuntimeHandle`**，行为完全一致。
-- **纯流量分析模式**：关闭 `vela.routing` 插件后，抓包代理自动将上游端口置为 `0`（直连目标上游）并跳过路由引擎启动，可独立作为轻量抓包调试器运行。
+- **常驻内置核心与可启停外部插件**：全部 9 款内置 Rust 插件均作为常驻核心模块编译于 `vela-plugin`/`vela-domain` 中，而外部 JSON-RPC 插件（`ext.*`）可在运行时独立启用、禁用与热重载。
 
 ## 工作区 Crate 划分
 
 | Crate | 层级 | 职责 |
 | --- | --- | --- |
-| `vela-domain` | 内核（无 UI） | 领域模型、抓包结构、YAML 规则定义、插件元信息、HAR/cURL 导出 |
-| `vela-plugin` | 内核（无 UI） | `PluginRegistry`、YAML 规则包引擎、纯 Rust `.proto` 编解码、外部 JSON-RPC 插件宿主 |
+| `vela-domain` | 内核（无 UI） | 领域模型、抓包结构、YAML 规则定义、插件元信息、纯 Rust SSE/JWT/GraphQL 解码与编解码工具箱算法、HAR/cURL 导出 |
+| `vela-plugin` | 内核（无 UI） | `PluginRegistry`（9 款内置 Rust 插件）、YAML 规则包引擎、纯 Rust `.proto` 编解码、多语言外部 JSON-RPC 插件宿主与脚手架生成器 |
 | `vela-config` | 内核（无 UI） | 原子化配置仓库、YAML 合并与覆写流水线、隔离数据目录 |
 | `vela-platform` | 内核（无 UI） | macOS / Windows 系统代理接管与恢复、忽略列表、网络环境探测 |
 | `vela-service` | 内核（无 UI） | 受管路由进程生命周期、特权 TUN 服务集成、内核更新 |

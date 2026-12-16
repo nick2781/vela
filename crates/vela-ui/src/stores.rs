@@ -128,6 +128,8 @@ pub struct ToastNotice {
 pub struct WorkspaceBridge {
     pub pending_page: Option<crate::Page>,
     pub pending_yaml_draft: Option<String>,
+    pub pending_toolbox_jwt: Option<String>,
+    pub pending_toolbox_url: Option<String>,
     pub pending_toasts: Vec<ToastNotice>,
 }
 
@@ -174,7 +176,8 @@ impl AppStores {
             traffic_history: cx
                 .new(|_| TrafficHistoryStore(runtime.traffic_history.borrow().clone())),
             settings: cx.new(|_| SettingsStore {
-                locale: preferred_locale(settings.desktop.language, locale),
+                locale: mock_locale_override(settings.mock)
+                    .unwrap_or_else(|| preferred_locale(settings.desktop.language, locale)),
                 snapshot: settings,
             }),
             egress: cx.new(|_| EgressStore::default()),
@@ -286,6 +289,22 @@ impl AppStores {
         self.bridge.update(cx, |bridge, cx| {
             bridge.pending_yaml_draft = Some(yaml);
             bridge.pending_page = Some(crate::Page::RewriteRules);
+            cx.notify();
+        });
+    }
+
+    pub fn open_toolbox_jwt(&self, token: String, cx: &mut App) {
+        self.bridge.update(cx, |bridge, cx| {
+            bridge.pending_toolbox_jwt = Some(token);
+            bridge.pending_page = Some(crate::Page::Tools);
+            cx.notify();
+        });
+    }
+
+    pub fn open_toolbox_url(&self, value: String, cx: &mut App) {
+        self.bridge.update(cx, |bridge, cx| {
+            bridge.pending_toolbox_url = Some(value);
+            bridge.pending_page = Some(crate::Page::Tools);
             cx.notify();
         });
     }
@@ -453,6 +472,22 @@ impl AppStores {
             }
         })
         .detach();
+    }
+}
+
+fn mock_locale_override(mock: bool) -> Option<Locale> {
+    if !mock {
+        return None;
+    }
+    match std::env::var("VELA_MOCK_LOCALE")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "en" | "english" => Some(Locale::En),
+        "zh" | "zh-cn" => Some(Locale::ZhCn),
+        _ => None,
     }
 }
 

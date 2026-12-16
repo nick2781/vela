@@ -24,14 +24,14 @@ Both the macOS desktop app (`vela-app` + `vela-ui`) and the headless CLI / MCP s
 ```
 
 - **Zero duplicated business logic**: Every operation exposed to the GUI (`RuntimeHandle` commands + `tokio::sync::watch` snapshots) is routed through the exact same `RuntimeHandle` when invoked over `vela-ctl.sock` by `vela-cli`.
-- **Pure Analyzer Mode**: Disabling `vela.routing` sets the capture proxy upstream port to `0` (direct forwarding) and skips routing engine startup, allowing Vela to operate purely as a local traffic debugger.
+- **Modular Core & Toggleable External Plugins**: All 9 built-in Rust plugins are always-on core modules compiled into `vela-plugin`/`vela-domain`, while external JSON-RPC plugins (`ext.*`) can be independently enabled, disabled, and hot-reloaded at runtime.
 
 ## Workspace Crates
 
 | Crate | Layer | Responsibility |
 | --- | --- | --- |
-| `vela-domain` | Core (UI-free) | Domain models, capture records, YAML rule types, plugin descriptors, HAR/cURL formatters |
-| `vela-plugin` | Core (UI-free) | `PluginRegistry`, YAML Rule Pack engine, pure-Rust `.proto` compiler/codec, external JSON-RPC host |
+| `vela-domain` | Core (UI-free) | Domain models, capture records, YAML rule types, plugin descriptors, pure-Rust SSE/JWT/GraphQL decoders & Codec Toolbox utilities, HAR/cURL formatters |
+| `vela-plugin` | Core (UI-free) | `PluginRegistry` (9 built-in Rust plugins), YAML Rule Pack engine, pure-Rust `.proto` compiler/codec, multi-language external JSON-RPC host & scaffold generator |
 | `vela-config` | Core (UI-free) | Atomic profile storage, YAML merge/override pipeline, isolated data directory management |
 | `vela-platform` | Core (UI-free) | macOS/Windows system proxy ownership & recovery, bypass management, network environment probing |
 | `vela-service` | Core (UI-free) | Managed routing sidecar lifecycle, privileged TUN service integration, core updates |

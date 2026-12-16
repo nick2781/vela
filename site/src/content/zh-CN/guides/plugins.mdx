@@ -1,44 +1,65 @@
 ---
 title: 插件体系与外部插件规范
-description: 了解 Vela 统一的内置与自定义插件模型，以及开发、安装和调试外部 JSON-RPC 插件必须遵循的完整规范。
+description: 了解 Vela 9 款常驻内置 Rust 插件、统一插件目录徽章，以及支持任意语言、可独立启停与热重载的外部 JSON-RPC 插件规范。
 ---
 
-Vela 中**一切能力皆插件**：官方内置能力（抓包、分流、探测、YAML 改写、Protobuf 解码）与用户安装的自定义插件采用完全一致的插件模型。开启或关闭某个插件，会同时控制其运行时流水线行为与对应的界面入口。
+Vela 中**一切能力皆插件**：**9 款零依赖内置 Rust 插件**（作为常驻核心模块直接编译内置于 Vela，**无需安装 Python 或 Node.js**）与用户安装的**自定义外部插件**（可独立启停与热重载）统一呈现在 **插件（Plugins）** 页面（支持 **`全部` | `内置` | `自定义`** 筛选）。
 
 ![Vela 插件页面](/assets/plugins-dark.png)
 
-## 内置插件
+## 9 款内置 Rust 插件（常驻核心模块）
 
-| 插件 ID | 能力说明 | 控制的界面入口 |
-| --- | --- | --- |
-| `vela.capture` | HTTPS / SSE / WS / gRPC MITM 抓包、断点、限速 | 核心抓包底座（`抓包`） |
-| `vela.routing` | 策略分流、系统代理、TUN、DNS 与配置管理 | `策略`、`规则`、`配置` |
-| `vela.diagnostics` | 出口 IP/ASN 审计、实时 DNS 流与端点可达性探测 | `探测` |
-| `vela.rules.yaml` | 声明式 YAML 规则包、JSON/Protobuf 补丁、Map Local 与 `delay_ms` | `改写` |
-| `vela.decoder.protobuf` | 纯 Rust `.proto` 编译、gRPC 与 HTTP+Protobuf 编解码 | `Protobuf 协议配置` 页签 |
+以下 9 款核心能力均以纯 Rust 编译内置在 Vela 中且常驻启用（不可关闭），在统一插件目录中展示简洁的 **`内置`（Built-in）** 单一徽章，并在卡片上直接标明所关联的界面插槽（UI Surfaces）：
+
+| 插件 ID | 名称 | 核心能力 | 对应的界面插槽 |
+| --- | --- | --- | --- |
+| `vela.capture` | 流量抓包与 MITM | 纯 Rust HTTP/1.1、HTTP/2、gRPC、SSE 与 WebSocket MITM 代理、断点与限速 | 核心 `抓包` 工作台 |
+| `vela.routing` | 策略分流引擎 | 规则 / 全局 / 直连分流、系统代理、TUN、DNS 与多配置管理 | `侧边栏 · 策略与规则`（`策略`、`规则`、`配置`） |
+| `vela.diagnostics` | 连通性诊断 | Proxy vs. Direct 出口 IP/ASN 审计、实时 DNS 流与端点可达性探测 | `侧边栏 · 探测` |
+| `vela.rules.yaml` | 声明式 YAML 规则包 | 请求/响应改写、RFC 7396 `json_patch`（JSON 与 Protobuf）、`map_local` 与 `delay_ms` | `侧边栏 · 改写` |
+| `vela.decoder.protobuf` | Protobuf / RPC 解码器 | 纯 Rust `.proto` 编译（`protox` + `prost-reflect`）、gRPC 与 HTTP+Protobuf 编解码 | `抓包 · Protobuf 与 gRPC`（`Protobuf 协议配置`） |
+| `vela.decoder.sse` | SSE 解码器 | 通用 `text/event-stream` 解析器，覆盖**所有** SSE 流（`event`、`id`、`retry`、多行 `data` 与 JSON 美化），检测 OpenAI / Anthropic / Gemini 分片时自动叠加 AI 对话聚合视图 | `抓包 · SSE 页签` |
+| `vela.decoder.jwt` | JWT 检视器 | 自动识别 `Authorization: Bearer`、`Cookie` 与 JSON 正文中的 JWT，解析 Header、Claims、`exp`/`iat`/`nbf` 过期状态，并支持一键 **在工具箱中打开** | `抓包 · JWT 页签` |
+| `vela.decoder.graphql` | GraphQL 检视器 | 识别 GraphQL 请求（含批量数组），提取操作类型、操作名、顶层字段、变量及格式化查询语句 | `抓包 · GraphQL 页签` |
+| `vela.tools.codec` | 编解码工具箱（Codec Toolbox） | 内置开发者工具工作台：URL 编解码与 Query 解析、Base64（标准 / URL-Safe）、JWT 解码校验与签发（`HS256`/`HS384`/`HS512`/`none`）、JSON 格式化/压缩/转义、时间戳（Unix ↔ ISO-8601 UTC）与 Hash/HMAC（SHA-256、SHA-512、HMAC-SHA256） | `侧边栏 · 工具箱` |
+
+### 统一插件目录与生命周期模型
+
+Vela 对内置核心模块与自定义外部插件采用清晰的职责边界：
+
+- **常驻内置核心模块**：9 款内置 Rust 插件始终处于激活状态（不显示关闭开关），确保侧边栏工作台（`工具箱`、`改写`、`探测`、`策略`）与抓包检视页签（`SSE`、`JWT`、`GraphQL`、`Protobuf`）开箱即用，零外部运行环境配置成本。
+- **可独立启停的自定义外部插件**：用户安装的外部 JSON-RPC 插件（`ext.*`）支持随时在界面或 CLI 中启用、禁用、单测、热重载与卸载，无需重启 Vela。
+- **清晰来源徽章**：内置 Rust 模块在卡片上仅展示单一的 **`内置`**（`Built-in`）徽章；用户安装的外部插件展示 **`自定义`**（`Custom`）徽章（官方外部插件展示 `官方`）并配备启停开关，支持按 **`全部` | `内置` | `自定义`** 一键过滤。
 
 ---
 
-## 官方外部插件（`plugins/`）
+## 用任意语言编写自定义外部插件
 
-Vela 仓库内置三款零依赖官方 Python 3 JSON-RPC 插件（位于 `plugins/` 目录）。在桌面端 **插件 → 自定义插件** 顶部的 **官方插件目录** 中点击即可一键安装，也可通过 `vela plugin install` 安装：
+当你需要解析团队私有二进制协议、自定义签名请求或注入业务调试头时，可通过 Vela 的进程隔离 **stdin/stdout JSON-RPC 2.0** 协议接入任意语言编写的外部插件 —— **Rust**、**Go**、**Node.js**、**Python**、**Shell** 或任意编译产物均可无缝接入。
 
-| 插件目录 | 插件 ID | 匹配 Content-Type | 结构化解码输出 |
+### 外部插件 Hook 在 Vela 界面中的呈现方式
+
+第三方外部插件（`ext.*`）无需自行绘制 UI 组件，只需通过 3 个 JSON-RPC Hook 返回结构化数据，Vela 会自动在统一的 **抓包（Capture）** 插槽中呈现结果：
+
+| JSON-RPC Hook | 执行时机 | 在 Vela 界面中的呈现效果 |
+| --- | --- | --- |
+| `decode_payload` | 捕获载荷命中 `content_types` 时 | 在 **抓包** 详情解码视图中展示结构化 JSON，并标注 `Plugin · <插件名>` 来源徽章。 |
+| `rewrite_request` | 请求转发给上游之前 | 实时改写 URL、请求头或正文，并在 **抓包** 列表与详情展示 `REQ` 徽章与 **Before / After** 差异对比。 |
+| `rewrite_response` | 收到上游响应、返回客户端之前 | 实时改写状态码、响应头或正文，并在 **抓包** 列表与详情展示 `RES` 徽章与 **Before / After** 差异对比。 |
+
+### 多语言外部插件 SDK 示例（`plugins/`）
+
+由于 SSE、JWT、GraphQL 与编解码工具箱现已全面升级为零依赖内置 Rust 插件，仓库中的 [`plugins/`](https://github.com/nick2781/vela/tree/main/plugins) 目录已重新定位为**多语言外部 JSON-RPC 插件 SDK 示例集**：
+
+| 示例目录 | 实现语言 | 插件 ID | 演示的 Hook |
 | --- | --- | --- | --- |
-| `plugins/llm-sse-decoder` | `ext.llm-sse-decoder` | `text/event-stream` | 识别 OpenAI、Anthropic、Gemini 流式 SSE 分片，聚合为 `provider`、`model`、`assistant_text`、`tool_calls`、`usage` 与 `chunk_count`。 |
-| `plugins/jwt-inspector` | `ext.jwt-inspector` | `application/json`、`text/plain`、`application/jwt`、`application/x-www-form-urlencoded` | 检测 JSON / 文本 / `Bearer` 载荷中的 JWT，解码 `header`、`claims`、人类可读 UTC `exp`/`iat` 时间戳与过期状态（不校验签名）。 |
-| `plugins/graphql-inspector` | `ext.graphql-inspector` | `application/json`、`application/graphql` | 识别 GraphQL 请求体（含批量数组），提取 `operation`、`type`、顶层 `fields`、`variables` 与格式化 `query`。 |
+| `plugins/header-tagger-node` | **Node.js**（零依赖） | `ext.header-tagger-node` | `decode_payload`、`rewrite_request`、`rewrite_response` |
+| `plugins/echo-rewriter-shell` | **POSIX Shell (`sh`)**（零依赖） | `ext.echo-rewriter-shell` | `rewrite_request`、`rewrite_response` |
+| `plugins/llm-sse-decoder` | **Python 3**（零依赖） | `ext.llm-sse-decoder` | `decode_payload`（流式对话聚合参考） |
+| `plugins/jwt-inspector` | **Python 3**（零依赖） | `ext.jwt-inspector` | `decode_payload`（令牌解析参考） |
+| `plugins/graphql-inspector` | **Python 3**（零依赖） | `ext.graphql-inspector` | `decode_payload`（查询解析参考） |
 
-从仓库目录一键安装全部三款官方插件：
-
-```bash
-vela plugin install ./plugins/llm-sse-decoder --link --json
-vela plugin install ./plugins/jwt-inspector --link --json
-vela plugin install ./plugins/graphql-inspector --link --json
-vela plugin list --json
-```
-
-运行官方插件自动化 stdio JSON-RPC 测试套件：
+运行多语言自动化 stdio JSON-RPC 测试套件：
 
 ```bash
 python3 plugins/test_plugins.py
@@ -46,25 +67,25 @@ python3 plugins/test_plugins.py
 
 ### 实时运行诊断与自动热重载
 
-每个已安装的外部插件都会在 **插件** 卡片与 `vela plugin list --json` 中汇报实时运行状态：
+每个已安装的外部插件都会在其 **`第三方`** 卡片与 `vela plugin list --json` 中汇报实时运行状态：
 
 - **运行遥测**：展示累计调用次数（`invocations`）、最近一次执行耗时（`last_duration_ms`），以及发生错误或输出日志时的紧凑/可展开 `last_stderr` 与 `last_error` 诊断信息。
-- **自动热重载**：每次调用外部插件前，Vela 会自动校验 `plugin.toml` 与入口脚本的修改时间（`mtime`）；通过 `--link` 软链开发的插件修改后立即生效，无需重启 Vela。
+- **自动热重载**：每次调用外部插件前，Vela 会自动校验 `plugin.toml` 与入口文件的修改时间（`mtime`）；通过 `--link` 软链开发的插件修改后立即生效，无需重启 Vela。
 
 ---
 
 ## 外部插件接入规范（必须遵循的规则）
 
-任意语言编写的外部程序，只要遵循以下 **3 条规则**，即可通过 **插件 → 安装插件…** 或 `vela plugin install` 接入 Vela，并实时参与 MITM 流量流水线。
+任意语言编写的可执行程序，只要遵循以下 **3 条规则**，即可通过 **插件 → 安装目录…** 或 `vela plugin install` 接入 Vela，并实时参与 MITM 流量流水线。
 
 ### 规则 1：目录结构与 `plugin.toml` 清单
 
 每个外部插件必须是一个独立目录，根目录包含合法的 `plugin.toml`（安装后位于 `<vela-data-dir>/plugins/<dir>/`，支持复制或 `--link` 软链）：
 
 ```text
-my-decoder/
+my-plugin/
 ├── plugin.toml
-└── plugin.py
+└── main.mjs   # 或 Rust/Go 编译产物、main.py、main.sh
 ```
 
 `plugin.toml` 字段规范：
@@ -73,9 +94,9 @@ my-decoder/
 id = "ext.my-decoder"
 name = "My Custom Decoder"
 version = "0.1.0"
-description = "解码自定义二进制帧并注入诊断响应头"
-command = "python3"
-args = ["plugin.py"]
+description = "解码自定义帧并注入诊断响应头"
+command = "node"
+args = ["main.mjs"]
 hooks = ["decode_payload", "rewrite_request", "rewrite_response"]
 content_types = ["application/x-my-proto"]
 timeout_ms = 2000
@@ -87,10 +108,10 @@ timeout_ms = 2000
 | `name` | 是 | 展示在 UI 卡片与 CLI 列表中的名称。 |
 | `version` | 否 | 语义化版本号（默认 `"0.1.0"`）。 |
 | `description` | 否 | 卡片展示的简短说明。 |
-| `command` | 是 | 要拉起的可执行程序（如 `python3`、`node`、`sh` 或编译产物 `./my-plugin`）。 |
+| `command` | 是 | 要拉起的可执行程序（如 `./target/release/my-plugin`、`./my-go-plugin`、`node`、`python3`、`sh`）。 |
 | `args` | 否 | 传给 `command` 的参数数组；子进程工作目录（`CWD`）固定为插件目录本身。 |
 | `hooks` | 是 | 非空数组，取自 `"decode_payload"`、`"rewrite_request"`、`"rewrite_response"` 的任意子集。 |
-| `content_types` | 否 | 针对 `decode_payload` 的不区分大小写子串过滤（如 `["application/x-vela-custom"]`）；留空表示匹配全部类型。 |
+| `content_types` | 否 | 针对 `decode_payload` 的不区分大小写子串过滤（如 `["application/x-vela-kv"]`）；留空表示匹配全部类型。 |
 | `timeout_ms` | 否 | 单次调用硬超时（毫秒，范围 `100`~`30000`，默认 `2000`）；超时自动强杀子进程，防止卡死流量。 |
 
 ### 规则 2：基于 stdin / stdout 的 JSON-RPC 2.0 通信协议
@@ -125,10 +146,10 @@ Vela 以进程隔离方式调用外部插件，每次调用遵循**单行请求 
 ```json
 {
   "method": "POST",
-  "url": "https://api.example.com/custom/binary",
+  "url": "https://api.example.com/custom/kv",
   "host": "api.example.com",
-  "path": "/custom/binary",
-  "content_type": "application/x-vela-custom",
+  "path": "/custom/kv",
+  "content_type": "application/x-vela-kv",
   "payload_base64": "ZW52PXN0YWdpbmc7ZmxhZz1vbg=="
 }
 ```
@@ -137,8 +158,8 @@ Vela 以进程隔离方式调用外部插件，每次调用遵循**单行请求 
 
 ```json
 {
-  "protocol": "VelaCustom",
-  "message_type": "KeyValueFrame",
+  "protocol": "VelaKV",
+  "message_type": "KeyValuePayload",
   "json": {
     "env": "staging",
     "flag": "on"
@@ -148,7 +169,7 @@ Vela 以进程隔离方式调用外部插件，每次调用遵循**单行请求 
 
 #### `describe`（推荐自描述方法）
 
-官方插件同时实现 `"method": "describe"`，返回插件元信息（`id`、`name`、`version`、`description`、`hooks`、`content_types`），方便自动化测试与 `vela plugin test <id> --method describe` 验证。
+外部插件还可实现 `"method": "describe"`，返回插件元信息（`id`、`name`、`version`、`description`、`hooks`、`content_types`），方便自动化测试与 `vela plugin test <id> --method describe` 验证。
 
 #### `rewrite_request`
 
@@ -187,11 +208,11 @@ Vela 以进程隔离方式调用外部插件，每次调用遵循**单行请求 
 ```json
 {
   "method": "POST",
-  "url": "https://api.example.com/custom/binary",
+  "url": "https://api.example.com/custom/kv",
   "host": "api.example.com",
-  "path": "/custom/binary",
+  "path": "/custom/kv",
   "status": 200,
-  "headers": {"content-type": "application/x-vela-custom"},
+  "headers": {"content-type": "application/x-vela-kv"},
   "body_base64": "ZW52PXN0YWdpbmc7ZmxhZz1vbg=="
 }
 ```
@@ -201,62 +222,53 @@ Vela 以进程隔离方式调用外部插件，每次调用遵循**单行请求 
 ```json
 {
   "status": 200,
-  "set_headers": {"X-Vela-Example-Plugin": "custom-header-decoder"},
-  "del_headers": ["Server"],
+  "set_headers": {"X-Vela-Tagged-By": "ext.header-tagger-node"},
+  "del_headers": ["X-Powered-By"],
   "body": "{\"ok\":true}"
 }
 ```
 
-## 最小可运行 Python 插件示例
+## 最小可运行 Node.js 插件示例
 
-```python
-#!/usr/bin/env python3
-import base64
-import json
-import sys
+```javascript
+#!/usr/bin/env node
+import fs from "node:fs";
 
-
-def main() -> None:
-    line = sys.stdin.readline().strip()
-    if not line:
-        return
-    req = json.loads(line)
-    method = req.get("method")
-    params = req.get("params") or {}
-    result = None
-
-    if method == "decode_payload":
-        raw = base64.b64decode(params.get("payload_base64", ""))
-        text = raw.decode("utf-8", errors="replace")
-        fields = dict(
-            pair.split("=", 1) for pair in text.split(";") if "=" in pair
-        )
-        result = {
-            "protocol": "VelaCustom",
-            "message_type": "KeyValueFrame",
-            "json": {"byte_length": len(raw), "fields": fields},
-        }
-    elif method == "rewrite_response":
-        result = {"set_headers": {"X-Vela-Example-Plugin": "custom-header-decoder"}}
-
-    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req.get("id", 1), "result": result}) + "\n")
-
-
-if __name__ == "__main__":
-    main()
+const line = fs.readFileSync(0, "utf8").trim();
+if (line) {
+  const req = JSON.parse(line);
+  let result = null;
+  if (req.method === "decode_payload") {
+    const raw = Buffer.from(req.params?.payload_base64 || "", "base64").toString("utf8");
+    const fields = Object.fromEntries(
+      raw.split(";").map((s) => s.split("=", 2)).filter((p) => p.length === 2)
+    );
+    result = { protocol: "VelaKV", message_type: "KeyValuePayload", json: { fields } };
+  } else if (req.method === "rewrite_response") {
+    result = { set_headers: { "X-Vela-Tagged-By": "ext.header-tagger-node" } };
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id ?? 1, result }) + "\n");
+}
 ```
 
-## 创建、安装与联调测试
+## 一键生成多语言脚手架并联调（`rust | go | node | python | shell`）
 
-使用 CLI 一键生成 Python / Node.js / Shell 脚手架并软链安装，随时修改随时生效：
+使用 CLI 一键生成 **Rust**、**Go**、**Node.js**、**Python** 或 **Shell** 外部插件脚手架并软链安装，随时修改随时热重载生效：
 
 ```bash
-vela plugin new my-decoder --lang python --install --link --json
+# 支持 5 种语言脚手架（默认 python）
+vela plugin new my-plugin --lang rust --install --link --json
+vela plugin new my-plugin --lang go --install --link --json
+vela plugin new my-plugin --lang node --install --link --json
+vela plugin new my-plugin --lang python --install --link --json
+vela plugin new my-plugin --lang shell --install --link --json
+
+# 查看目录、单测 Hook、开关或卸载
 vela plugin list --json
-vela plugin test ext.my-decoder --method decode_payload \
-  --input '{"content_type":"application/x-custom","payload_base64":"aGVsbG8="}' --json
-vela plugin disable ext.my-decoder --json
-vela plugin remove ext.my-decoder --json
+vela plugin test ext.my-plugin --method decode_payload \
+  --input '{"content_type":"application/x-vela-kv","payload_base64":"ZW52PXN0YWdpbmc="}' --json
+vela plugin disable ext.my-plugin --json
+vela plugin remove ext.my-plugin --json
 ```
 
-仓库内附带完整可运行参考实现：`examples/plugins/custom-header-decoder/`。
+仓库内附带多语言可运行参考示例：`plugins/header-tagger-node/`、`plugins/echo-rewriter-shell/` 与 `plugins/llm-sse-decoder/`。

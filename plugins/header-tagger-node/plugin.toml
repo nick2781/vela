@@ -1,0 +1,9 @@
+id = "ext.header-tagger-node"
+name = "Header Tagger & KV Decoder (Node.js)"
+version = "1.3.0"
+description = "Zero-dependency Node.js external JSON-RPC plugin example demonstrating decode_payload, rewrite_request, and rewrite_response hooks."
+command = "node"
+args = ["main.mjs"]
+hooks = ["decode_payload", "rewrite_request", "rewrite_response"]
+content_types = ["application/x-vela-kv"]
+timeout_ms = 2000

@@ -272,6 +272,8 @@ impl Render for Logs {
             .child(div().flex_1().min_w(px(90.)).child(search))
             .child(
                 data_text(count.to_string(), cx)
+                    .flex_none()
+                    .whitespace_nowrap()
                     .text_size(px(12.5))
                     .text_color(cx.theme().muted_foreground),
             )
@@ -353,8 +355,20 @@ impl Render for Logs {
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(13.5))
                 .text_color(cx.theme().muted_foreground)
-                .child(div().w(px(72.)).child(t(locale, Text::LogSequence)))
-                .child(div().w(px(84.)).child(t(locale, Text::LogLevel)))
+                .child(
+                    div()
+                        .w(px(72.))
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .child(t(locale, Text::LogSequence)),
+                )
+                .child(
+                    div()
+                        .w(px(84.))
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .child(t(locale, Text::LogLevel)),
+                )
                 .child(t(locale, Text::LogMessage)),
         );
         if count == 0 {
@@ -391,11 +405,15 @@ impl Render for Logs {
                             .child(
                                 data_text(format!("{:06}", entry.sequence), cx)
                                     .w(px(72.))
+                                    .flex_none()
+                                    .whitespace_nowrap()
                                     .text_color(cx.theme().muted_foreground),
                             )
                             .child(
                                 data_text(entry.level.name(), cx)
                                     .w(px(84.))
+                                    .flex_none()
+                                    .whitespace_nowrap()
                                     .text_color(color),
                             )
                             .child(
@@ -521,8 +539,8 @@ fn dns_result(answer: &DnsResponse, locale: Locale, cx: &App) -> AnyElement {
             .h(px(33.))
             .flex_none()
             .text_size(px(13.))
-            .child(r_type.w(px(68.)).flex_none())
-            .child(ttl.w(px(52.)).text_right().flex_none())
+            .child(r_type.w(px(68.)).flex_none().whitespace_nowrap())
+            .child(ttl.w(px(60.)).text_right().flex_none().whitespace_nowrap())
             .child(name.min_w_0().flex_1().truncate())
             .child(value.min_w_0().flex_1().truncate())
     };
@@ -741,14 +759,16 @@ impl Render for DnsTools {
                         .text_size(px(12.5))
                         .child(
                             data_text(event.timestamp.clone(), cx)
-                                .w(px(64.))
+                                .w(px(72.))
                                 .flex_none()
+                                .whitespace_nowrap()
                                 .text_color(cx.theme().muted_foreground),
                         )
                         .child(
                             data_text(event.record_type.clone(), cx)
-                                .w(px(46.))
+                                .w(px(48.))
                                 .flex_none()
+                                .whitespace_nowrap()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(cx.theme().chart_1),
                         )
@@ -775,9 +795,10 @@ impl Render for DnsTools {
                         )
                         .child(
                             data_text(lat, cx)
-                                .w(px(54.))
+                                .w(px(64.))
                                 .text_right()
                                 .flex_none()
+                                .whitespace_nowrap()
                                 .text_color(cx.theme().muted_foreground),
                         ),
                 );

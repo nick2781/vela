@@ -1,6 +1,8 @@
 # GraphQL Request Inspector (`ext.graphql-inspector`)
 
-Official zero-dependency Python 3 JSON-RPC plugin for Vela that detects GraphQL JSON request bodies (including batched requests and raw `application/graphql` documents) and extracts a clean structured summary.
+> **SDK Reference Example**: Vela now includes a zero-dependency **Built-in Rust** **GraphQL Inspector** (`vela.decoder.graphql`) that automatically unlocks the `GraphQL` tab in Capture with zero external runtime dependencies. This directory is kept as a standalone **Python 3 External JSON-RPC SDK Example**.
+
+Zero-dependency Python 3 JSON-RPC external plugin example for Vela that detects GraphQL JSON request bodies (including batched requests and raw `application/graphql` documents) and extracts a clean structured summary.
 
 ## Output Fields
 

@@ -153,13 +153,29 @@ async fn real_vela_cli_binary_controls_live_runtime_end_to_end() -> TestResult {
         })
         .await?;
 
-    // 1. `vela-cli plugin list --json`
+    // 1. `vela-cli plugin list --json` (built-in plugins stay always-on and non-toggleable)
     let plugins_out: Value =
         serde_json::from_str(&run_cli(&sock, &["plugin", "list", "--json"], None)?)?;
     assert!(plugins_out["plugins"].as_array().is_some_and(|arr| {
-        arr.iter()
-            .any(|p| p["id"] == json!(PLUGIN_ROUTING) && p["enabled"] == json!(false))
+        arr.iter().any(|p| {
+            p["id"] == json!(PLUGIN_ROUTING)
+                && p["enabled"] == json!(true)
+                && p["toggleable"] == json!(false)
+        })
     }));
+    let disable_builtin = Command::new(env!("CARGO_BIN_EXE_vela-cli"))
+        .env("VELA_SOCKET", &sock)
+        .args(["plugin", "disable", PLUGIN_ROUTING, "--json"])
+        .output()?;
+    assert!(
+        !disable_builtin.status.success(),
+        "disabling a built-in plugin via CLI must fail"
+    );
+    let disable_stdout = String::from_utf8_lossy(&disable_builtin.stdout);
+    assert!(
+        disable_stdout.contains("Built-in plugins are always active and cannot be disabled"),
+        "unexpected error output: {disable_stdout}"
+    );
 
     // 2. `vela-cli plugin protobuf add-dir` + `add-mapping` + `status`
     let proto_dir_str = proto_dir.to_string_lossy().into_owned();
@@ -348,6 +364,52 @@ rules:
         None,
     )?)?;
     assert_eq!(removed["removed"], json!(true));
+
+    // Verify all 9 built-in official plugins in `plugin list` and multi-lang scaffolding (`node`, `go`, `rust`, `shell`).
+    let listed: Value =
+        serde_json::from_str(&run_cli(&sock, &["plugin", "list", "--json"], None)?)?;
+    let plugin_ids: Vec<&str> = listed["plugins"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(|p| p["id"].as_str()).collect())
+        .unwrap_or_default();
+    for expected in [
+        "vela.capture",
+        "vela.routing",
+        "vela.diagnostics",
+        "vela.rules.yaml",
+        "vela.decoder.protobuf",
+        "vela.decoder.sse",
+        "vela.decoder.jwt",
+        "vela.decoder.graphql",
+        "vela.tools.codec",
+    ] {
+        assert!(
+            plugin_ids.contains(&expected),
+            "missing built-in plugin `{expected}` in `vela plugin list`"
+        );
+    }
+    for lang in ["node", "go", "rust", "shell"] {
+        let slug = format!("cli-demo-{lang}");
+        let created: Value = serde_json::from_str(&run_cli(
+            &sock,
+            &[
+                "plugin",
+                "new",
+                &slug,
+                "--lang",
+                lang,
+                "--dir",
+                &ext_parent_str,
+                "--json",
+            ],
+            None,
+        )?)?;
+        let created_dir = std::path::PathBuf::from(created["created"].as_str().unwrap_or(""));
+        assert!(
+            created_dir.join("plugin.toml").is_file(),
+            "missing plugin.toml for --lang {lang}"
+        );
+    }
 
     // 9. `vela-cli rules clear-ephemeral --json`
     let cleared: Value = serde_json::from_str(&run_cli(

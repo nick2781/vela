@@ -97,8 +97,9 @@ impl Render for HistoryView {
                         .gap_3()
                         .child(
                             data_text(day.date.clone(), cx)
-                                .w(px(92.))
+                                .w(px(96.))
                                 .flex_none()
+                                .whitespace_nowrap()
                                 .text_size(px(13.))
                                 .text_color(theme.muted_foreground),
                         )
@@ -122,9 +123,10 @@ impl Render for HistoryView {
                         )
                         .child(
                             data_text(bytes(day.total()), cx)
-                                .w(px(86.))
+                                .w(px(92.))
                                 .text_right()
                                 .flex_none()
+                                .whitespace_nowrap()
                                 .text_size(px(13.5))
                                 .font_weight(FontWeight::MEDIUM),
                         ),
@@ -162,7 +164,8 @@ impl Render for HistoryView {
                                     cx,
                                 )
                                 .text_size(px(13.))
-                                .text_color(theme.muted_foreground),
+                                .text_color(theme.muted_foreground)
+                                .whitespace_nowrap(),
                             ),
                     )
                     .child(window_tabs),
@@ -196,14 +199,23 @@ impl Render for HistoryView {
                                             .flex_1()
                                             .min_w_0()
                                             .gap_2()
-                                            .child(if is_process {
-                                                process_icon(&entry.name, "", px(18.), cx)
-                                            } else {
-                                                Icon::new(IconName::Globe)
-                                                    .xsmall()
-                                                    .text_color(theme.muted_foreground)
-                                                    .into_any_element()
-                                            })
+                                            .child(
+                                                div()
+                                                    .w(px(20.))
+                                                    .h(px(20.))
+                                                    .flex_none()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(if is_process {
+                                                        process_icon(&entry.name, "", px(18.), cx)
+                                                    } else {
+                                                        Icon::new(IconName::Globe)
+                                                            .small()
+                                                            .text_color(theme.muted_foreground)
+                                                            .into_any_element()
+                                                    }),
+                                            )
                                             .child(
                                                 div()
                                                     .truncate()
@@ -215,6 +227,7 @@ impl Render for HistoryView {
                                     .child(
                                         data_text(bytes(entry.total()), cx)
                                             .flex_none()
+                                            .whitespace_nowrap()
                                             .text_size(px(13.))
                                             .text_color(theme.muted_foreground),
                                     ),
@@ -294,6 +307,8 @@ impl Render for HistoryView {
                                 )
                                 .child(
                                     data_text(format!("{}%", node.success_pct), cx)
+                                        .flex_none()
+                                        .whitespace_nowrap()
                                         .text_size(px(12.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pct_color),

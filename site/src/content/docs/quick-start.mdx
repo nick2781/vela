@@ -74,17 +74,20 @@ vela skill install
 vela mcp
 ```
 
-You can also install the official zero-dependency Python 3 plugins from `plugins/`:
+All 9 Built-in Rust plugins — including general-purpose **SSE Decoder** (`vela.decoder.sse`), **JWT Inspector** (`vela.decoder.jwt`), **GraphQL Inspector** (`vela.decoder.graphql`), and **Codec Toolbox** (`vela.tools.codec`) — work out of the box with zero Python or Node.js runtime required. To build a custom external plugin in **Rust**, **Go**, **Node.js**, **Python**, or **Shell**, scaffold one in a single command or install the multi-language SDK examples from `plugins/`:
 
 ```bash
-vela plugin install ./plugins/llm-sse-decoder --link
-vela plugin install ./plugins/jwt-inspector --link
-vela plugin install ./plugins/graphql-inspector --link
+# Scaffold a custom JSON-RPC plugin in any language
+vela plugin new my-plugin --lang node --install --link --json
+
+# Or try the runnable Node.js / Shell SDK examples
+vela plugin install ./plugins/header-tagger-node --link --json
+vela plugin install ./plugins/echo-rewriter-shell --link --json
 ```
 
 ## Next Steps
 
 - Learn the full [YAML Rule Pack specification](/guides/rewrite/) including `map_local` and `delay_ms`.
 - Load `.proto` schemas with [Protobuf & gRPC Decoding](/guides/protobuf/).
-- Explore the official plugins and [External Plugin Specification](/guides/plugins/).
+- Explore all 9 always-on Built-in Rust plugins and the [Multi-Language External Plugin Specification](/guides/plugins/).
 - Configure Claude Code, Cursor, or Antigravity in the [CLI & AI Agent Reference](/reference/cli/).

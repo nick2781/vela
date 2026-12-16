@@ -213,13 +213,25 @@ async fn live_e2e_capture_protobuf_yaml_rules_external_plugin_and_ipc() -> TestR
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    // Verify routing plugin is disabled and IPC serves the exact same runtime state.
+    // Verify built-in plugins remain always-on and non-toggleable even if a legacy plugins.json
+    // listed `vela.routing` as disabled, and attempting to disable a built-in returns an error.
     let ipc_plugins = send_ipc_request_to(&sock, "plugin.list", json!({})).await?;
     let routing_entry = ipc_plugins["plugins"]
         .as_array()
         .and_then(|arr| arr.iter().find(|p| p["id"] == json!(PLUGIN_ROUTING)))
         .ok_or("vela.routing missing from plugin.list")?;
-    assert_eq!(routing_entry["enabled"], json!(false));
+    assert_eq!(routing_entry["enabled"], json!(true));
+    assert_eq!(routing_entry["toggleable"], json!(false));
+    assert!(
+        send_ipc_request_to(
+            &sock,
+            "plugin.set_enabled",
+            json!({ "id": PLUGIN_ROUTING, "enabled": false }),
+        )
+        .await
+        .is_err(),
+        "disabling built-in plugin must fail"
+    );
 
     // Enable the real Capture HTTP proxy (without touching macOS System Proxy).
     handle

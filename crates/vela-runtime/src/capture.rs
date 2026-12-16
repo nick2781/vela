@@ -1838,7 +1838,10 @@ async fn execute_h2_exchange(
                 .iter()
                 .find(|h| h.name.eq_ignore_ascii_case("content-encoding"))
                 .map(|h| h.value.as_str());
-            let request_body = if decoded_req_payload.is_some() {
+            let request_body = if decoded_req_payload
+                .as_ref()
+                .is_some_and(|d| is_binary_decoded(d, &req_body_bytes))
+            {
                 format!(
                     "<{} binary · {} bytes>",
                     protocol_tag.as_deref().unwrap_or("protobuf"),
@@ -1849,7 +1852,10 @@ async fn execute_h2_exchange(
             };
             let response_body = if is_image {
                 format!("<image binary · {} bytes>", resp_bytes.len())
-            } else if decoded_res_payload.is_some() {
+            } else if decoded_res_payload
+                .as_ref()
+                .is_some_and(|d| is_binary_decoded(d, &resp_bytes))
+            {
                 format!(
                     "<{} binary · {} bytes>",
                     protocol_tag.as_deref().unwrap_or("protobuf"),
@@ -1858,6 +1864,10 @@ async fn execute_h2_exchange(
             } else {
                 decode_preview(&resp_bytes, content_encoding)
             };
+            let (decoded_by, decoded_by_id) = extract_decode_attribution(
+                decoded_req_payload.as_ref(),
+                decoded_res_payload.as_ref(),
+            );
             let frames = if is_sse {
                 parse_sse_frames(&response_body)
             } else {
@@ -1907,6 +1917,8 @@ async fn execute_h2_exchange(
                 decoded_request_type: decoded_req_payload.and_then(|d| d.message_type),
                 decoded_response_body: decoded_res_payload.as_ref().map(|d| d.pretty_text.clone()),
                 decoded_response_type: decoded_res_payload.and_then(|d| d.message_type),
+                decoded_by,
+                decoded_by_id,
                 note: rewrite_note,
             });
             response_for_client
@@ -2681,9 +2693,16 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                 .as_ref()
                 .or(decoded_req_payload.as_ref())
                 .map(|d| d.protocol.clone());
+            let (decoded_by, decoded_by_id) = extract_decode_attribution(
+                decoded_req_payload.as_ref(),
+                decoded_res_payload.as_ref(),
+            );
             let response_body = if is_image {
                 format!("<image binary · {} bytes>", resp_bytes.len())
-            } else if decoded_res_payload.is_some() {
+            } else if decoded_res_payload
+                .as_ref()
+                .is_some_and(|d| is_binary_decoded(d, &resp_bytes))
+            {
                 format!(
                     "<{} binary · {} bytes>",
                     protocol_tag.as_deref().unwrap_or("protobuf"),
@@ -2726,6 +2745,8 @@ async fn execute_http_exchange<S: AsyncWrite + Unpin>(
                 decoded_request_type: decoded_req_payload.and_then(|d| d.message_type),
                 decoded_response_body: decoded_res_payload.as_ref().map(|d| d.pretty_text.clone()),
                 decoded_response_type: decoded_res_payload.and_then(|d| d.message_type),
+                decoded_by,
+                decoded_by_id,
                 note: rewrite_note,
             });
             Ok(false)
@@ -4236,6 +4257,35 @@ pub(super) async fn install_mac_root_ca(cert_path: PathBuf) -> Result<String, Ve
     }
 }
 
+fn is_binary_decoded(decoded: &vela_plugin::DecodedPayload, raw: &[u8]) -> bool {
+    decoded.grpc_framed
+        || matches!(decoded.protocol.as_str(), "gRPC" | "Protobuf")
+        || std::str::from_utf8(raw).is_err()
+}
+
+fn extract_decode_attribution(
+    req: Option<&vela_plugin::DecodedPayload>,
+    res: Option<&vela_plugin::DecodedPayload>,
+) -> (Option<String>, Option<String>) {
+    let pick = if res
+        .and_then(|d| d.plugin_id.as_deref())
+        .is_some_and(|id| id.starts_with("ext."))
+    {
+        res
+    } else if req
+        .and_then(|d| d.plugin_id.as_deref())
+        .is_some_and(|id| id.starts_with("ext."))
+    {
+        req
+    } else {
+        res.or(req)
+    };
+    (
+        pick.and_then(|d| d.plugin_name.clone()),
+        pick.and_then(|d| d.plugin_id.clone()),
+    )
+}
+
 pub(super) fn demo_snapshot(
     config: Option<CaptureConfig>,
     rule_packs: Vec<RulePackSummary>,
@@ -4277,7 +4327,80 @@ pub(super) fn demo_snapshot(
         });
     }
     let ca_url = "http://vela.ca".to_owned();
+    let demo_jwt = vela_domain::encode_jwt(
+        r#"{"alg":"HS256","typ":"JWT"}"#,
+        r#"{"sub":"u_9842","name":"Nick","role":"admin","iss":"vela.auth","iat":1765000000,"exp":1999999999}"#,
+        "vela-demo-secret",
+        vela_domain::JwtAlgorithm::Hs256,
+    )
+    .unwrap_or_default();
     let exchanges = vec![
+        CapturedExchange {
+            id: 10,
+            started_at_ms: 1_765_000_144_000,
+            local_time: "10:42:42".into(),
+            client_ip: "127.0.0.1".into(),
+            client_process: Some("Google Chrome".into()),
+            method: "GET".into(),
+            scheme: "https".into(),
+            host: "events.example.test".into(),
+            path: "/v1/orders/stream?channel=fulfillment".into(),
+            url: "https://events.example.test/v1/orders/stream?channel=fulfillment".into(),
+            status: Some(200),
+            elapsed_ms: 615,
+            request_headers: vec![
+                CaptureHeader {
+                    name: "Host".into(),
+                    value: "events.example.test".into(),
+                },
+                CaptureHeader {
+                    name: "Accept".into(),
+                    value: "text/event-stream".into(),
+                },
+                CaptureHeader {
+                    name: "Authorization".into(),
+                    value: format!("Bearer {demo_jwt}"),
+                },
+            ],
+            response_headers: vec![
+                CaptureHeader {
+                    name: "content-type".into(),
+                    value: "text/event-stream; charset=utf-8".into(),
+                },
+                CaptureHeader {
+                    name: "cache-control".into(),
+                    value: "no-cache".into(),
+                },
+            ],
+            request_body: String::new(),
+            response_body: "id: evt_101\nevent: order.updated\nretry: 3000\ndata: {\"order_id\":\"ord_101\",\"status\":\"shipped\",\"carrier\":\"SF\"}\n\nid: evt_102\nevent: order.delivered\ndata: {\"order_id\":\"ord_101\",\"status\":\"delivered\",\"signed_by\":\"Nick\"}\n\n".into(),
+            request_bytes: 0,
+            response_bytes: 214,
+            action: CaptureAction::Mitm,
+            stream_kind: StreamKind::Sse,
+            frames: vec![
+                StreamFrame {
+                    seq: 1,
+                    offset_ms: 120,
+                    direction: FrameDirection::Event,
+                    event_type: Some("order.updated".into()),
+                    opcode: "sse".into(),
+                    payload: r#"{"order_id":"ord_101","status":"shipped","carrier":"SF"}"#.into(),
+                    bytes: 58,
+                },
+                StreamFrame {
+                    seq: 2,
+                    offset_ms: 540,
+                    direction: FrameDirection::Event,
+                    event_type: Some("order.delivered".into()),
+                    opcode: "sse".into(),
+                    payload: r#"{"order_id":"ord_101","status":"delivered","signed_by":"Nick"}"#.into(),
+                    bytes: 62,
+                },
+            ],
+            note: Some("SSE stream · 2 events".into()),
+            ..CapturedExchange::default()
+        },
         CapturedExchange {
             id: 9,
             started_at_ms: 1_765_000_142_000,
@@ -4389,7 +4512,7 @@ pub(super) fn demo_snapshot(
                 },
                 CaptureHeader {
                     name: "Authorization".into(),
-                    value: "Bearer eyJhbGciOiJIUzI1NiJ9.demo-secret-token".into(),
+                    value: format!("Bearer {demo_jwt}"),
                 },
             ],
             response_headers: vec![

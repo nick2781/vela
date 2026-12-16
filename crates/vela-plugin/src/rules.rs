@@ -1195,6 +1195,7 @@ message Profile {
                 json: serde_json::json!({"name": "Bob", "isVip": false, "quota": 5}),
                 pretty_text: String::new(),
                 schema_resolved: true,
+                ..DecodedPayload::default()
             },
         )?;
 

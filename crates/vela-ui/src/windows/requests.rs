@@ -675,16 +675,16 @@ impl Columns {
             .pl_3()
             .pr_3()
             .child(host.flex_1().min_w_0())
-            .child(process.w(px(84.)).flex_none())
+            .child(process.w(px(88.)).flex_none())
             .when(self.policy, |row| row.child(policy.w(px(92.)).flex_none()))
             .when(self.upload, |row| {
-                row.child(upload.w(px(74.)).flex_none().text_right())
+                row.child(upload.w(px(96.)).flex_none().text_right())
             })
-            .child(download.w(px(74.)).flex_none().text_right())
+            .child(download.w(px(96.)).flex_none().text_right())
     }
 
     fn header(self, locale: Locale, cx: &App) -> Div {
-        let label = |key| div().truncate().child(t(locale, key));
+        let label = |key| div().whitespace_nowrap().truncate().child(t(locale, key));
         self.layout(
             label(Text::Host),
             label(Text::Process),
@@ -720,16 +720,41 @@ impl Columns {
         };
         self.layout(
             row()
-                .gap_1p5()
-                .child(super::appearance::status_dot(!history, cx))
-                .child(data_text(connection.address(), cx).min_w_0().truncate()),
-            div().truncate().child(connection.process.clone()),
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .w(px(16.))
+                        .h(px(16.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(super::appearance::status_dot(!history, cx)),
+                )
+                .child(
+                    data_text(connection.address(), cx)
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .truncate(),
+                ),
             div()
+                .whitespace_nowrap()
+                .truncate()
+                .child(connection.process.clone()),
+            div()
+                .whitespace_nowrap()
                 .truncate()
                 .text_color(theme.accent_foreground)
                 .child(connection.chains.first().cloned().unwrap_or_default()),
-            data_text(bytes(connection.upload), cx),
-            data_text(bytes(connection.download), cx),
+            data_text(bytes(connection.upload), cx)
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis(),
+            data_text(bytes(connection.download), cx)
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis(),
         )
         .id(SharedString::from(connection.id.clone()))
         .relative()

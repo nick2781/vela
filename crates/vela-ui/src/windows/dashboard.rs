@@ -453,17 +453,25 @@ impl DashboardWindow {
                                 .child(
                                     data_text(entry.connections.to_string(), cx)
                                         .w(px(76.))
+                                        .whitespace_nowrap()
                                         .text_right(),
                                 )
-                                .child(data_text(bytes(entry.upload), cx).w(px(105.)).text_right())
+                                .child(
+                                    data_text(bytes(entry.upload), cx)
+                                        .w(px(105.))
+                                        .whitespace_nowrap()
+                                        .text_right(),
+                                )
                                 .child(
                                     data_text(bytes(entry.download), cx)
                                         .w(px(105.))
+                                        .whitespace_nowrap()
                                         .text_right(),
                                 )
                                 .child(
                                     data_text(bytes(entry.total()), cx)
                                         .w(px(105.))
+                                        .whitespace_nowrap()
                                         .text_right()
                                         .font_weight(FontWeight::SEMIBOLD),
                                 )
@@ -533,16 +541,27 @@ impl Render for DashboardStatus {
             .child(div().h(px(12.)).w(px(1.)).bg(theme.border))
             .child(
                 data_text(format!("↓ {}", rate(telemetry.traffic.download)), cx)
+                    .flex_none()
+                    .whitespace_nowrap()
                     .text_color(theme.chart_1),
             )
             .child(
                 data_text(format!("↑ {}", rate(telemetry.traffic.upload)), cx)
+                    .flex_none()
+                    .whitespace_nowrap()
                     .text_color(theme.chart_2),
             )
             .child(div().h(px(12.)).w(px(1.)).bg(theme.border))
-            .child(t(locale, Text::Connections))
+            .child(
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(t(locale, Text::Connections)),
+            )
             .child(
                 data_text(telemetry.active_connections.to_string(), cx)
+                    .flex_none()
+                    .whitespace_nowrap()
                     .text_color(theme.foreground),
             )
     }
@@ -843,9 +862,9 @@ impl Render for DashboardWindow {
                 h_resizable("dashboard-split")
                     .child(
                         resizable_panel()
-                            .size(px(214.))
+                            .size(px(222.))
                             .fixed()
-                            .size_range(px(172.)..max_sidebar)
+                            .size_range(px(176.)..max_sidebar)
                             .child(left_sidebar),
                     )
                     .child(

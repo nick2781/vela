@@ -10,7 +10,7 @@ pub mod registry;
 pub mod rules;
 pub mod traits;
 
-pub use external::{ExternalPluginHost, ExternalPluginManifest, scaffold_plugin};
+pub use external::{ExternalPluginHost, ExternalPluginManifest, SCAFFOLD_LANGS, scaffold_plugin};
 pub use matcher::{
     CompiledMatcher, MatchTarget, TextPattern, json_path_matches, match_status_expr,
 };

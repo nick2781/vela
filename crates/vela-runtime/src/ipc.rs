@@ -191,11 +191,14 @@ Exposed MCP tools:
     - `cat mock.yaml | vela rules apply - --ephemeral --ttl 15m --json`
   - Enable / disable / remove / clear ephemeral packs: `vela rules enable <name>` / `vela rules disable <name>` / `vela rules remove <name>` / `vela rules clear-ephemeral`
 
-- **Plugins & Protobuf / RPC Schemas**:
+- **Plugins, Built-in Decoders, Toolbox & Protobuf / RPC Schemas**:
+  - Built-in Rust plugins (always active, zero Python/Node runtime required):
+    - `vela.capture` (Traffic Capture & MITM), `vela.routing` (Policy Routing Engine), `vela.diagnostics` (Network Diagnostics), `vela.rules.yaml` (Declarative YAML Rule Packs), `vela.decoder.protobuf` (Protobuf / RPC Decoder), `vela.decoder.sse` (general-purpose SSE Decoder + AI transcript), `vela.decoder.jwt` (JWT Inspector), `vela.decoder.graphql` (GraphQL Inspector), `vela.tools.codec` (Codec Toolbox sidebar workbench).
   - List / inspect / reload plugins: `vela plugin list --json` / `vela plugin inspect <id> --json` / `vela plugin reload --json`
-  - Enable / disable a plugin (`vela.routing`, `vela.rules.yaml`, `vela.decoder.protobuf`, or `ext.<name>`): `vela plugin enable <id>` / `vela plugin disable <id>`
-  - Scaffold, install, test & remove external JSON-RPC plugins:
+  - Enable / disable custom external plugins (`ext.<name>`): `vela plugin enable <id>` / `vela plugin disable <id>`
+  - Scaffold, install, test & remove external JSON-RPC plugins in **any language** (`python`, `node`, `go`, `rust`, `shell`):
     - `vela plugin new my-decoder --lang python --install --link --json`
+    - `vela plugin new my-decoder --lang node|go|rust|shell --install --link --json`
     - `vela plugin install ./my-plugin --link --json`
     - `vela plugin test ext.my-decoder --method decode_payload --json`
     - `vela plugin remove ext.my-decoder --json`

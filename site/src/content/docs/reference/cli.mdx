@@ -151,20 +151,23 @@ vela rules clear-ephemeral --json
 ## Plugins and Protobuf Schemas
 
 ```bash
-# Plugin lifecycle
+# Plugin catalog & lifecycle (9 always-on built-in Rust plugins + toggleable custom plugins)
 vela plugin list --json
-vela plugin inspect vela.decoder.protobuf --json
-vela plugin enable vela.routing --json
-vela plugin disable vela.routing --json
+vela plugin inspect vela.decoder.sse --json
+vela plugin inspect vela.tools.codec --json
 vela plugin reload --json
 
-# External JSON-RPC plugins (official plugins & custom scaffolds)
-vela plugin install ./plugins/llm-sse-decoder --link --json
-vela plugin install ./plugins/jwt-inspector --link --json
-vela plugin install ./plugins/graphql-inspector --link --json
-vela plugin new my-decoder --lang python --install --link --json
-vela plugin test ext.jwt-inspector --method describe --json
-vela plugin remove ext.my-decoder --json
+# External JSON-RPC plugins in ANY language (rust | go | node | python | shell)
+vela plugin new my-plugin --lang rust --install --link --json
+vela plugin new my-plugin --lang go --install --link --json
+vela plugin new my-plugin --lang node --install --link --json
+vela plugin new my-plugin --lang python --install --link --json
+vela plugin new my-plugin --lang shell --install --link --json
+vela plugin install ./plugins/header-tagger-node --link --json
+vela plugin test ext.header-tagger-node --method describe --json
+vela plugin disable ext.header-tagger-node --json
+vela plugin enable ext.header-tagger-node --json
+vela plugin remove ext.my-plugin --json
 
 # Protobuf schema registry
 vela plugin protobuf status --json

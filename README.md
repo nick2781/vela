@@ -82,9 +82,9 @@ Modern desktop and mobile apps generate hundreds of background connections every
 
 - **Local, Mobile & iOS Simulator HTTP/1.1, HTTP/2 & gRPC Capture (Pure Rust MITM)**: Built-in `rcgen` + `rustls` + `hyper` capture proxy toggled right from the top bar or menu bar (`⇧⌘C`). Negotiates ALPN `h2` and `http/1.1` for native **HTTP/2** and **gRPC** MITM with preserved response trailers (`grpc-status`, `grpc-message`), scans a QR code or visits `http://vela.ca` on iOS/Android to download the Root CA (`.crt` / `.cer`), installs & trusts the Root CA on macOS or running **Xcode iOS Simulators** in one click, attributes captures to their source Mac app/process, and controls decryption via a safe domain allowlist (or one-click `Decrypt All (*)`).
 - **Built-in HTTP & gRPC Client (`Capture → Client`)**: Craft and send HTTP/HTTPS or native HTTP/2 gRPC unary calls directly inside Vela (`https://` TLS+ALPN `h2` or `http://` h2c) with a `.proto` method picker that auto-fills request JSON skeletons, custom metadata/headers, decoded JSON Tree responses, and right-click **Open in Client** from any captured row.
-- **Structured Filter DSL, Column Sorting, `.vela` Sessions & LLM SSE Transcripts**: Search captures with composable DSL tokens (`status:>=400`, `duration:>500ms`, `protocol:grpc`, `has:rewrite`, `!host:telemetry.*`), regex (`.*`), and one-click **Body** full-text search; click **Status / Size / Duration / URL** headers to sort; inspect **SSE (`text/event-stream`)** and **WebSocket** frame timelines (`Frames` tab) plus an aggregated **LLM Transcript** view for OpenAI / Anthropic / Gemini streams; save/open lossless **`.vela` session archives** (preserving frames, HTTP/2 trailers, decoded bodies, and rule traces) alongside **HAR 1.2**, live **Breakpoints**, **Diff**, and redacted diagnostic **Bundles**.
+- **Structured Filter DSL, Column Sorting, `.vela` Sessions & Plugin-Driven Inspectors**: Search captures with composable DSL tokens (`status:>=400`, `duration:>500ms`, `protocol:grpc`, `has:rewrite`, `!host:telemetry.*`), regex (`.*`), and one-click **Body** full-text search; click **Status / Size / Duration / URL** headers to sort; inspect general-purpose **SSE (`text/event-stream`)** timelines (plus automatic AI transcript aggregation for OpenAI / Anthropic / Gemini), dedicated **`JWT`** and **`GraphQL`** inspector tabs, and **WebSocket** frame timelines; save/open lossless **`.vela` session archives** (preserving frames, HTTP/2 trailers, decoded bodies, and rule traces) alongside **HAR 1.2**, live **Breakpoints**, **Diff**, and redacted diagnostic **Bundles**.
 - **Declarative YAML Rules (`map_local` & `delay_ms`) & Protobuf/gRPC Decoding**: Promote any filter to a declarative **YAML Rule Pack** (`~/.vela/rules.d/*.yaml` or ephemeral Agent TTL packs) with request/response header/query/URL-regex/body rewrites, RFC 7396 `json_patch`, **`map_local` local file serving** (with safe MIME auto-detection), **`delay_ms` latency injection** on `map_local`/`mock`/`response`, an interactive dry-run **Test Bench**, **Pipeline Trace**, and **Before / After** body diffs. Point the built-in **Protobuf / RPC Decoder** plugin at your `.proto` directories (pure Rust `protox` + `prost-reflect`, zero external `protoc`) to auto-decode gRPC & HTTP+Protobuf payloads and apply live `json_patch` rewrites directly on binary Protobuf traffic.
-- **Unified Plugin Architecture, One-Click Official Catalog & Hot Reload**: Everything in Vela is a plugin — toggle official built-in plugins (**Traffic Capture & MITM**, **Policy Routing Engine**, **Network Diagnostics**, **Declarative YAML Rule Packs**, **Protobuf / RPC Decoder**), install the three zero-dependency official Python 3 JSON-RPC plugins under [`plugins/`](plugins/) (**`llm-sse-decoder`**, **`jwt-inspector`**, **`graphql-inspector`**) in one click from **Plugins → Custom Plugins** or `vela plugin install`, and inspect live telemetry (`invocations`, `last_duration_ms`, `last_stderr`) with automatic mtime hot reload.
+- **9 Always-On Built-in Rust Plugins, Codec Toolbox & Any-Language External SDK**: Everything in Vela is modeled as a plugin — unified in one **Plugins** catalog (`All` | `Built-in` | `Custom`) with clean **`Built-in`** and **`Custom`** badges and zero Python/Node runtime required. All **9 Built-in Rust Plugins** (**Traffic Capture & MITM** `vela.capture`, **Policy Routing Engine** `vela.routing`, **Network Diagnostics** `vela.diagnostics`, **Declarative YAML Rule Packs** `vela.rules.yaml`, **Protobuf / RPC Decoder** `vela.decoder.protobuf`, general-purpose **SSE Decoder** `vela.decoder.sse`, **JWT Inspector** `vela.decoder.jwt`, **GraphQL Inspector** `vela.decoder.graphql`, and **Codec Toolbox** `vela.tools.codec` powering the **`Tools`** sidebar workbench for URL, Base64, JWT Encode/Decode/Sign, JSON, Timestamp & Hash/HMAC) run as always-on core modules. Extend Capture & Rewrite with toggleable **Custom External Plugins** in **any language** (`Rust`, `Go`, `Node.js`, `Python`, `Shell`) via `vela plugin new <name> --lang rust|go|node|python|shell` and the runnable SDK examples in [`plugins/`](plugins/) with live telemetry and automatic `mtime` hot reload.
 - **Connectivity Diagnostics**: Dedicated diagnostic workspace comparing **Proxy vs. Direct** exit IP, ASN, and geolocation, testing any specific policy group or node, checking 12 categorized services, probing custom URLs, and copying structured diagnostic reports.
 
 ### 3. Independent Vela Dashboard (`⌘⇧D`)
@@ -131,7 +131,7 @@ Vela ships with a zero-overhead native stdio MCP server (`vela mcp`, `protocolVe
 
 Or register in one command with Claude Code: `claude mcp add vela -- vela mcp`.
 
-#### Official Plugins & CLI Commands
+#### Built-in Plugins, Multi-Language SDK & CLI Commands
 
 Talk to your running Vela instance from terminal scripts or AI coding agents with clean `--json` output, zero duplicate processes, and built-in SHA-256 verified self-updates (`vela update`):
 
@@ -177,12 +177,13 @@ vela rules test ./checkout-debug.yaml -X POST --url https://api.example.com/v1/c
 vela rules apply ./checkout-debug.yaml --ephemeral --ttl 15m --json
 vela rules clear-ephemeral --json
 
-# Modular Plugins (official Python 3 JSON-RPC plugins & Protobuf / RPC Schema Registry)
+# Modular Plugins (9 Always-On Built-in Rust Plugins + Toggleable Any-Language External SDK)
 vela plugin list --json
-vela plugin install ./plugins/llm-sse-decoder --link --json
-vela plugin install ./plugins/jwt-inspector --link --json
-vela plugin install ./plugins/graphql-inspector --link --json
-vela plugin disable vela.routing --json
+vela plugin inspect vela.tools.codec --json
+vela plugin new my-plugin --lang rust --install --link --json   # rust | go | node | python | shell
+vela plugin install ./plugins/header-tagger-node --link --json
+vela plugin disable ext.header-tagger-node --json
+vela plugin enable ext.header-tagger-node --json
 vela plugin protobuf apply ./protobuf.yaml --json
 
 # Traffic (live watch, connections & history)

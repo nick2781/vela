@@ -58,9 +58,18 @@ vela capture replay 1 --assert "status=200" --assert "max_ms=500" --assert "json
 - **无损 `.vela` 会话归档**：在抓包工具栏点击 **保存 `.vela`** / **打开 `.vela`**（或使用 `vela capture export-session trace.vela` / `vela capture import-session trace.vela`），以带版本号的归档完整保留 SSE/WebSocket `frames`、HTTP/2 `response_trailers`、`http_version`、解码正文与 YAML 规则追踪记录。
 - **连接列表一键加入 MITM**：在 **连接（Connections）** 列表右键任意活跃或历史连接，点击 **加入 MITM 抓包**，即可一步将该域名加入 MITM 白名单并确保抓包与 MITM 已启用。
 
-## 流式帧、LLM SSE 对话视图与详情操作
+## 内置与自定义插件检视页签（`SSE`、`JWT`、`GraphQL` 与自定义插件）
 
-- **SSE / WebSocket 帧时间线与 LLM 视图**：逐帧展示 `text/event-stream` 与 WebSocket 报文（序号、事件类型/方向、时间戳与载荷预览）；对于 OpenAI、Anthropic、Gemini 流式响应，可切换至 **LLM Transcript** 聚合视图，直接查看模型、完整回复文本、工具调用与 Token 用量。
+Vela 的抓包详情检视器结合常驻内置 Rust 解码器与可独立启停的自定义外部插件槽位：
+
+- **SSE 解码器（`vela.decoder.sse`）**：通用解析**所有** `text/event-stream` 流式响应为结构化事件时间线（`#`、`event`、`id`、`retry`、多行 `data` 与 JSON 美化），不局限于大模型场景；当检测到 OpenAI、Anthropic 或 Gemini 流式分片时，自动提供 **Transcript** 切换视图，汇总模型、完整回复文本、工具调用与 Token 用量。
+- **JWT 检视器（`vela.decoder.jwt`）**：自动识别 `Authorization: Bearer`、`Cookie` 与 JSON 正文中的 JWT，展示 `JWT` 标签并提供专属 **`JWT`** 详情页签（来源字段、算法、`Valid` / `Expired` 过期状态、Header 与 Claims 格式化 JSON），支持一键点击 **在工具箱中打开** 直达 **工具箱 → JWT** 进行验签或重签。
+- **GraphQL 检视器（`vela.decoder.graphql`）**：自动识别 GraphQL 请求（含批量数组），展示 `GQL <Operation>` 标签并解锁 **`GraphQL`** 详情页签，清晰呈现操作类型、操作名、顶层字段、格式化查询与 Variables JSON 树。
+- **第三方外部插件（`ext.*`）**：自定义插件解码的结构化数据会统一呈现在抓包详情解码槽位中，并附带 `Plugin · <插件名>` 来源徽章；`rewrite_request` / `rewrite_response` 改写则实时标注 `REQ` / `RES` 徽章与 **Before / After** 差异对比。
+
+## 流式帧与详情操作
+
+- **WebSocket 帧时间线**：逐帧展示实时与已结束的 WebSocket 报文（序号、方向、时间戳与载荷预览）。
 - **键盘导航与右键菜单**：支持上下方向键快速浏览抓包列表；右键任意记录可直接执行 **在客户端中打开**、**加入 MITM 域名**、**生成 YAML 改写规则**、**重放**、**复制 URL** 或 **复制为 cURL**。
 - **重放与断言**：在界面一键重放历史请求，或在 CI 中通过 `vela capture replay <id> --assert ...` 校验状态码、耗时、响应头、正文文本与 JSON/Protobuf 字段。
 - **一键生成 YAML 规则**：点击详情栏 **YAML Rule**（或运行 `vela rules from-capture <id>`）自动生成针对当前接口的 YAML 规则草稿。

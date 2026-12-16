@@ -1,4 +1,4 @@
-use super::{column, data_text, muted, row, segment_group, segment_tab};
+use super::{Page, column, data_text, muted, row, segment_group, segment_tab};
 use crate::{
     i18n::{Locale, Text, t},
     stores::AppStores,
@@ -16,7 +16,11 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use vela_domain::{PluginHealth, PluginInfo, PluginKind, PluginOrigin};
+use vela_domain::{
+    PLUGIN_CAPTURE, PLUGIN_DIAGNOSTICS, PLUGIN_GRAPHQL, PLUGIN_JWT, PLUGIN_PROTOBUF,
+    PLUGIN_ROUTING, PLUGIN_SSE, PLUGIN_TOOLBOX, PLUGIN_YAML_RULES, PluginHealth, PluginInfo,
+    PluginKind, PluginOrigin,
+};
 
 const DEFAULT_PROTOBUF_TEMPLATE: &str = r#"# Vela Protobuf / RPC Schema Configuration
 # Standard gRPC paths (/<package>.<Service>/<Method>) are auto-resolved from compiled .proto files.
@@ -45,50 +49,62 @@ enum SchemaInventoryTab {
     Messages,
 }
 
-struct OfficialCatalogEntry {
-    slug: &'static str,
-    name_en: &'static str,
-    name_zh: &'static str,
-    desc_en: &'static str,
-    desc_zh: &'static str,
-    icon: IconName,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PluginFilter {
+    All,
+    BuiltIn,
+    Custom,
 }
 
-const OFFICIAL_CATALOG: [OfficialCatalogEntry; 3] = [
-    OfficialCatalogEntry {
-        slug: "llm-sse-decoder",
-        name_en: "LLM SSE Decoder",
-        name_zh: "LLM SSE 解码器",
-        desc_en: "Aggregates OpenAI, Anthropic & Gemini SSE streams into structured transcripts and token usage.",
-        desc_zh: "将 OpenAI、Anthropic 与 Gemini SSE 流聚合为结构化对话、工具调用与 Token 用量。",
-        icon: IconName::SquareTerminal,
-    },
-    OfficialCatalogEntry {
-        slug: "jwt-inspector",
-        name_en: "JWT Inspector",
-        name_zh: "JWT 检查器",
-        desc_en: "Detects JWT tokens in Bearer headers and JSON bodies, decoding header, claims & expiry.",
-        desc_zh: "自动识别 Bearer 头与 JSON 中的 JWT，解析 Header、Claims 与过期状态。",
-        icon: IconName::Shield,
-    },
-    OfficialCatalogEntry {
-        slug: "graphql-inspector",
-        name_en: "GraphQL Inspector",
-        name_zh: "GraphQL 检查器",
-        desc_en: "Extracts GraphQL operation name, type, top-level fields, variables and formatted queries.",
-        desc_zh: "提取 GraphQL 操作名、请求类型、查询字段、变量并格式化查询语句。",
-        icon: IconName::FileCode,
-    },
-];
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScaffoldLang {
+    Rust,
+    Go,
+    Node,
+    Python,
+    Shell,
+}
+
+impl ScaffoldLang {
+    const ALL: [Self; 5] = [Self::Rust, Self::Go, Self::Node, Self::Python, Self::Shell];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Rust => "Rust",
+            Self::Go => "Go",
+            Self::Node => "Node.js",
+            Self::Python => "Python",
+            Self::Shell => "Shell",
+        }
+    }
+
+    fn cli_arg(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Go => "go",
+            Self::Node => "node",
+            Self::Python => "python",
+            Self::Shell => "shell",
+        }
+    }
+
+    fn command(self) -> String {
+        format!(
+            "vela plugin new my-plugin --lang {} --install --link",
+            self.cli_arg()
+        )
+    }
+}
 
 pub(super) struct PluginsView {
     stores: AppStores,
     tab: PluginsTab,
+    filter: PluginFilter,
+    scaffold_lang: ScaffoldLang,
     inventory_tab: SchemaInventoryTab,
     schema_search: Option<Entity<InputState>>,
     proto_editor: Option<Entity<EditorState>>,
     expanded_diag_plugin: Option<String>,
-    installing_official: Option<String>,
     busy: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -105,14 +121,25 @@ impl PluginsView {
             "proto" | "protobuf" | "schemas" => PluginsTab::Protobuf,
             _ => PluginsTab::Plugins,
         };
+        let initial_filter = match std::env::var("VELA_MOCK_PLUGINS_FILTER")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "builtin" | "built-in" => PluginFilter::BuiltIn,
+            "custom" | "external" => PluginFilter::Custom,
+            _ => PluginFilter::All,
+        };
         Self {
             stores,
             tab: initial_tab,
+            filter: initial_filter,
+            scaffold_lang: ScaffoldLang::Rust,
             inventory_tab: SchemaInventoryTab::Services,
             schema_search: None,
             proto_editor: None,
             expanded_diag_plugin: None,
-            installing_official: None,
             busy: false,
             _subscriptions: subscriptions,
         }
@@ -195,34 +222,6 @@ impl PluginsView {
                         if let Some(err) = snap.protobuf_error {
                             view.stores.push_error_toast(err, cx);
                         }
-                    }
-                    Err(err) => view.stores.push_error_toast(err.to_string(), cx),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn install_official_plugin(&mut self, slug: String, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        self.installing_official = Some(slug.clone());
-        cx.notify();
-        let runtime = self.stores.runtime.clone();
-        cx.spawn(async move |this, cx| {
-            let res = runtime.install_official_plugin(slug.clone()).await;
-            let _ = this.update(cx, |view, cx| {
-                view.busy = false;
-                view.installing_official = None;
-                match res {
-                    Ok((info, _)) => {
-                        view.stores.push_success_toast(
-                            format!("Installed official plugin `{}` ({})", info.id, info.name),
-                            cx,
-                        );
                     }
                     Err(err) => view.stores.push_error_toast(err.to_string(), cx),
                 }
@@ -447,11 +446,15 @@ impl PluginsView {
         let plugin_id_test = plugin.id.clone();
         let plugin_id_remove = plugin.id.clone();
         let plugin_id_diag = plugin.id.clone();
-        let is_proto = plugin.id == vela_domain::PLUGIN_PROTOBUF;
+        let is_proto = plugin.id == PLUGIN_PROTOBUF;
+        let is_builtin = plugin.origin == PluginOrigin::BuiltIn;
         let is_external = plugin.origin == PluginOrigin::External;
         let has_diag = plugin.last_error.is_some() || plugin.last_stderr.is_some();
         let diag_expanded = self.expanded_diag_plugin.as_deref() == Some(plugin.id.as_str());
         let theme = cx.theme().clone();
+        let dark = theme.mode.is_dark();
+        let pill_alpha = if dark { 0.18 } else { 0.12 };
+
         let (status_label, status_color) = match &plugin.health {
             PluginHealth::Active => (if is_zh { "已启用" } else { "Active" }, theme.success),
             PluginHealth::Disabled => (
@@ -460,13 +463,25 @@ impl PluginsView {
             ),
             PluginHealth::Error { .. } => (if is_zh { "异常" } else { "Error" }, theme.danger),
         };
-        let (icon, icon_accent) = match plugin.kind {
-            PluginKind::Capture => (IconName::Bug, theme.chart_1),
-            PluginKind::Routing => (IconName::Waypoints, theme.chart_3),
-            PluginKind::Diagnostics => (IconName::Radar, theme.chart_2),
-            PluginKind::RuleEngine => (IconName::FileCode, theme.chart_4),
-            PluginKind::ProtocolDecoder => (IconName::LayoutGrid, theme.chart_2),
-            PluginKind::External => (IconName::SquareTerminal, theme.primary),
+        let (icon, icon_accent) = match plugin.id.as_str() {
+            PLUGIN_CAPTURE => (IconName::Bug, theme.chart_1),
+            PLUGIN_ROUTING => (IconName::Waypoints, theme.chart_3),
+            PLUGIN_DIAGNOSTICS => (IconName::Radar, theme.chart_2),
+            PLUGIN_YAML_RULES => (IconName::FileCode, theme.chart_4),
+            PLUGIN_PROTOBUF => (IconName::LayoutGrid, theme.chart_2),
+            PLUGIN_SSE => (IconName::Zap, theme.primary),
+            PLUGIN_JWT => (IconName::Shield, theme.chart_1),
+            PLUGIN_GRAPHQL => (IconName::FileCode, theme.warning),
+            PLUGIN_TOOLBOX => (IconName::Command, theme.chart_3),
+            _ => match plugin.kind {
+                PluginKind::Capture => (IconName::Bug, theme.chart_1),
+                PluginKind::Routing => (IconName::Waypoints, theme.chart_3),
+                PluginKind::Diagnostics => (IconName::Radar, theme.chart_2),
+                PluginKind::RuleEngine => (IconName::FileCode, theme.chart_4),
+                PluginKind::ProtocolDecoder => (IconName::LayoutGrid, theme.chart_2),
+                PluginKind::Toolbox => (IconName::Command, theme.chart_3),
+                PluginKind::External => (IconName::SquareTerminal, theme.primary),
+            },
         };
         let icon_fg = if plugin.enabled {
             icon_accent
@@ -474,17 +489,94 @@ impl PluginsView {
             theme.muted_foreground
         };
         let icon_bg = if plugin.enabled {
-            icon_accent.opacity(if theme.mode.is_dark() { 0.18 } else { 0.11 })
+            icon_accent.opacity(if dark { 0.18 } else { 0.11 })
         } else {
             theme.secondary
         };
+
+        let quick_nav: Option<(IconName, Text, Page)> = match plugin.id.as_str() {
+            PLUGIN_TOOLBOX => Some((IconName::Command, Text::PluginOpenTools, Page::Tools)),
+            PLUGIN_YAML_RULES => Some((
+                IconName::FileCode,
+                Text::PluginOpenRewrite,
+                Page::RewriteRules,
+            )),
+            PLUGIN_CAPTURE | PLUGIN_SSE | PLUGIN_JWT | PLUGIN_GRAPHQL => {
+                Some((IconName::Bug, Text::PluginOpenCapture, Page::Capture))
+            }
+            PLUGIN_DIAGNOSTICS => {
+                Some((IconName::Radar, Text::PluginOpenProbe, Page::Connectivity))
+            }
+            PLUGIN_ROUTING => Some((IconName::Waypoints, Text::PluginOpenPolicy, Page::Policy)),
+            _ => None,
+        };
+
+        let mut badges = row().w_full().flex_wrap().items_center().gap_1();
+        if plugin.toggleable {
+            if is_builtin {
+                badges = badges.child(
+                    div()
+                        .flex_none()
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded(radius::BADGE)
+                        .bg(theme.primary.opacity(pill_alpha))
+                        .text_size(text::BADGE)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.primary)
+                        .child(t(locale, Text::BadgeBuiltIn)),
+                );
+            } else if plugin.official {
+                badges = badges.child(
+                    div()
+                        .flex_none()
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded(radius::BADGE)
+                        .bg(theme.success.opacity(pill_alpha))
+                        .text_size(text::BADGE)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.success)
+                        .child(t(locale, Text::BadgeOfficial)),
+                );
+            } else {
+                badges = badges.child(
+                    div()
+                        .flex_none()
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded(radius::BADGE)
+                        .bg(theme.chart_4.opacity(pill_alpha))
+                        .text_size(text::BADGE)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.chart_4)
+                        .child(t(locale, Text::BadgeCustom)),
+                );
+            }
+        }
+        for surface in &plugin.ui_surfaces {
+            badges = badges.child(
+                div()
+                    .flex_none()
+                    .px_1p5()
+                    .py(px(1.))
+                    .rounded(radius::BADGE)
+                    .bg(theme.muted.opacity(if dark { 0.85 } else { 0.9 }))
+                    .border_1()
+                    .border_color(theme.border.opacity(0.7))
+                    .text_size(text::BADGE)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.foreground.opacity(0.85))
+                    .child(surface.clone()),
+            );
+        }
 
         column()
             .w_full()
             .h_full()
             .min_w_0()
-            .p_4()
-            .gap_3()
+            .p_3p5()
+            .gap_2p5()
             .justify_between()
             .rounded(radius::CARD)
             .bg(theme.group_box)
@@ -493,7 +585,7 @@ impl PluginsView {
             .child(
                 column()
                     .w_full()
-                    .gap_2p5()
+                    .gap_2()
                     .child(
                         row()
                             .w_full()
@@ -510,7 +602,7 @@ impl PluginsView {
                                     .child(
                                         div()
                                             .flex_none()
-                                            .size(px(34.))
+                                            .size(px(32.))
                                             .rounded(radius::PANEL)
                                             .bg(icon_bg)
                                             .flex()
@@ -539,20 +631,59 @@ impl PluginsView {
                                             ),
                                     ),
                             )
-                            .child(
+                            .child(if plugin.toggleable {
                                 Switch::new(("plugin-page-switch", idx))
                                     .small()
                                     .checked(plugin.enabled)
-                                    .disabled(!plugin.toggleable || self.busy)
+                                    .disabled(self.busy)
                                     .on_click(cx.listener(move |this, checked, _, cx| {
                                         this.toggle_plugin(plugin_id.clone(), *checked, cx);
-                                    })),
-                            ),
+                                    }))
+                                    .into_any_element()
+                            } else {
+                                let (badge_bg, badge_border, badge_fg) = if dark {
+                                    (
+                                        hsla(199. / 360., 0.95, 0.56, 0.24),
+                                        hsla(199. / 360., 0.95, 0.68, 0.62),
+                                        hsla(198. / 360., 1.0, 0.80, 1.0),
+                                    )
+                                } else {
+                                    (
+                                        hsla(203. / 360., 0.94, 0.46, 0.15),
+                                        hsla(203. / 360., 0.92, 0.42, 0.50),
+                                        hsla(205. / 360., 0.95, 0.34, 1.0),
+                                    )
+                                };
+                                row()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_1p5()
+                                    .py(px(2.))
+                                    .rounded(radius::BADGE)
+                                    .bg(badge_bg)
+                                    .border_1()
+                                    .border_color(badge_border)
+                                    .child(
+                                        Icon::new(IconName::CircleCheck)
+                                            .size(px(11.5))
+                                            .text_color(badge_fg),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(text::BADGE)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(badge_fg)
+                                            .child(t(locale, Text::BadgeBuiltIn)),
+                                    )
+                                    .into_any_element()
+                            }),
                     )
+                    .child(badges)
                     .child(
                         muted(plugin.description.clone(), cx)
                             .text_size(text::COMPACT)
-                            .line_height(px(18.)),
+                            .line_height(px(17.5)),
                     )
                     .when_some(
                         match &plugin.health {
@@ -689,20 +820,24 @@ impl PluginsView {
                             .gap_1p5()
                             .child(
                                 div()
-                                    .size(px(6.))
+                                    .w(px(10.))
+                                    .h(px(10.))
                                     .flex_none()
-                                    .rounded_full()
-                                    .bg(status_color),
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(div().size(px(6.)).rounded_full().bg(status_color)),
                             )
                             .child(
                                 div()
                                     .flex_none()
+                                    .whitespace_nowrap()
                                     .text_size(text::CAPTION)
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(status_color)
                                     .child(status_label),
                             )
-                            .when(!plugin.hooks.is_empty(), |r| {
+                            .when(is_external && !plugin.hooks.is_empty(), |r| {
                                 r.child(
                                     data_text(format!("· {}", plugin.hooks.join(" · ")), cx)
                                         .flex_1()
@@ -713,65 +848,75 @@ impl PluginsView {
                                 )
                             }),
                     )
-                    .when(is_proto || is_external, |r| {
-                        r.child(
-                            row()
-                                .flex_none()
-                                .gap_1()
-                                .items_center()
-                                .when(is_proto, |r| {
-                                    r.child(
-                                        Button::new(("plugin-open-proto", idx))
-                                            .xsmall()
-                                            .outline()
-                                            .rounded(radius::CONTROL)
-                                            .icon(IconName::FileCode)
-                                            .label(if is_zh { "配置协议" } else { "Schemas" })
-                                            .disabled(!plugin.enabled)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.tab = PluginsTab::Protobuf;
-                                                cx.notify();
-                                            })),
-                                    )
-                                })
-                                .when(is_external, |r| {
-                                    r.child(
-                                        Button::new(("plugin-test-ext", idx))
-                                            .xsmall()
-                                            .outline()
-                                            .rounded(radius::CONTROL)
-                                            .icon(IconName::Play)
-                                            .label(if is_zh { "测试" } else { "Test" })
-                                            .disabled(self.busy)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.test_external_plugin(
-                                                    plugin_id_test.clone(),
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new(("plugin-rm-ext", idx))
-                                            .xsmall()
-                                            .ghost()
-                                            .rounded(radius::CONTROL)
-                                            .icon(IconName::Trash)
-                                            .tooltip(if is_zh {
-                                                "卸载插件"
-                                            } else {
-                                                "Remove plugin"
-                                            })
-                                            .disabled(self.busy)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.remove_external_plugin(
-                                                    plugin_id_remove.clone(),
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                }),
-                        )
-                    }),
+                    .child(
+                        row()
+                            .flex_none()
+                            .gap_1()
+                            .items_center()
+                            .when(is_proto, |r| {
+                                r.child(
+                                    Button::new(("plugin-open-proto", idx))
+                                        .xsmall()
+                                        .outline()
+                                        .rounded(radius::CONTROL)
+                                        .icon(IconName::FileCode)
+                                        .label(t(locale, Text::PluginOpenSchemas))
+                                        .disabled(!plugin.enabled)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.tab = PluginsTab::Protobuf;
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when_some(quick_nav, |r, (nav_icon, nav_label, target_page)| {
+                                let nav_stores = self.stores.clone();
+                                r.child(
+                                    Button::new(("plugin-open-surface", idx))
+                                        .xsmall()
+                                        .outline()
+                                        .rounded(radius::CONTROL)
+                                        .icon(nav_icon)
+                                        .label(t(locale, nav_label))
+                                        .disabled(!plugin.enabled)
+                                        .on_click(move |_, _, cx| {
+                                            nav_stores.navigate_to(target_page, cx);
+                                        }),
+                                )
+                            })
+                            .when(is_external, |r| {
+                                r.child(
+                                    Button::new(("plugin-test-ext", idx))
+                                        .xsmall()
+                                        .outline()
+                                        .rounded(radius::CONTROL)
+                                        .icon(IconName::Play)
+                                        .label(if is_zh { "测试" } else { "Test" })
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.test_external_plugin(plugin_id_test.clone(), cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new(("plugin-rm-ext", idx))
+                                        .xsmall()
+                                        .ghost()
+                                        .rounded(radius::CONTROL)
+                                        .icon(IconName::Trash)
+                                        .tooltip(if is_zh {
+                                            "卸载插件"
+                                        } else {
+                                            "Uninstall plugin"
+                                        })
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_external_plugin(
+                                                plugin_id_remove.clone(),
+                                                cx,
+                                            );
+                                        })),
+                                )
+                            }),
+                    ),
             )
     }
 
@@ -779,189 +924,324 @@ impl PluginsView {
         let is_zh = matches!(locale, Locale::ZhCn);
         let snap = self.stores.settings.read(cx).snapshot.plugins.clone();
         let theme = cx.theme().clone();
-        let builtin: Vec<_> = snap
+        let dark = theme.mode.is_dark();
+        let pill_alpha = if dark { 0.18 } else { 0.12 };
+
+        let total_count = snap.plugins.len();
+        let enabled_count = snap.plugins.iter().filter(|p| p.enabled).count();
+        let builtin_count = snap
+            .plugins
+            .iter()
+            .filter(|p| p.origin == PluginOrigin::BuiltIn)
+            .count();
+        let custom_count = snap
+            .plugins
+            .iter()
+            .filter(|p| p.origin == PluginOrigin::External)
+            .count();
+
+        let visible: Vec<(usize, &PluginInfo)> = snap
             .plugins
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.origin == PluginOrigin::BuiltIn)
-            .collect();
-        let external: Vec<_> = snap
-            .plugins
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.origin == PluginOrigin::External)
+            .filter(|(_, p)| match self.filter {
+                PluginFilter::All => true,
+                PluginFilter::BuiltIn => p.origin == PluginOrigin::BuiltIn,
+                PluginFilter::Custom => p.origin == PluginOrigin::External,
+            })
             .collect();
 
-        let section_header = |title: &str, subtitle: &str, cx: &App| {
-            row()
-                .flex_none()
-                .w_full()
-                .justify_between()
-                .items_center()
-                .pt_1()
-                .child(
-                    div()
-                        .text_size(text::SECTION)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(cx.theme().foreground)
-                        .child(title.to_owned()),
+        let filter_bar = row()
+            .flex_none()
+            .w_full()
+            .justify_between()
+            .items_center()
+            .gap_3()
+            .child(
+                segment_group(cx)
+                    .child(
+                        segment_tab(
+                            "plugins-filter-all",
+                            format!("{} ({total_count})", t(locale, Text::PluginFilterAll)),
+                            self.filter == PluginFilter::All,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.filter = PluginFilter::All;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        segment_tab(
+                            "plugins-filter-builtin",
+                            format!("{} ({builtin_count})", t(locale, Text::PluginFilterBuiltIn)),
+                            self.filter == PluginFilter::BuiltIn,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.filter = PluginFilter::BuiltIn;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        segment_tab(
+                            "plugins-filter-custom",
+                            format!("{} ({custom_count})", t(locale, Text::PluginFilterCustom)),
+                            self.filter == PluginFilter::Custom,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.filter = PluginFilter::Custom;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(
+                muted(
+                    if is_zh {
+                        format!(
+                            "已启用 {enabled_count}/{total_count} · 内置插件始终启用，自定义 JSON-RPC 插件支持开关与管理"
+                        )
+                    } else {
+                        format!(
+                            "{enabled_count}/{total_count} active · Built-in plugins are always active; custom JSON-RPC plugins can be toggled"
+                        )
+                    },
+                    cx,
                 )
-                .child(
-                    muted(subtitle.to_owned(), cx)
-                        .text_size(text::CAPTION)
-                        .truncate(),
-                )
-        };
+                .text_size(text::CAPTION)
+                .truncate(),
+            );
 
-        let mut builtin_grid = div().flex_none().w_full().grid().grid_cols(3).gap_3();
-        for (i, p) in builtin {
-            builtin_grid = builtin_grid.child(self.render_plugin_card(p, i, locale, cx));
+        let mut unified_grid = div().flex_none().w_full().grid().grid_cols(3).gap_3();
+        for (i, p) in &visible {
+            unified_grid = unified_grid.child(self.render_plugin_card(p, *i, locale, cx));
         }
 
-        let dark = theme.mode.is_dark();
-        let icon_alpha = if dark { 0.18 } else { 0.11 };
-        let mut official_grid = div().flex_none().w_full().grid().grid_cols(3).gap_3();
-        for (idx, item) in OFFICIAL_CATALOG.iter().enumerate() {
-            let ext_id = format!("ext.{}", item.slug);
-            let installed = snap
-                .plugins
-                .iter()
-                .any(|p| p.id == ext_id || p.id == item.slug);
-            let installing = self.installing_official.as_deref() == Some(item.slug);
-            let accent = match idx {
-                0 => theme.chart_1,
-                1 => theme.chart_2,
-                _ => theme.chart_3,
-            };
-            let slug = item.slug.to_owned();
-            official_grid = official_grid.child(
-                column()
+        // Compact "Build Custom Plugins in Any Language" card
+        let scaffold_cmd = self.scaffold_lang.command();
+        let scaffold_copy = scaffold_cmd.clone();
+        let copy_stores = self.stores.clone();
+
+        let mut lang_tabs = segment_group(cx);
+        for (idx, lang) in ScaffoldLang::ALL.into_iter().enumerate() {
+            lang_tabs = lang_tabs.child(
+                segment_tab(
+                    ("plugins-scaffold-lang", idx),
+                    lang.label(),
+                    self.scaffold_lang == lang,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.scaffold_lang = lang;
+                    cx.notify();
+                })),
+            );
+        }
+
+        let sdk_guide_card = column()
+            .flex_none()
+            .w_full()
+            .p_4()
+            .gap_3()
+            .rounded(radius::CARD)
+            .bg(theme.group_box)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                row()
                     .w_full()
-                    .h_full()
-                    .min_w_0()
-                    .p_3p5()
-                    .gap_2p5()
                     .justify_between()
-                    .rounded(radius::CARD)
-                    .bg(theme.group_box)
-                    .border_1()
-                    .border_color(if installed {
-                        theme.success.opacity(0.45)
-                    } else {
-                        theme.border
-                    })
+                    .items_center()
+                    .gap_3()
                     .child(
                         column()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(IconName::SquareTerminal)
+                                            .small()
+                                            .text_color(theme.primary),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(text::SECTION)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.foreground)
+                                            .child(t(locale, Text::BuildCustomPluginTitle)),
+                                    ),
+                            )
+                            .child(
+                                muted(t(locale, Text::BuildCustomPluginDesc), cx)
+                                    .text_size(text::COMPACT),
+                            ),
+                    )
+                    .child(
+                        Button::new("plugins-sdk-install-folder")
+                            .small()
+                            .outline()
+                            .rounded(radius::CONTROL)
+                            .icon(IconName::FolderOpen)
+                            .label(if is_zh {
+                                "安装插件目录…"
+                            } else {
+                                "Install Folder…"
+                            })
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.install_external_plugin(cx);
+                            })),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2p5()
+                    .child(lang_tabs)
+                    .child(
+                        row()
+                            .flex_1()
+                            .min_w(px(300.))
+                            .items_center()
+                            .gap_1p5()
+                            .px_2p5()
+                            .py_1()
+                            .rounded(radius::CONTROL)
+                            .bg(theme.muted.opacity(0.65))
+                            .border_1()
+                            .border_color(theme.border.opacity(0.8))
+                            .child(
+                                data_text(scaffold_cmd, cx)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(text::CAPTION)
+                                    .text_color(theme.foreground)
+                                    .truncate(),
+                            )
+                            .child(
+                                Button::new("plugins-copy-scaffold")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(IconName::Copy)
+                                    .label(t(locale, Text::Copy))
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            scaffold_copy.clone(),
+                                        ));
+                                        copy_stores.push_success_toast(
+                                            if is_zh {
+                                                "已复制插件脚手架命令"
+                                            } else {
+                                                "Copied plugin scaffold command."
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                            ),
+                    ),
+            )
+            .child(
+                column()
+                    .w_full()
+                    .gap_1p5()
+                    .pt_2p5()
+                    .border_t_1()
+                    .border_color(theme.border.opacity(0.6))
+                    .child(
+                        row()
                             .w_full()
+                            .justify_between()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(text::CAPTION)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child(t(locale, Text::CustomPluginHooksTitle)),
+                            )
+                            .child(
+                                data_text(snap.plugins_dir.clone(), cx)
+                                    .text_size(text::BADGE)
+                                    .text_color(theme.muted_foreground)
+                                    .truncate(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .grid()
+                            .grid_cols(2)
                             .gap_2()
                             .child(
                                 row()
                                     .w_full()
                                     .min_w_0()
-                                    .justify_between()
                                     .items_center()
                                     .gap_2()
+                                    .px_2p5()
+                                    .py_1p5()
+                                    .rounded(radius::CONTROL)
+                                    .bg(theme.muted.opacity(0.42))
+                                    .border_1()
+                                    .border_color(theme.border.opacity(0.6))
                                     .child(
-                                        row()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .flex_none()
-                                                    .size(px(30.))
-                                                    .rounded(radius::PANEL)
-                                                    .bg(accent.opacity(icon_alpha))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .child(
-                                                        Icon::new(item.icon)
-                                                            .small()
-                                                            .text_color(accent),
-                                                    ),
-                                            )
-                                            .child(
-                                                column()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .gap_0()
-                                                    .child(
-                                                        div()
-                                                            .text_size(text::BODY)
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(theme.foreground)
-                                                            .truncate()
-                                                            .child(if is_zh {
-                                                                item.name_zh
-                                                            } else {
-                                                                item.name_en
-                                                            }),
-                                                    )
-                                                    .child(
-                                                        data_text(item.slug, cx)
-                                                            .text_size(text::BADGE)
-                                                            .text_color(theme.muted_foreground)
-                                                            .truncate(),
-                                                    ),
-                                            ),
-                                    )
-                                    .child(if installed {
-                                        div()
+                                        data_text("decode_payload", cx)
                                             .flex_none()
-                                            .px_2()
-                                            .py(px(2.))
+                                            .px_1p5()
+                                            .py(px(1.))
                                             .rounded(radius::BADGE)
-                                            .bg(theme.success.opacity(0.16))
+                                            .bg(theme.chart_2.opacity(pill_alpha))
                                             .text_size(text::BADGE)
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.success)
-                                            .child(t(locale, Text::InstalledBadge))
-                                            .into_any_element()
-                                    } else {
-                                        Button::new(("official-plugin-install", idx))
-                                            .xsmall()
-                                            .primary()
-                                            .rounded(radius::CONTROL)
-                                            .icon(IconName::Download)
-                                            .label(if installing {
-                                                t(locale, Text::Working)
-                                            } else {
-                                                t(locale, Text::InstallOfficialPlugin)
-                                            })
-                                            .disabled(self.busy)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.install_official_plugin(slug.clone(), cx);
-                                            }))
-                                            .into_any_element()
-                                    }),
+                                            .text_color(theme.chart_2),
+                                    )
+                                    .child(
+                                        muted(t(locale, Text::CustomPluginHookDecode), cx)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(text::CAPTION),
+                                    ),
                             )
                             .child(
-                                muted(if is_zh { item.desc_zh } else { item.desc_en }, cx)
-                                    .text_size(text::COMPACT)
-                                    .line_height(px(18.)),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .w_full()
-                            .pt_1p5()
-                            .border_t_1()
-                            .border_color(theme.border.opacity(0.5))
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                data_text("Python 3 · JSON-RPC · decode_payload", cx)
-                                    .text_size(text::BADGE)
-                                    .text_color(theme.muted_foreground.opacity(0.85)),
+                                row()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_2()
+                                    .px_2p5()
+                                    .py_1p5()
+                                    .rounded(radius::CONTROL)
+                                    .bg(theme.muted.opacity(0.42))
+                                    .border_1()
+                                    .border_color(theme.border.opacity(0.6))
+                                    .child(
+                                        data_text("rewrite_request / rewrite_response", cx)
+                                            .flex_none()
+                                            .px_1p5()
+                                            .py(px(1.))
+                                            .rounded(radius::BADGE)
+                                            .bg(theme.chart_4.opacity(pill_alpha))
+                                            .text_size(text::BADGE)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.chart_4),
+                                    )
+                                    .child(
+                                        muted(t(locale, Text::CustomPluginHookRewrite), cx)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(text::CAPTION),
+                                    ),
                             ),
                     ),
             );
-        }
-
-        let scaffold_cmd = "vela plugin new my-decoder --lang python --install --link";
-        let scaffold_copy = scaffold_cmd.to_owned();
 
         let mut scroll = column()
             .id("plugins-catalog-scroll")
@@ -969,158 +1249,35 @@ impl PluginsView {
             .min_h(px(0.))
             .w_full()
             .gap_3()
+            .pb_2()
             .overflow_y_scroll()
-            .child(section_header(
-                if is_zh {
-                    "内置插件"
-                } else {
-                    "Built-in Plugins"
-                },
-                if is_zh {
-                    "Vela 官方内置插件，按需开启或停用对应能力与页面入口"
-                } else {
-                    "Official plugins bundled with Vela — toggle to enable or hide their capabilities"
-                },
-                cx,
-            ))
-            .child(builtin_grid)
-            .child(section_header(
-                if is_zh {
-                    "自定义插件"
-                } else {
-                    "Custom Plugins"
-                },
-                &snap.plugins_dir,
-                cx,
-            ))
-            .child(
-                column()
-                    .flex_none()
-                    .w_full()
-                    .gap_2()
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_size(text::COMPACT)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.foreground)
-                                    .child(t(locale, Text::OfficialPluginsTitle)),
-                            )
-                            .child(
-                                muted(t(locale, Text::OfficialPluginsHint), cx)
-                                    .text_size(text::CAPTION)
-                                    .truncate(),
-                            ),
-                    )
-                    .child(official_grid),
-            );
+            .child(filter_bar);
 
-        if external.is_empty() {
+        if visible.is_empty() {
             scroll = scroll.child(
                 div()
                     .flex_none()
                     .w_full()
-                    .p_4()
+                    .px_4()
+                    .py_3()
                     .rounded(radius::CARD)
                     .bg(theme.group_box)
                     .border_1()
                     .border_color(theme.border)
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .items_center()
-                            .gap_4()
-                            .child(
-                                column()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .text_size(text::BODY)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.foreground)
-                                            .child(if is_zh {
-                                                "支持任意语言的 JSON-RPC 插件"
-                                            } else {
-                                                "Extend Vela with JSON-RPC plugins in any language"
-                                            }),
-                                    )
-                                    .child(
-                                        muted(
-                                            if is_zh {
-                                                "使用 Python、Node、Shell 或 Go 编写自定义协议解码器与请求/响应改写钩子。"
-                                            } else {
-                                                "Write custom protocol decoders or request/response rewriters in Python, Node, Shell, or Go."
-                                            },
-                                            cx,
-                                        )
-                                        .text_size(text::COMPACT),
-                                    )
-                                    .child(
-                                        row()
-                                            .mt_0p5()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .px_2p5()
-                                            .py_1()
-                                            .rounded(radius::CONTROL)
-                                            .bg(theme.muted.opacity(0.65))
-                                            .border_1()
-                                            .border_color(theme.border.opacity(0.75))
-                                            .child(
-                                                data_text(scaffold_cmd, cx)
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .text_size(text::CAPTION)
-                                                    .text_color(theme.foreground)
-                                                    .truncate(),
-                                            )
-                                            .child(
-                                                Button::new("plugins-copy-scaffold")
-                                                    .xsmall()
-                                                    .ghost()
-                                                    .icon(IconName::Copy)
-                                                    .on_click(move |_, _, cx| {
-                                                        cx.write_to_clipboard(
-                                                            ClipboardItem::new_string(
-                                                                scaffold_copy.clone(),
-                                                            ),
-                                                        );
-                                                    }),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                Button::new("plugins-empty-install")
-                                    .small()
-                                    .outline()
-                                    .rounded(radius::CONTROL)
-                                    .icon(IconName::FolderOpen)
-                                    .label(if is_zh {
-                                        "安装插件目录…"
-                                    } else {
-                                        "Install Folder…"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.install_external_plugin(cx);
-                                    })),
-                            ),
-                    ),
+                    .child(muted(
+                        if is_zh {
+                            "暂未安装第三方自定义插件。可在下方任意语言模板一键脚手架生成，或点击「安装插件目录…」。"
+                        } else {
+                            "No custom external plugins installed yet. Scaffold one in any language below or click Install Folder…"
+                        },
+                        cx,
+                    )),
             );
         } else {
-            let mut ext_grid = div().flex_none().w_full().grid().grid_cols(3).gap_3();
-            for (i, p) in external {
-                ext_grid = ext_grid.child(self.render_plugin_card(p, i, locale, cx));
-            }
-            scroll = scroll.child(ext_grid);
+            scroll = scroll.child(unified_grid);
         }
 
+        scroll = scroll.child(sdk_guide_card);
         scroll.into_any_element()
     }
 

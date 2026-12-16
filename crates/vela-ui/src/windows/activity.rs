@@ -140,14 +140,29 @@ fn telemetry_lane(lane: TelemetryLane<'_>, cx: &App) -> Div {
             row()
                 .w_full()
                 .justify_between()
+                .items_center()
+                .gap_2()
                 .child(
                     row()
-                        .gap_1p5()
-                        .child(div().size(px(7.)).rounded_full().bg(color))
+                        .min_w_0()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .w(px(16.))
+                                .h(px(16.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(div().size(px(7.)).rounded_full().bg(color)),
+                        )
                         .child(micro_label(title, cx)),
                 )
                 .child(
                     data_text(format!("peak {}", rate(peak_rate)), cx)
+                        .flex_none()
+                        .whitespace_nowrap()
                         .text_size(text::CAPTION)
                         .text_color(cx.theme().muted_foreground),
                 ),
@@ -155,23 +170,35 @@ fn telemetry_lane(lane: TelemetryLane<'_>, cx: &App) -> Div {
         .child(
             row()
                 .items_baseline()
-                .gap_1()
+                .gap_2()
                 .child(
                     div()
+                        .w(px(16.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .text_size(px(15.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(color)
                         .child(arrow),
                 )
                 .child(
-                    data_text(number.to_owned(), cx)
-                        .text_size(text::METRIC)
-                        .font_weight(FontWeight::BOLD),
-                )
-                .child(
-                    data_text(unit.to_owned(), cx)
-                        .text_size(text::BODY)
-                        .text_color(cx.theme().muted_foreground),
+                    row()
+                        .items_baseline()
+                        .gap_1()
+                        .child(
+                            data_text(number.to_owned(), cx)
+                                .whitespace_nowrap()
+                                .text_size(text::METRIC)
+                                .font_weight(FontWeight::BOLD),
+                        )
+                        .child(
+                            data_text(unit.to_owned(), cx)
+                                .whitespace_nowrap()
+                                .text_size(text::BODY)
+                                .text_color(cx.theme().muted_foreground),
+                        ),
                 ),
         )
         .child(div().w_full().h(px(64.)).child(chart))
@@ -204,10 +231,14 @@ fn protocol_chip(protocol: ConnectionProtocol, cx: &App) -> Div {
         ConnectionProtocol::Tcp => (theme.muted, theme.muted_foreground),
     };
     div()
+        .w(px(48.))
         .flex_none()
-        .px_1p5()
+        .flex()
+        .items_center()
+        .justify_center()
         .py(px(1.5))
         .rounded(px(4.))
+        .whitespace_nowrap()
         .text_size(text::BADGE)
         .font_weight(FontWeight::SEMIBOLD)
         .bg(bg)
@@ -318,9 +349,21 @@ impl Render for ActivityView {
                         row()
                             .min_w_0()
                             .gap_2()
-                            .child(status_dot(settings.connected, cx))
+                            .items_center()
                             .child(
                                 div()
+                                    .w(px(16.))
+                                    .h(px(16.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(status_dot(settings.connected, cx)),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .whitespace_nowrap()
                                     .text_size(px(15.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(t(locale, Text::Throughput)),
@@ -388,18 +431,26 @@ impl Render for ActivityView {
             .child(
                 column()
                     .gap_1()
-                    .child(micro_label(t(locale, Text::TotalTraffic), cx))
+                    .child(
+                        row()
+                            .w_full()
+                            .h(px(22.))
+                            .items_center()
+                            .child(micro_label(t(locale, Text::TotalTraffic), cx)),
+                    )
                     .child(
                         row()
                             .items_baseline()
                             .gap_1()
                             .child(
                                 data_text(total_num.to_owned(), cx)
+                                    .whitespace_nowrap()
                                     .text_size(px(24.))
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
                             .child(
                                 data_text(total_unit.to_owned(), cx)
+                                    .whitespace_nowrap()
                                     .text_size(px(13.))
                                     .text_color(theme.muted_foreground),
                             ),
@@ -426,30 +477,49 @@ impl Render for ActivityView {
                         row()
                             .w_full()
                             .justify_between()
+                            .items_center()
+                            .gap_2()
                             .text_size(px(13.))
                             .child(
-                                data_text(format!("↓ {}", bytes(telemetry.download_total)), cx)
-                                    .text_color(theme.muted_foreground),
+                                row()
+                                    .gap_1()
+                                    .items_baseline()
+                                    .child(div().text_color(theme.chart_1).child("↓"))
+                                    .child(
+                                        data_text(bytes(telemetry.download_total), cx)
+                                            .whitespace_nowrap()
+                                            .text_color(theme.muted_foreground),
+                                    ),
                             )
                             .child(
-                                data_text(format!("↑ {}", bytes(telemetry.upload_total)), cx)
-                                    .text_color(theme.muted_foreground),
+                                row()
+                                    .gap_1()
+                                    .items_baseline()
+                                    .child(div().text_color(theme.chart_2).child("↑"))
+                                    .child(
+                                        data_text(bytes(telemetry.upload_total), cx)
+                                            .whitespace_nowrap()
+                                            .text_color(theme.muted_foreground),
+                                    ),
                             ),
                     ),
             );
 
         let mini_stat = |value: String, label: &str| {
             row()
+                .flex_none()
                 .gap_1()
                 .items_baseline()
                 .child(
                     data_text(value, cx)
+                        .whitespace_nowrap()
                         .text_size(px(14.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.foreground),
                 )
                 .child(
                     div()
+                        .whitespace_nowrap()
                         .text_size(px(13.))
                         .text_color(theme.muted_foreground)
                         .child(label.to_owned()),
@@ -464,27 +534,29 @@ impl Render for ActivityView {
             .gap_2p5()
             .justify_between()
             .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .items_start()
+                column()
+                    .gap_1()
                     .child(
-                        column()
-                            .gap_1()
+                        row()
+                            .w_full()
+                            .h(px(22.))
+                            .justify_between()
+                            .items_center()
                             .child(micro_label(t(locale, Text::Connections), cx))
                             .child(
-                                data_text(telemetry.active_connections.to_string(), cx)
-                                    .text_size(px(24.))
-                                    .font_weight(FontWeight::SEMIBOLD),
+                                Button::new("activity-open-dashboard-top")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(IconName::ArrowUpRight)
+                                    .tooltip(t(locale, Text::Dashboard))
+                                    .on_click(|_, _, cx| open_dashboard(cx)),
                             ),
                     )
                     .child(
-                        Button::new("activity-open-dashboard-top")
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::ArrowUpRight)
-                            .tooltip(t(locale, Text::Dashboard))
-                            .on_click(|_, _, cx| open_dashboard(cx)),
+                        data_text(telemetry.active_connections.to_string(), cx)
+                            .whitespace_nowrap()
+                            .text_size(px(24.))
+                            .font_weight(FontWeight::SEMIBOLD),
                     ),
             )
             .child(
@@ -508,40 +580,62 @@ impl Render for ActivityView {
             .h_full()
             .min_w_0()
             .p_3p5()
-            .gap_2()
+            .gap_2p5()
             .justify_between()
             .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .child(micro_label(t(locale, Text::Profile), cx))
+                column()
+                    .gap_1()
+                    .child(
+                        row()
+                            .w_full()
+                            .h(px(22.))
+                            .justify_between()
+                            .items_center()
+                            .child(micro_label(t(locale, Text::Profile), cx))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px_2()
+                                    .py(px(1.5))
+                                    .rounded_full()
+                                    .whitespace_nowrap()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .bg(mode_color.opacity(if theme.mode.is_dark() {
+                                        0.22
+                                    } else {
+                                        0.14
+                                    }))
+                                    .text_color(mode_color)
+                                    .child(mode_label),
+                            ),
+                    )
                     .child(
                         div()
-                            .px_2()
-                            .py(px(1.5))
-                            .rounded_full()
-                            .text_size(px(12.5))
+                            .text_size(px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .bg(mode_color.opacity(if theme.mode.is_dark() { 0.22 } else { 0.14 }))
-                            .text_color(mode_color)
-                            .child(mode_label),
+                            .truncate()
+                            .child(profile_name),
                     ),
-            )
-            .child(
-                div()
-                    .text_size(px(19.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate()
-                    .child(profile_name),
             )
             .child(
                 row()
                     .gap_1p5()
+                    .items_center()
                     .min_w_0()
                     .child(
-                        Icon::new(IconName::Wifi)
-                            .small()
-                            .text_color(theme.muted_foreground),
+                        div()
+                            .w(px(16.))
+                            .h(px(16.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Icon::new(IconName::Wifi)
+                                    .small()
+                                    .text_color(theme.muted_foreground),
+                            ),
                     )
                     .child(
                         div()
@@ -619,20 +713,32 @@ impl Render for ActivityView {
                                     row()
                                         .flex_1()
                                         .min_w_0()
+                                        .items_center()
                                         .gap_2()
-                                        .child(match self.rank_tab {
-                                            RankTab::Process => {
-                                                process_icon(&entry.name, "", px(20.), cx)
-                                            }
-                                            RankTab::Domain => Icon::new(IconName::Globe)
-                                                .xsmall()
-                                                .text_color(theme.muted_foreground)
-                                                .into_any_element(),
-                                            RankTab::Policy => Icon::new(IconName::Waypoints)
-                                                .xsmall()
-                                                .text_color(theme.muted_foreground)
-                                                .into_any_element(),
-                                        })
+                                        .child(
+                                            div()
+                                                .w(px(20.))
+                                                .h(px(20.))
+                                                .flex_none()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(match self.rank_tab {
+                                                    RankTab::Process => {
+                                                        process_icon(&entry.name, "", px(20.), cx)
+                                                    }
+                                                    RankTab::Domain => Icon::new(IconName::Globe)
+                                                        .small()
+                                                        .text_color(theme.muted_foreground)
+                                                        .into_any_element(),
+                                                    RankTab::Policy => {
+                                                        Icon::new(IconName::Waypoints)
+                                                            .small()
+                                                            .text_color(theme.muted_foreground)
+                                                            .into_any_element()
+                                                    }
+                                                }),
+                                        )
                                         .child(
                                             div()
                                                 .flex_1()
@@ -645,6 +751,9 @@ impl Render for ActivityView {
                                 )
                                 .child(
                                     data_text(bytes(entry.total()), cx)
+                                        .flex_none()
+                                        .whitespace_nowrap()
+                                        .text_right()
                                         .text_size(px(13.5))
                                         .text_color(theme.muted_foreground),
                                 ),
@@ -705,12 +814,27 @@ impl Render for ActivityView {
                                 open_process_dashboard(proc_name.clone(), cx);
                             })
                         })
-                        .child(process_icon(&conn.process, &conn.process_path, px(18.), cx))
+                        .child(
+                            div()
+                                .w(px(20.))
+                                .h(px(20.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(process_icon(
+                                    &conn.process,
+                                    &conn.process_path,
+                                    px(18.),
+                                    cx,
+                                )),
+                        )
                         .child(protocol_chip(conn.protocol(), cx))
                         .child(
                             data_text(conn.address(), cx)
                                 .flex_1()
                                 .min_w_0()
+                                .whitespace_nowrap()
                                 .truncate()
                                 .text_size(px(14.)),
                         )
@@ -718,6 +842,8 @@ impl Render for ActivityView {
                             div()
                                 .flex_none()
                                 .max_w(px(96.))
+                                .whitespace_nowrap()
+                                .text_right()
                                 .truncate()
                                 .text_size(px(13.))
                                 .text_color(theme.muted_foreground)

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Automated stdio JSON-RPC 2.0 verification suite for official Vela plugins.
+"""Automated stdio JSON-RPC 2.0 verification suite for Vela external SDK plugin examples.
 
-Spawns each plugin using the exact command/args declared in its `plugin.toml`,
-verifies manifest validity, `describe`, realistic positive `decode_payload`
+Spawns each example plugin (Node.js, Shell, and Python 3) using the exact
+command/args declared in its `plugin.toml`, verifies manifest validity,
+`describe`, positive `decode_payload` / `rewrite_request` / `rewrite_response`
 fixtures, and negative pass-through (`result: null`) cases.
 Exits 0 only if every assertion passes.
 """
@@ -46,9 +47,14 @@ def load_manifest(plugin_dir: Path) -> dict[str, Any]:
         assert manifest.get(required_key), f"{manifest_path}: missing required field `{required_key}`"
     assert isinstance(manifest.get("args", []), list), f"{manifest_path}: `args` must be a list"
     assert isinstance(manifest["hooks"], list), f"{manifest_path}: `hooks` must be a list"
-    assert "decode_payload" in manifest["hooks"], f"{manifest_path}: must declare `decode_payload`"
+    valid_hooks = {"decode_payload", "rewrite_request", "rewrite_response"}
+    assert set(manifest["hooks"]).issubset(valid_hooks), (
+        f"{manifest_path}: invalid hooks {manifest['hooks']!r}"
+    )
 
-    entrypoint = plugin_dir / "main.py"
+    args = manifest.get("args", [])
+    entrypoint_name = args[0] if args else manifest["command"]
+    entrypoint = plugin_dir / entrypoint_name
     assert entrypoint.is_file(), f"Missing entrypoint: {entrypoint}"
     assert os.access(entrypoint, os.X_OK), f"Entrypoint is not executable: {entrypoint}"
 
@@ -414,15 +420,162 @@ def test_graphql_inspector() -> None:
     print("[PASS] plugins/graphql-inspector")
 
 
+def test_header_tagger_node() -> None:
+    plugin_dir = PLUGINS_ROOT / "header-tagger-node"
+    manifest = load_manifest(plugin_dir)
+
+    # 1. describe
+    desc = invoke_plugin(plugin_dir, manifest, "describe", {})["result"]
+    assert desc["id"] == "ext.header-tagger-node"
+    assert desc["runtime"] == "node"
+    assert set(desc["hooks"]) == {"decode_payload", "rewrite_request", "rewrite_response"}
+
+    # 2. decode_payload positive
+    res = invoke_plugin(
+        plugin_dir,
+        manifest,
+        "decode_payload",
+        {
+            "method": "POST",
+            "url": "https://api.example.com/kv",
+            "content_type": "application/x-vela-kv; charset=utf-8",
+            "payload_base64": b64("env=staging;region=tokyo;flag=on"),
+        },
+    )["result"]
+    assert res["protocol"] == "VelaKV"
+    assert res["message_type"] == "KeyValuePayload"
+    assert res["json"]["field_count"] == 3
+    assert res["json"]["fields"] == {"env": "staging", "region": "tokyo", "flag": "on"}
+
+    # 3. decode_payload negative pass-through
+    res_none = invoke_plugin(
+        plugin_dir,
+        manifest,
+        "decode_payload",
+        {
+            "content_type": "application/json",
+            "payload_base64": b64('{"ok": true}'),
+        },
+    )["result"]
+    assert res_none is None, f"Expected null for non-kv payload, got {res_none}"
+
+    # 4. rewrite_request positive & opt-out pass-through
+    req_rw = invoke_plugin(
+        plugin_dir,
+        manifest,
+        "rewrite_request",
+        {
+            "method": "GET",
+            "url": "https://api.example.com/v1/health",
+            "headers": {"accept": "application/json"},
+            "body_base64": "",
+        },
+    )["result"]
+    assert req_rw["set_headers"]["X-Vela-SDK-Plugin"] == "header-tagger-node"
+    assert req_rw["set_headers"]["X-Vela-SDK-Runtime"] == "node"
+
+    req_skip = invoke_plugin(
+        plugin_dir,
+        manifest,
+        "rewrite_request",
+        {
+            "method": "GET",
+            "url": "https://api.example.com/v1/health",
+            "headers": {"X-Vela-Skip-Tagger": "1"},
+            "body_base64": "",
+        },
+    )["result"]
+    assert req_skip is None
+
+    # 5. rewrite_response positive & opt-out pass-through
+    res_rw = invoke_plugin(
+        plugin_dir,
+        manifest,
+        "rewrite_response",
+        {
+            "status": 200,
+            "headers": {"content-type": "application/json"},
+            "body_base64": b64('{"ok":true}'),
+        },
+    )["result"]
+    assert res_rw["set_headers"]["X-Vela-Tagged-By"] == "ext.header-tagger-node"
+    assert "X-Powered-By" in res_rw["del_headers"]
+
+    res_skip = invoke_plugin(
+        plugin_dir,
+        manifest,
+        "rewrite_response",
+        {
+            "status": 200,
+            "headers": {"x-vela-skip-tagger": "1"},
+            "body_base64": "",
+        },
+    )["result"]
+    assert res_skip is None
+    print("[PASS] plugins/header-tagger-node (Node.js)")
+
+
+def test_echo_rewriter_shell() -> None:
+    plugin_dir = PLUGINS_ROOT / "echo-rewriter-shell"
+    manifest = load_manifest(plugin_dir)
+
+    # 1. describe
+    desc = invoke_plugin(plugin_dir, manifest, "describe", {}, req_id=7)["result"]
+    assert desc["id"] == "ext.echo-rewriter-shell"
+    assert desc["runtime"] == "shell"
+    assert desc["hooks"] == ["rewrite_request", "rewrite_response"]
+
+    # 2. rewrite_request positive & opt-out
+    req_rw = invoke_plugin(
+        plugin_dir,
+        manifest,
+        "rewrite_request",
+        {"method": "GET", "url": "https://api.example.com/", "headers": {}},
+        req_id=8,
+    )["result"]
+    assert req_rw == {"set_headers": {"X-Vela-Shell-Hook": "request"}}
+
+    req_skip = invoke_plugin(
+        plugin_dir,
+        manifest,
+        "rewrite_request",
+        {"method": "GET", "url": "https://api.example.com/", "headers": {"X-Vela-Skip-Shell": "1"}},
+        req_id=9,
+    )["result"]
+    assert req_skip is None
+
+    # 3. rewrite_response positive & opt-out
+    res_rw = invoke_plugin(
+        plugin_dir,
+        manifest,
+        "rewrite_response",
+        {"status": 200, "headers": {}},
+        req_id=10,
+    )["result"]
+    assert res_rw == {"set_headers": {"X-Vela-Shell-Hook": "response"}}
+
+    res_skip = invoke_plugin(
+        plugin_dir,
+        manifest,
+        "rewrite_response",
+        {"status": 200, "headers": {"x-vela-skip-shell": "1"}},
+        req_id=11,
+    )["result"]
+    assert res_skip is None
+    print("[PASS] plugins/echo-rewriter-shell (POSIX Shell)")
+
+
 def main() -> int:
     tests = [
+        test_header_tagger_node,
+        test_echo_rewriter_shell,
         test_llm_sse_decoder,
         test_jwt_inspector,
         test_graphql_inspector,
     ]
     for fn in tests:
         fn()
-    print(f"All {len(tests)} official Vela plugin suites passed.")
+    print(f"All {len(tests)} multi-language Vela SDK plugin suites passed.")
     return 0
 
 

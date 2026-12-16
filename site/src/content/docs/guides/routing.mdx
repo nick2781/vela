@@ -3,7 +3,7 @@ title: Policy Routing, System Proxy, and TUN
 description: Configure outbound routing modes, run macOS System Proxy and TUN Mode side by side, customize bypass rules, and run DNS and egress diagnostics.
 ---
 
-When the `vela.routing` plugin is enabled, Vela provides full outbound traffic routing (`Rule`, `Global`, and `Direct` modes), policy groups, YAML profiles, macOS System Proxy management, and privileged TUN Mode. Disabling `vela.routing` runs Vela purely as a standalone traffic analyzer with zero routing sidecar overhead.
+Vela's built-in `vela.routing` plugin provides full outbound traffic routing (`Rule`, `Global`, and `Direct` modes), policy groups, YAML profiles, macOS System Proxy management, and privileged TUN Mode — while local/mobile HTTPS Capture works standalone even before importing any routing profile.
 
 ## System Proxy and TUN Coexistence
 

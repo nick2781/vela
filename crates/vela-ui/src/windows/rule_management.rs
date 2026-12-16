@@ -574,6 +574,7 @@ impl Render for RulesView {
                     .text_color(cx.theme().accent_foreground)
                     .text_size(text::BADGE)
                     .font_weight(FontWeight::MEDIUM)
+                    .whitespace_nowrap()
                     .child(format!(
                         "{} {imported_count}",
                         t(locale, Text::ImportedProfiles)
@@ -591,7 +592,8 @@ impl Render for RulesView {
                     .border_1()
                     .border_color(cx.theme().border)
                     .text_size(text::CAPTION)
-                    .text_color(cx.theme().muted_foreground),
+                    .text_color(cx.theme().muted_foreground)
+                    .whitespace_nowrap(),
             )
             .child(actions_menu);
         let mut content = base
@@ -653,11 +655,20 @@ fn rule_row(kind: String, target: String, policy: String, header: bool, cx: &App
         .px_3()
         .text_size(px(if header { 13.5 } else { 14.5 }))
         .flex_none()
-        .child(div().w(px(154.)).truncate().child(kind))
+        .child(
+            div()
+                .w(px(154.))
+                .flex_none()
+                .whitespace_nowrap()
+                .truncate()
+                .child(kind),
+        )
         .child(destination)
         .child(
             div()
                 .w(px(154.))
+                .flex_none()
+                .whitespace_nowrap()
                 .truncate()
                 .text_color(policy_color)
                 .when(!header, |cell| cell.font_weight(FontWeight::MEDIUM))
@@ -762,21 +773,36 @@ impl Render for ProvidersView {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .text_color(cx.theme().muted_foreground)
-                    .child(div().flex_1().child(t(locale, Text::ProviderName)))
-                    .child(div().w(px(154.)).child(t(locale, Text::ProviderSource)))
                     .child(
                         div()
-                            .w(px(56.))
+                            .flex_1()
+                            .min_w_0()
+                            .child(t(locale, Text::ProviderName)),
+                    )
+                    .child(
+                        div()
+                            .w(px(154.))
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .child(t(locale, Text::ProviderSource)),
+                    )
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .flex_none()
+                            .whitespace_nowrap()
                             .text_right()
                             .child(t(locale, Text::ProviderCount)),
                     )
                     .child(
                         div()
-                            .w(px(136.))
+                            .w(px(140.))
+                            .flex_none()
+                            .whitespace_nowrap()
                             .text_right()
                             .child(t(locale, Text::ProviderUpdated)),
                     )
-                    .child(div().w(px(34.))),
+                    .child(div().w(px(34.)).flex_none()),
             );
         view.child(
             panel.child(
@@ -822,10 +848,19 @@ impl Render for ProvidersView {
                                     })
                                     .hover(|row| row.bg(cx.theme().list_hover))
                                     .child(identity)
-                                    .child(div().w(px(154.)).truncate().child(source))
+                                    .child(
+                                        div()
+                                            .w(px(154.))
+                                            .flex_none()
+                                            .whitespace_nowrap()
+                                            .truncate()
+                                            .child(source),
+                                    )
                                     .child(
                                         data_text(provider.count.to_string(), cx)
-                                            .w(px(56.))
+                                            .w(px(64.))
+                                            .flex_none()
+                                            .whitespace_nowrap()
                                             .text_right(),
                                     )
                                     .child(
@@ -833,7 +868,9 @@ impl Render for ProvidersView {
                                             provider.updated.clone().unwrap_or_else(|| "—".into()),
                                             cx,
                                         )
-                                        .w(px(136.))
+                                        .w(px(140.))
+                                        .flex_none()
+                                        .whitespace_nowrap()
                                         .truncate()
                                         .text_right(),
                                     )

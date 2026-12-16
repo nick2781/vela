@@ -82,9 +82,9 @@
 
 - **桌面、手机 & iOS 模拟器 HTTP/1.1、HTTP/2 与 gRPC 抓包（纯 Rust MITM）**：内置 `rcgen` + `rustls` + `hyper` 本地抓包代理，支持顶栏或菜单栏（`⇧⌘C`）一键启停；通过 ALPN `h2` / `http/1.1` 协商实现原生 **HTTP/2** 与 **gRPC** 解密，完整保留 `grpc-status` / `grpc-message` 响应 Trailers；手机扫码或访问 `http://vela.ca` 下载 `.crt` / `.cer` 根证书，支持本机 macOS 与运行中的 **Xcode iOS 模拟器**一键安装信任根证书、自动识别抓包来源的本机 App 进程，以及按域名白名单精准解密（或一键 `解密全部 (*)`）。
 - **内置 HTTP 与 gRPC 客户端（`抓包 → 客户端`）**：直接在 Vela 内构造并发送 HTTP/HTTPS 与原生 HTTP/2 gRPC Unary 调用（支持 `https://` TLS+ALPN `h2` 与 `http://` h2c），自动读取已加载 `.proto` 方法列表并生成请求 JSON 骨架，支持自定义 Metadata/Header、解码 JSON 树结果，以及在抓包列表右键**在客户端中打开**。
-- **结构化过滤 DSL、列排序、`.vela` 会话归档与 LLM SSE 对话视图**：支持组合式结构化过滤 DSL（`status:>=400`、`duration:>500ms`、`protocol:grpc`、`has:rewrite`、`!host:telemetry.*`）、正则（`.*`）与一键**全文（Body）**检索；点击 **Status / Size / Duration / URL** 列头自由排序；逐帧查看 **SSE (`text/event-stream`)** 与 **WebSocket** 时间线并切换 **LLM Transcript** 聚合视图；支持无损 **`.vela` 会话归档**（完整保存流帧、HTTP/2 Trailers、解码正文与规则追踪）、**HAR 1.2**、实时**断点**、**Diff** 与脱敏诊断 **Bundle**。
+- **结构化过滤 DSL、列排序、`.vela` 会话归档与插件驱动检视器**：支持组合式结构化过滤 DSL（`status:>=400`、`duration:>500ms`、`protocol:grpc`、`has:rewrite`、`!host:telemetry.*`）、正则（`.*`）与一键**全文（Body）**检索；点击 **Status / Size / Duration / URL** 列头自由排序；支持通用 **SSE (`text/event-stream`)** 事件时间线（命中 OpenAI / Anthropic / Gemini 时自动聚合 AI 对话）、专属 **`JWT`** 与 **`GraphQL`** 检视页签及 **WebSocket** 帧时间线；支持无损 **`.vela` 会话归档**（完整保存流帧、HTTP/2 Trailers、解码正文与规则追踪）、**HAR 1.2**、实时**断点**、**Diff** 与脱敏诊断 **Bundle**。
 - **声明式 YAML 规则包（`map_local` 与 `delay_ms`）与 Protobuf / gRPC 解析**：可将当前过滤条件一键转为**声明式 YAML 规则包**（`~/.vela/rules.d/*.yaml` 与 Agent 临时 TTL 规则），支持请求/响应头、Query、URL 正则、Body 与 RFC 7396 `json_patch` 改写、原生 **`map_local` 本地文件映射**（自动安全识别 MIME）与 **`delay_ms` 延迟注入**（支持 `map_local` / `mock` / `response`）、在线**模拟测试台（Test Bench）**、**规则管线追踪（Pipeline Trace）**与**改写前后对比（Before / After）**；内置纯 Rust **Protobuf / RPC 解码插件**（无需外部 `protoc`），导入 `.proto` 目录即可自动解码 gRPC 与 HTTP+Protobuf 载荷，并直接用 `json_patch` 在线改写 Protobuf 二进制响应。
-- **分层插件化架构、官方插件一键目录与自动热重载**：在 **设置 → 插件与扩展** 中按需启停核心能力与流量管线插件（**路由与策略引擎**、**HTTPS 抓包与 MITM**、**连通性诊断**、**YAML 改写与 Mock 引擎**、**Protobuf / RPC 协议解析器**），支持在 **插件 → 自定义插件** 一键安装三款零依赖官方 Python 3 JSON-RPC 插件（[`plugins/llm-sse-decoder`](plugins/llm-sse-decoder/)、[`plugins/jwt-inspector`](plugins/jwt-inspector/)、[`plugins/graphql-inspector`](plugins/graphql-inspector/)），并实时展示插件调用次数、耗时与 `stderr` 诊断，修改插件文件后自动热重载。
+- **9 款常驻内置 Rust 插件、编解码工具箱与任意语言外部插件 SDK**：Vela 一切皆插件 —— 在统一 **插件（Plugins）** 目录（`全部` | `内置` | `自定义`）中以清晰的 **`内置`** 与 **`自定义`** 徽章区分来源，内置能力**零 Python / Node.js 依赖**。全部 **9 款内置 Rust 插件**（**流量抓包与 MITM** `vela.capture`、**策略分流引擎** `vela.routing`、**连通性诊断** `vela.diagnostics`、**声明式 YAML 规则包** `vela.rules.yaml`、**Protobuf / RPC 解码器** `vela.decoder.protobuf`、通用 **SSE 解码器** `vela.decoder.sse`、**JWT 检视器** `vela.decoder.jwt`、**GraphQL 检视器** `vela.decoder.graphql`，以及驱动 **`工具箱`** 侧边栏工作台的 **编解码工具箱** `vela.tools.codec`，涵盖 URL、Base64、JWT 编解码/验签/签发、JSON、时间戳与 Hash/HMAC）均作为常驻核心模块开箱即用；同时支持通过 `vela plugin new <name> --lang rust|go|node|python|shell` 与 [`plugins/`](plugins/) 多语言 SDK 示例用**任意语言**编写可自由启停、支持实时遥测与 `mtime` 自动热重载的自定义外部 JSON-RPC 插件。
 - **连通性诊断（Connectivity）**：独立诊断页面，并排对比 **Proxy vs. Direct** 出口 IP、ASN 与归属地，支持指定任意策略组或节点测速、12 项分类服务连通性矩阵、自定义 URL 探测与一键复制诊断报告。
 
 ### 3. 独立 Vela Dashboard（`⌘⇧D`）
@@ -131,7 +131,7 @@ Vela 内置零开销原生 stdio MCP Server（`vela mcp`，`protocolVersion: "20
 
 也可以在 Claude Code 中一行注册：`claude mcp add vela -- vela mcp`。
 
-#### 官方插件与常用 CLI 命令
+#### 内置插件、多语言 SDK 与常用 CLI 命令
 
 在终端、自动化脚本或 AI 编程助手中直接与运行中的 Vela 通信，全面支持 `--json` 结构化输出、不重复启动内核，并内置带 SHA-256 校验的 `vela update` 自更新能力：
 
@@ -177,12 +177,13 @@ vela rules test ./checkout-debug.yaml -X POST --url https://api.example.com/v1/c
 vela rules apply ./checkout-debug.yaml --ephemeral --ttl 15m --json
 vela rules clear-ephemeral --json
 
-# 插件化管理（官方 Python 3 JSON-RPC 插件与 Protobuf / RPC Schema 注册表）
+# 插件化管理（9 款常驻内置 Rust 插件 + 可启停任意语言外部 SDK 与 Protobuf 注册表）
 vela plugin list --json
-vela plugin install ./plugins/llm-sse-decoder --link --json
-vela plugin install ./plugins/jwt-inspector --link --json
-vela plugin install ./plugins/graphql-inspector --link --json
-vela plugin disable vela.routing --json
+vela plugin inspect vela.tools.codec --json
+vela plugin new my-plugin --lang rust --install --link --json   # rust | go | node | python | shell
+vela plugin install ./plugins/header-tagger-node --link --json
+vela plugin disable ext.header-tagger-node --json
+vela plugin enable ext.header-tagger-node --json
 vela plugin protobuf apply ./protobuf.yaml --json
 
 # 流量分析（实时流式监听、连接列表与历史统计）

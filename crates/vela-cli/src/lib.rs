@@ -578,11 +578,11 @@ pub enum PluginCmd {
     List,
     /// Inspect full details of a plugin (hooks, path, health, and Protobuf schemas).
     Inspect { id: String },
-    /// Scaffold a new runnable external JSON-RPC plugin (`python`, `node`, or `sh`).
+    /// Scaffold a new runnable external JSON-RPC plugin (`python`, `node`, `go`, `rust`, or `shell`).
     New {
         /// Plugin slug name (e.g. `my-decoder`).
         name: String,
-        /// Language template: `python`, `node`, or `sh`.
+        /// Language template: `python`, `node`, `go`, `rust`, or `shell`.
         #[arg(long, default_value = "python")]
         lang: String,
         /// Parent directory where the plugin folder will be created (defaults to current dir).
@@ -616,9 +616,9 @@ pub enum PluginCmd {
         #[arg(long)]
         input: Option<String>,
     },
-    /// Enable a plugin by ID (e.g., `vela.routing`, `vela.rules.yaml`, `vela.decoder.protobuf`).
+    /// Enable an external plugin by ID (e.g., `ext.my-decoder`). Built-in plugins are always active.
     Enable { id: String },
-    /// Disable a plugin by ID.
+    /// Disable an external plugin by ID (e.g., `ext.my-decoder`). Built-in plugins cannot be disabled.
     Disable { id: String },
     /// Reload all plugins, external manifests, and Protobuf schemas from disk.
     Reload,
@@ -2160,11 +2160,29 @@ fn print_human(op: &str, data: &Value) {
         | "plugin.protobuf.add_mapping"
         | "plugin.protobuf.remove_mapping" => {
             if let Some(plugins) = data["plugins"].as_array() {
-                println!("{:<24} {:<18} {:<8} NAME", "ID", "KIND", "STATE");
+                println!(
+                    "{:<24} {:<10} {:<17} {:<6} {:<26} UI SURFACES",
+                    "ID", "ORIGIN", "KIND", "STATE", "NAME"
+                );
                 for p in plugins {
+                    let origin = match p["origin"].as_str().unwrap_or("external") {
+                        "built_in" => "built-in",
+                        _ if p["official"].as_bool().unwrap_or(false) => "official",
+                        _ => "custom",
+                    };
+                    let surfaces = p["ui_surfaces"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default();
                     println!(
-                        "{:<24} {:<18} {:<8} {}",
+                        "{:<24} {:<10} {:<17} {:<6} {:<26} {}",
                         p["id"].as_str().unwrap_or(""),
+                        origin,
                         p["kind"].as_str().unwrap_or(""),
                         if p["enabled"].as_bool().unwrap_or(false) {
                             "on"
@@ -2172,6 +2190,7 @@ fn print_human(op: &str, data: &Value) {
                             "off"
                         },
                         p["name"].as_str().unwrap_or(""),
+                        surfaces,
                     );
                 }
             }

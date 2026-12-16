@@ -555,6 +555,8 @@ impl Render for YamlRulesView {
                                                         },
                                                         cx,
                                                     )
+                                                    .flex_none()
+                                                    .whitespace_nowrap()
                                                     .px_1p5()
                                                     .py_0p5()
                                                     .rounded(radius::BADGE)
@@ -572,6 +574,8 @@ impl Render for YamlRulesView {
                                                 )
                                                 .child(
                                                     data_text(format!("P{}", pack.priority), cx)
+                                                        .flex_none()
+                                                        .whitespace_nowrap()
                                                         .px_1p5()
                                                         .py_0p5()
                                                         .rounded(radius::BADGE)
@@ -584,6 +588,8 @@ impl Render for YamlRulesView {
                                                         format!("{} rules", pack.rule_count),
                                                         cx,
                                                     )
+                                                    .flex_none()
+                                                    .whitespace_nowrap()
                                                     .text_size(text::CAPTION)
                                                     .text_color(cx.theme().muted_foreground),
                                                 )
@@ -593,6 +599,8 @@ impl Render for YamlRulesView {
                                                             format!("⚡{}", pack.hit_count),
                                                             cx,
                                                         )
+                                                        .flex_none()
+                                                        .whitespace_nowrap()
                                                         .px_1p5()
                                                         .py_0p5()
                                                         .rounded(radius::BADGE)
@@ -890,6 +898,8 @@ impl Render for YamlRulesView {
                                         },
                                         cx,
                                     )
+                                    .flex_none()
+                                    .whitespace_nowrap()
                                     .px_2()
                                     .py_0p5()
                                     .rounded(radius::BADGE)
@@ -960,6 +970,12 @@ impl Render for YamlRulesView {
                                     .gap_2()
                                     .child(
                                         data_text(format!("{:?}", hit.stage), cx)
+                                            .min_w(px(72.))
+                                            .flex_none()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .whitespace_nowrap()
                                             .px_1p5()
                                             .py_0p5()
                                             .rounded(radius::BADGE)
@@ -1020,7 +1036,19 @@ impl Render for YamlRulesView {
                             .flex_1()
                             .min_w_0()
                             .gap_2()
-                            .child(Icon::new(IconName::FileCode).small().text_color(cx.theme().primary))
+                            .child(
+                                div()
+                                    .w(px(16.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(IconName::FileCode)
+                                            .small()
+                                            .text_color(cx.theme().primary),
+                                    ),
+                            )
                             .child(
                                 div()
                                     .flex_1()

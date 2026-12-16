@@ -924,30 +924,60 @@ async fn live_e2e_grpc_client_tls_h2_and_h2c_and_session_archive() -> TestResult
                 .is_some_and(|b| b.contains("u_tls_99"))
     }));
 
-    // 5. Official plugin installer + live diagnostics telemetry via RuntimeHandle
-    let (installed_info, _) = handle
+    // 5. Built-in official Rust plugins + external plugin diagnostics via RuntimeHandle
+    let snap_before = handle.settings.borrow().plugins.clone();
+    assert!(snap_before.plugins.len() >= 9);
+    for id in [
+        vela_domain::PLUGIN_CAPTURE,
+        vela_domain::PLUGIN_ROUTING,
+        vela_domain::PLUGIN_DIAGNOSTICS,
+        vela_domain::PLUGIN_YAML_RULES,
+        vela_domain::PLUGIN_PROTOBUF,
+        vela_domain::PLUGIN_SSE,
+        vela_domain::PLUGIN_JWT,
+        vela_domain::PLUGIN_GRAPHQL,
+        vela_domain::PLUGIN_TOOLBOX,
+    ] {
+        let p = snap_before
+            .plugins
+            .iter()
+            .find(|item| item.id == id)
+            .ok_or_else(|| format!("missing built-in plugin {id}"))?;
+        assert!(p.official);
+        assert!(!p.ui_surfaces.is_empty());
+    }
+
+    let (builtin_jwt, _) = handle
         .install_official_plugin("jwt-inspector".into())
         .await?;
-    assert_eq!(installed_info.id, "ext.jwt-inspector");
+    assert_eq!(builtin_jwt.id, vela_domain::PLUGIN_JWT);
+    assert!(builtin_jwt.official);
+
+    // Scaffold and install a custom shell external plugin to verify live diagnostics telemetry
+    let ext_work = tempfile::tempdir()?;
+    let ext_dir = vela_plugin::scaffold_plugin(ext_work.path(), "e2e-shell-ext", "shell")?;
+    let (ext_info, _) = handle.install_external_plugin(ext_dir, false).await?;
+    assert_eq!(ext_info.id, "ext.e2e-shell-ext");
+    assert!(!ext_info.official);
     let test_res = handle
         .test_external_plugin(
-            "ext.jwt-inspector".into(),
+            "ext.e2e-shell-ext".into(),
             "decode_payload".into(),
             json!({
-                "content_type": "text/plain",
-                "payload_base64": "QmVhcmVyIGV5SmhiR2NpT2lKSVV6STFOaUlzSW5SNWNDSTZJa3BYVkNKOS5leUp6ZFdJaU9pSjFYelF5SW4wLnNpZw=="
+                "content_type": "application/x-custom",
+                "payload_base64": "aGVsbG8="
             }),
         )
         .await?;
     assert_eq!(test_res["ok"], json!(true));
     let snap = handle.settings.borrow().plugins.clone();
-    let jwt_info = snap
+    let ext_after = snap
         .plugins
         .iter()
-        .find(|p| p.id == "ext.jwt-inspector")
-        .ok_or("missing jwt-inspector in plugin snapshot")?;
-    assert_eq!(jwt_info.invocations, 1);
-    assert!(jwt_info.last_duration_ms.is_some());
+        .find(|p| p.id == "ext.e2e-shell-ext")
+        .ok_or("missing e2e-shell-ext in plugin snapshot")?;
+    assert_eq!(ext_after.invocations, 1);
+    assert!(ext_after.last_duration_ms.is_some());
 
     handle.shutdown().await;
     Ok(())

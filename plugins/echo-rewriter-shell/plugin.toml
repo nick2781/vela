@@ -1,0 +1,8 @@
+id = "ext.echo-rewriter-shell"
+name = "Echo Header Rewriter (Shell)"
+version = "1.3.0"
+description = "Zero-dependency POSIX shell JSON-RPC external plugin example demonstrating rewrite_request and rewrite_response hooks."
+command = "sh"
+args = ["main.sh"]
+hooks = ["rewrite_request", "rewrite_response"]
+timeout_ms = 2000

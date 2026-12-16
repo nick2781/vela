@@ -257,6 +257,8 @@ impl ProtobufDecoderPlugin {
                 json,
                 pretty_text,
                 schema_resolved: true,
+                plugin_id: Some(vela_domain::PLUGIN_PROTOBUF.into()),
+                plugin_name: Some("Protobuf / RPC Decoder".into()),
             });
         }
         let json = decode_raw_protobuf_wire(&payload, 0)?;
@@ -269,6 +271,8 @@ impl ProtobufDecoderPlugin {
             json,
             pretty_text,
             schema_resolved: false,
+            plugin_id: Some(vela_domain::PLUGIN_PROTOBUF.into()),
+            plugin_name: Some("Protobuf / RPC Decoder".into()),
         })
     }
 
@@ -454,6 +458,8 @@ impl ProtocolDecoderPlugin for ProtobufDecoderPlugin {
                 json,
                 pretty_text,
                 schema_resolved: true,
+                plugin_id: Some(vela_domain::PLUGIN_PROTOBUF.into()),
+                plugin_name: Some("Protobuf / RPC Decoder".into()),
             });
         }
 
@@ -468,6 +474,8 @@ impl ProtocolDecoderPlugin for ProtobufDecoderPlugin {
             json,
             pretty_text,
             schema_resolved: false,
+            plugin_id: Some(vela_domain::PLUGIN_PROTOBUF.into()),
+            plugin_name: Some("Protobuf / RPC Decoder".into()),
         })
     }
 
@@ -858,6 +866,7 @@ message GetProfileResponse {
             }),
             pretty_text: String::new(),
             schema_resolved: true,
+            ..DecodedPayload::default()
         };
         let wire_grpc = plugin.encode(&grpc_meta, &initial)?;
         assert_eq!(

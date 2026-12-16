@@ -2,6 +2,24 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [1.3.0] - 2026-12-16
+### Added
+- **Zero-Dependency Built-in Rust Protocol Decoders & Codec Toolbox**:
+  - **SSE Decoder (`vela.decoder.sse`)**: General-purpose `text/event-stream` parser for all Server-Sent Events (`event`, `id`, `retry`, multi-line `data`, JSON auto-formatting) plus automatic AI streaming transcript aggregation when OpenAI/Anthropic/Gemini chunks are present.
+  - **JWT Inspector (`vela.decoder.jwt`)**: Automatically detects JWTs in headers, cookies, query parameters, and JSON bodies, unlocking a dedicated **JWT** tab in Capture with Header, Claims, Expiry status, and one-click **Open in Toolbox**.
+  - **GraphQL Inspector (`vela.decoder.graphql`)**: Extracts operation type, operation name, top-level fields, formatted query, and variables into a dedicated **GraphQL** tab in Capture.
+  - **Developer Codec Toolbox (`Tools` / `vela.tools.codec`)**: Offline workbench under `INSPECT → Tools` featuring **URL** (Decode / Encode Component / Encode URI + live Query Parameters table), **Base64** (Standard & URL-Safe), **JWT** (Decode & Verify + Encode & Sign with `HS256`/`HS384`/`HS512`/`none`), **JSON** (Pretty / Minify / Escape / Unescape), and **Hash & Time** (Unix s/ms ↔ ISO-8601 + SHA-256 / SHA-512 / HMAC-SHA256 / HMAC-SHA512).
+- **Multi-Language External JSON-RPC Plugin SDK**: Expanded `vela plugin new --lang <rust|go|node|python|shell>`, added zero-dependency Node.js (`plugins/header-tagger-node/`) and Shell (`plugins/echo-rewriter-shell/`) reference examples, and documented explicit Hook → Capture UI mappings (`decode_payload`, `rewrite_request`, `rewrite_response`).
+
+### Changed
+- **Unified Plugins Catalog & Navigation**:
+  - Moved **Plugins** out of `INSPECT` into the bottom global sidebar footer directly above **Settings**.
+  - Unified all plugins into one aligned 3-column grid (`All` | `Built-in` | `Custom`) with bright icon-backed **`Built-in`** badges (all 9 built-in modules always active; custom external plugins toggleable), explicit UI surface labels, one-click feature jumps, and a built-in **Build Custom Plugins in Any Language** guide.
+- **UI Micro-Alignment & macOS Menu Bar Polish**:
+  - Tightened macOS menu bar tray icon-to-rate spacing (`rate_x = badge_end + 3.0`, sized to 3-digit `"999 MB/s"` / `"99.9 MB/s"`).
+  - Aligned Overview Throughput leading markers (`status_dot`, `DOWNLOAD`/`UPLOAD` dots, `↓`/`↑` arrows) in uniform `16px` slots, KPI header/metric baselines, `RECENT` `48px` protocol badges, and Main Sidebar left (`● Connected`) + right (`24px` centered `16`/`●`/`1`/`↗`) axes.
+  - Made Monitor sidebar `Process | Domain | Device` (`进程 | 域名 | 设备`) strictly equal 3-column (`grid_cols(3)`) with non-wrapping widened `Upload` / `Download` columns (`92px`), and swept Tools, Capture, Probe, Rewrite, Policies, Rules, History, Settings, Logs, and Profiles for consistent slot alignment and `whitespace_nowrap`.
+
 ## [1.2.1] - 2026-12-15
 ### Maintenance
 - Updated `tray-icon` from 0.21.3 to 0.24.2 and switched to its menu API. Disabling unused Linux backends removes `glib` 0.18.5 from the lockfile and resolves Dependabot alert GHSA-wrw7-89jp-8q8g. Existing profiles and settings need no migration.

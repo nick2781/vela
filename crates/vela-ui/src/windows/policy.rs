@@ -109,7 +109,12 @@ impl PolicyView {
                         cx.notify();
                     })),
             )
-            .child(muted(group.kind.clone(), cx).text_size(px(13.)).flex_none())
+            .child(
+                muted(group.kind.clone(), cx)
+                    .text_size(px(13.))
+                    .flex_none()
+                    .whitespace_nowrap(),
+            )
             .child(div().flex_1().min_w(px(8.)))
             .child(
                 div()
@@ -448,12 +453,13 @@ fn node_card(
         .child(
             data_text(delay, cx)
                 .flex_none()
-                .min_w(px(62.))
+                .min_w(px(68.))
                 .px_2()
                 .py_0p5()
                 .rounded(px(5.))
                 .bg(delay_style.opacity(0.13))
                 .text_right()
+                .whitespace_nowrap()
                 .text_size(px(13.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(delay_style),

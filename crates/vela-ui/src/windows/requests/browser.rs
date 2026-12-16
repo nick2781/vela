@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme, Icon, Selectable, Sizable,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        button::{Button, ButtonVariants},
         menu::{ContextMenuExt as _, PopupMenuItem},
     },
     prelude::FluentBuilder as _,
@@ -77,9 +77,12 @@ pub(super) fn facets(
     let facet = view.facet;
     let scope = view.scope;
     let theme = cx.theme();
-    let mut tabs = row()
+    let mut tabs = div()
+        .grid()
+        .grid_cols(3)
         .w_full()
-        .gap_0()
+        .min_w_0()
+        .gap(px(2.))
         .p(px(2.))
         .rounded(px(7.))
         .bg(theme.tab_bar_segmented);
@@ -92,35 +95,47 @@ pub(super) fn facets(
     .enumerate()
     {
         let selected = facet == kind;
-        let variant = if selected {
-            // Keep active == color so `.selected(true)` renders bright Apple Blue instead of pressed navy.
-            ButtonCustomVariant::new(cx)
-                .color(theme.primary)
-                .foreground(theme.primary_foreground)
-                .hover(theme.primary)
-                .hover_foreground(theme.primary_foreground)
-                .active(theme.primary)
-        } else {
-            ButtonCustomVariant::new(cx)
-                .color(theme.transparent)
-                .foreground(theme.foreground.opacity(0.86))
-                .hover(theme.foreground.opacity(0.06))
-                .hover_foreground(theme.foreground)
-                .active(theme.foreground.opacity(0.10))
-        };
+        let label_text = t(locale, label);
         tabs = tabs.child(
-            Button::new(("request-facet", index))
-                .small()
-                .h(px(24.))
-                .flex_1()
+            div()
+                .id(("request-facet", index))
+                .w_full()
                 .min_w_0()
+                .h(px(24.))
+                .px_1()
                 .rounded(px(5.5))
+                .flex()
+                .items_center()
+                .justify_center()
+                .overflow_hidden()
+                .cursor_pointer()
                 .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .label(t(locale, label))
-                .selected(selected)
-                .custom(variant)
-                .when(selected, |button| button.shadow_xs())
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .when(selected, |d| {
+                    d.bg(theme.primary)
+                        .text_color(theme.primary_foreground)
+                        .shadow_xs()
+                })
+                .when(!selected, |d| {
+                    d.text_color(theme.foreground.opacity(0.84)).hover(|s| {
+                        s.bg(theme.foreground.opacity(0.06))
+                            .text_color(theme.foreground)
+                    })
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_center()
+                        .child(label_text),
+                )
                 .on_click(cx.listener(move |view, _, _, cx| {
                     if view.facet != kind {
                         view.facet = kind;
@@ -289,18 +304,36 @@ fn facet_button(
         .custom(super::sidebar_control(cx, selected))
         .selected(selected)
         .child(
-            row().flex_1().min_w_0().gap_2().child(icon).child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .child(label),
-            ),
+            row()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(22.))
+                        .h(px(22.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .child(label),
+                ),
         )
         .child(
             data_text(count.to_string(), cx)
+                .min_w(px(20.))
                 .flex_none()
+                .text_right()
+                .whitespace_nowrap()
                 .text_size(px(12.5))
                 .text_color(cx.theme().muted_foreground),
         )
@@ -356,17 +389,17 @@ pub(super) fn column_label(column: DashboardColumn, locale: Locale) -> &'static 
 
 fn column_width(column: DashboardColumn) -> f32 {
     match column {
-        DashboardColumn::Started => 66.0,
+        DashboardColumn::Started => 74.0,
         DashboardColumn::Process => 122.0,
-        DashboardColumn::Rule => 92.0,
+        DashboardColumn::Rule => 96.0,
         DashboardColumn::RulePayload => 124.0,
-        DashboardColumn::Policy => 88.0,
+        DashboardColumn::Policy => 92.0,
         DashboardColumn::Outbound => 98.0,
-        DashboardColumn::Upload => 70.0,
-        DashboardColumn::Download => 70.0,
-        DashboardColumn::Total => 74.0,
-        DashboardColumn::Elapsed => 54.0,
-        DashboardColumn::Protocol => 58.0,
+        DashboardColumn::Upload => 92.0,
+        DashboardColumn::Download => 92.0,
+        DashboardColumn::Total => 92.0,
+        DashboardColumn::Elapsed => 64.0,
+        DashboardColumn::Protocol => 64.0,
         DashboardColumn::Inbound => 68.0,
         DashboardColumn::DestinationIp => 118.0,
         DashboardColumn::Source => 128.0,
@@ -435,6 +468,7 @@ impl DetailedColumns {
                 .items_center()
                 .rounded(px(4.))
                 .cursor_grab()
+                .whitespace_nowrap()
                 .truncate()
                 .hover(|s| s.text_color(cx.theme().foreground))
                 .on_drag(DragColumn(col), move |_, _, _, cx| {
@@ -460,6 +494,8 @@ impl DetailedColumns {
             };
             if column_right_aligned(col) {
                 cell = cell.justify_end().text_right();
+            } else if col == DashboardColumn::Protocol {
+                cell = cell.justify_center();
             }
             line = line.child(cell);
         }
@@ -532,9 +568,13 @@ impl DetailedColumns {
                         .map_or("—", |start| &start.local_time)
                         .to_owned(),
                     cx,
-                ),
+                )
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis(),
                 DashboardColumn::Process => row()
                     .min_w_0()
+                    .overflow_hidden()
                     .gap_1p5()
                     .child(process_icon(
                         &connection.process,
@@ -542,10 +582,17 @@ impl DetailedColumns {
                         px(18.),
                         cx,
                     ))
-                    .child(div().min_w_0().truncate().child(connection.process.clone())),
-                DashboardColumn::Rule => row().min_w_0().child(
+                    .child(
+                        div()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(connection.process.clone()),
+                    ),
+                DashboardColumn::Rule => row().min_w_0().overflow_hidden().child(
                     div()
                         .min_w_0()
+                        .whitespace_nowrap()
                         .truncate()
                         .px_1p5()
                         .py(px(1.))
@@ -564,9 +611,11 @@ impl DetailedColumns {
                     cx,
                 )
                 .text_color(theme.muted_foreground)
+                .whitespace_nowrap()
                 .truncate(),
                 DashboardColumn::Policy => div()
                     .text_color(theme.foreground)
+                    .whitespace_nowrap()
                     .truncate()
                     .child(connection.chains.first().cloned().unwrap_or_default()),
                 DashboardColumn::Outbound => {
@@ -577,21 +626,34 @@ impl DetailedColumns {
                         .unwrap_or_else(|| "—".into());
                     div()
                         .text_color(theme.accent_foreground)
+                        .whitespace_nowrap()
                         .truncate()
                         .child(outbound)
                 }
-                DashboardColumn::Upload => data_text(bytes(connection.upload), cx),
-                DashboardColumn::Download => data_text(bytes(connection.download), cx),
+                DashboardColumn::Upload => data_text(bytes(connection.upload), cx)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis(),
+                DashboardColumn::Download => data_text(bytes(connection.download), cx)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis(),
                 DashboardColumn::Total => data_text(
                     bytes(connection.upload.saturating_add(connection.download)),
                     cx,
-                ),
+                )
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis(),
                 DashboardColumn::Elapsed => data_text(
                     connection
                         .duration_at(observed_ms)
                         .map_or_else(|| "—".into(), elapsed),
                     cx,
-                ),
+                )
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis(),
                 DashboardColumn::Protocol => {
                     let protocol = connection.protocol();
                     let dark = theme.mode.is_dark();
@@ -621,9 +683,14 @@ impl DetailedColumns {
                             theme.muted_foreground,
                         ),
                     };
-                    row().child(
+                    row().justify_center().overflow_hidden().child(
                         div()
-                            .px_1p5()
+                            .w(px(48.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .whitespace_nowrap()
                             .py(px(1.))
                             .rounded(px(4.))
                             .text_size(text::BADGE)
@@ -642,6 +709,7 @@ impl DetailedColumns {
                     cx,
                 )
                 .text_color(theme.muted_foreground)
+                .whitespace_nowrap()
                 .truncate(),
                 DashboardColumn::DestinationIp => data_text(
                     connection
@@ -650,6 +718,7 @@ impl DetailedColumns {
                     cx,
                 )
                 .text_color(theme.muted_foreground)
+                .whitespace_nowrap()
                 .truncate(),
                 DashboardColumn::Source => data_text(
                     connection
@@ -658,8 +727,12 @@ impl DetailedColumns {
                     cx,
                 )
                 .text_color(theme.muted_foreground)
+                .whitespace_nowrap()
                 .truncate(),
-                DashboardColumn::Host => data_text(connection.address(), cx).min_w_0().truncate(),
+                DashboardColumn::Host => data_text(connection.address(), cx)
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .truncate(),
             };
             cell = if col == DashboardColumn::Host {
                 cell.flex_1().min_w(px(column_width(col)))

@@ -327,10 +327,19 @@ pub struct CapturedExchange {
     pub decoded_request_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decoded_response_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decoded_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decoded_by_id: Option<String>,
     pub note: Option<String>,
 }
 
 impl CapturedExchange {
+    pub fn is_decoded_by_external_plugin(&self) -> bool {
+        self.decoded_by_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("ext."))
+    }
     pub fn source_label(&self) -> String {
         if let Some(proc_name) = self.client_process.as_deref()
             && !proc_name.trim().is_empty()

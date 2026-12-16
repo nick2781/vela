@@ -145,11 +145,7 @@ pub(super) async fn run(
     let log_secret = std::mem::take(&mut live.sensitive);
     let data_root = live.repo.root().to_path_buf();
     let aggregator = tokio::spawn(aggregate(events, tx.clone(), log_secret, Some(data_root)));
-    if live.plugins.is_enabled(PLUGIN_ROUTING) {
-        live.capture.set_upstream_port(live.settings.mixed_port);
-    } else {
-        live.capture.set_upstream_port(0);
-    }
+    live.capture.set_upstream_port(live.capture_upstream_port());
     live.capture.sync_startup().await;
     let mut streams = live.start_streams();
     let update_scheduler = if auto_update_checks {
@@ -318,11 +314,7 @@ pub(super) async fn run(
                         continue;
                     }
                     RuntimeCommand::UpdateCaptureConfig { config, reply } => {
-                        live.capture.set_upstream_port(if live.plugins.is_enabled(PLUGIN_ROUTING) {
-                            live.settings.mixed_port
-                        } else {
-                            0
-                        });
+                        live.capture.set_upstream_port(live.capture_upstream_port());
                         let want_takeover = config.enabled && config.takeover_system_proxy;
                         let capture_port = config.listen_port;
                         let result = live.capture.update_config(config).await;
@@ -333,11 +325,7 @@ pub(super) async fn run(
                         continue;
                     }
                     RuntimeCommand::ReplayCapture { exchange, reply } => {
-                        live.capture.set_upstream_port(if live.plugins.is_enabled(PLUGIN_ROUTING) {
-                            live.settings.mixed_port
-                        } else {
-                            0
-                        });
+                        live.capture.set_upstream_port(live.capture_upstream_port());
                         let state = live.capture.replay_state();
                         let exchange = *exchange;
                         tokio::spawn(async move {
@@ -346,11 +334,7 @@ pub(super) async fn run(
                         continue;
                     }
                     RuntimeCommand::ComposeCapture { request, reply } => {
-                        live.capture.set_upstream_port(if live.plugins.is_enabled(PLUGIN_ROUTING) {
-                            live.settings.mixed_port
-                        } else {
-                            0
-                        });
+                        live.capture.set_upstream_port(live.capture_upstream_port());
                         let state = live.capture.replay_state();
                         let request = *request;
                         tokio::spawn(async move {
@@ -1824,7 +1808,16 @@ impl Live {
             }
         }
     }
+    fn capture_upstream_port(&self) -> u16 {
+        if self.settings.connected && self.plugins.is_enabled(PLUGIN_ROUTING) {
+            self.settings.mixed_port
+        } else {
+            0
+        }
+    }
+
     fn publish_settings(&self) {
+        self.capture.set_upstream_port(self.capture_upstream_port());
         self.tx.settings.send_if_modified(|value| {
             if **value == self.settings {
                 false

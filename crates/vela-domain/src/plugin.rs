@@ -8,6 +8,28 @@ pub const PLUGIN_CAPTURE: &str = "vela.capture";
 pub const PLUGIN_DIAGNOSTICS: &str = "vela.diagnostics";
 pub const PLUGIN_YAML_RULES: &str = "vela.rules.yaml";
 pub const PLUGIN_PROTOBUF: &str = "vela.decoder.protobuf";
+pub const PLUGIN_SSE: &str = "vela.decoder.sse";
+pub const PLUGIN_JWT: &str = "vela.decoder.jwt";
+pub const PLUGIN_GRAPHQL: &str = "vela.decoder.graphql";
+pub const PLUGIN_TOOLBOX: &str = "vela.tools.codec";
+
+/// All 9 built-in always-active Rust plugin identifiers.
+pub const BUILTIN_PLUGINS: [&str; 9] = [
+    PLUGIN_CAPTURE,
+    PLUGIN_ROUTING,
+    PLUGIN_DIAGNOSTICS,
+    PLUGIN_YAML_RULES,
+    PLUGIN_PROTOBUF,
+    PLUGIN_SSE,
+    PLUGIN_JWT,
+    PLUGIN_GRAPHQL,
+    PLUGIN_TOOLBOX,
+];
+
+/// Returns `true` when `id` is one of the 9 built-in always-on plugins.
+pub fn is_builtin_plugin(id: &str) -> bool {
+    BUILTIN_PLUGINS.contains(&id)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -17,6 +39,7 @@ pub enum PluginKind {
     Diagnostics,
     RuleEngine,
     ProtocolDecoder,
+    Toolbox,
     #[default]
     External,
 }
@@ -29,6 +52,7 @@ impl PluginKind {
             Self::Diagnostics => "Diagnostics",
             Self::RuleEngine => "Rule Engine",
             Self::ProtocolDecoder => "Protocol Decoder",
+            Self::Toolbox => "Toolbox",
             Self::External => "External",
         }
     }
@@ -50,6 +74,7 @@ pub enum PluginCapability {
     Diagnostics,
     TrafficPipeline,
     ProtocolDecoder,
+    Toolbox,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +96,10 @@ pub struct PluginInfo {
     pub description: String,
     pub kind: PluginKind,
     pub origin: PluginOrigin,
+    #[serde(default)]
+    pub official: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ui_surfaces: Vec<String>,
     #[serde(default)]
     pub capabilities: Vec<PluginCapability>,
     pub enabled: bool,
@@ -98,10 +127,16 @@ pub struct PluginPreferences {
 
 impl PluginPreferences {
     pub fn is_enabled(&self, id: &str) -> bool {
+        if is_builtin_plugin(id) {
+            return true;
+        }
         !self.disabled_plugins.contains(id)
     }
 
     pub fn set_enabled(&mut self, id: &str, enabled: bool) {
+        if is_builtin_plugin(id) && !enabled {
+            return;
+        }
         if enabled {
             self.disabled_plugins.remove(id);
         } else {
@@ -168,6 +203,9 @@ pub struct PluginRegistrySnapshot {
 
 impl PluginRegistrySnapshot {
     pub fn is_enabled(&self, id: &str) -> bool {
+        if is_builtin_plugin(id) {
+            return true;
+        }
         self.plugins
             .iter()
             .find(|p| p.id == id)

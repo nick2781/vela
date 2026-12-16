@@ -17,6 +17,7 @@ mod profile_editor;
 mod requests;
 mod rule_management;
 mod telemetry;
+mod toolbox;
 mod yaml_rules;
 pub use app_info::{RestartForAppUpdate, open_about, open_shortcuts, open_update_check};
 pub use appearance::install_appearance;
@@ -64,27 +65,29 @@ pub enum Page {
     History,
     Capture,
     RewriteRules,
-    Plugins,
+    Tools,
     Connectivity,
     Policy,
     Rules,
     Profiles,
     Logs,
+    Plugins,
     Settings,
 }
 impl Page {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Overview,
         Self::Requests,
         Self::History,
         Self::Capture,
         Self::RewriteRules,
-        Self::Plugins,
+        Self::Tools,
         Self::Connectivity,
         Self::Policy,
         Self::Rules,
         Self::Profiles,
         Self::Logs,
+        Self::Plugins,
         Self::Settings,
     ];
     fn section_header(self) -> Option<Text> {
@@ -103,6 +106,7 @@ impl Page {
             Self::Capture => Text::CaptureMitm,
             Self::RewriteRules => Text::RewriteRulesPage,
             Self::Plugins => Text::PluginsPage,
+            Self::Tools => Text::ToolsPage,
             Self::Connectivity => Text::Connectivity,
             Self::Policy => Text::Policy,
             Self::Rules => Text::Rules,
@@ -119,6 +123,7 @@ impl Page {
             Self::Capture => IconName::Bug,
             Self::RewriteRules => IconName::FileCode,
             Self::Plugins => IconName::LayoutGrid,
+            Self::Tools => IconName::Command,
             Self::Connectivity => IconName::Radar,
             Self::Policy => IconName::Waypoints,
             Self::Rules => IconName::ListFilter,
@@ -376,7 +381,7 @@ pub struct MainWindow {
     stores: AppStores,
     collapsed: bool,
     page: Page,
-    pages: [Option<Entity<PageView>>; 12],
+    pages: [Option<Entity<PageView>>; 13],
     content: Entity<PageView>,
     header: Entity<Header>,
     active_requests: usize,
@@ -434,11 +439,28 @@ impl MainWindow {
                 cx.notify();
             }),
             cx.observe_in(&stores.bridge, window, |main, bridge, window, cx| {
-                let (target, toasts) = bridge.update(cx, |b, _| {
-                    (b.pending_page.take(), std::mem::take(&mut b.pending_toasts))
+                let (target, pending_jwt, pending_url, toasts) = bridge.update(cx, |b, _| {
+                    (
+                        b.pending_page.take(),
+                        b.pending_toolbox_jwt.take(),
+                        b.pending_toolbox_url.take(),
+                        std::mem::take(&mut b.pending_toasts),
+                    )
                 });
                 if let Some(page) = target {
                     main.navigate(page, cx);
+                }
+                if let Some(token) = pending_jwt {
+                    let tools_page = main.page_entity(Page::Tools, cx);
+                    if let Some(toolbox) = tools_page.read(cx).toolbox.clone() {
+                        toolbox.update(cx, |view, cx| view.open_jwt(token, window, cx));
+                    }
+                }
+                if let Some(value) = pending_url {
+                    let tools_page = main.page_entity(Page::Tools, cx);
+                    if let Some(toolbox) = tools_page.read(cx).toolbox.clone() {
+                        toolbox.update(cx, |view, cx| view.open_url(value, window, cx));
+                    }
                 }
                 let locale = main.stores.locale(cx);
                 for toast in toasts {
@@ -458,17 +480,41 @@ impl MainWindow {
                 }
             }),
         ];
-        let overview = cx.new(|cx| PageView::new(Page::Overview, stores.clone(), cx));
-        let mut pages: [Option<Entity<PageView>>; 12] = Default::default();
-        pages[Page::Overview as usize] = Some(overview.clone());
+        let is_mock = stores.settings.read(cx).snapshot.mock;
+        let initial_page = if is_mock {
+            std::env::var("VELA_MOCK_VIEW")
+                .or_else(|_| std::env::var("VELA_MOCK_PAGE"))
+                .ok()
+                .and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
+                    "overview" | "activity" => Some(Page::Overview),
+                    "requests" => Some(Page::Requests),
+                    "history" => Some(Page::History),
+                    "capture" => Some(Page::Capture),
+                    "rewrite" | "yaml" | "mock" => Some(Page::RewriteRules),
+                    "plugins" | "proto" | "protobuf" => Some(Page::Plugins),
+                    "tools" | "toolbox" => Some(Page::Tools),
+                    "connectivity" | "probe" => Some(Page::Connectivity),
+                    "policy" => Some(Page::Policy),
+                    "rules" => Some(Page::Rules),
+                    "profiles" => Some(Page::Profiles),
+                    "logs" => Some(Page::Logs),
+                    "settings" => Some(Page::Settings),
+                    _ => None,
+                })
+                .unwrap_or(Page::Overview)
+        } else {
+            Page::Overview
+        };
+        let initial_view = cx.new(|cx| PageView::new(initial_page, stores.clone(), cx));
+        let mut pages: [Option<Entity<PageView>>; 13] = Default::default();
+        pages[initial_page as usize] = Some(initial_view.clone());
         let main_weak = cx.entity().downgrade();
-        let collapsed = stores.settings.read(cx).snapshot.mock
-            && std::env::var("VELA_MOCK_COLLAPSED").as_deref() == Ok("1");
+        let collapsed = is_mock && std::env::var("VELA_MOCK_COLLAPSED").as_deref() == Ok("1");
         Self {
             collapsed,
-            page: Page::Overview,
+            page: initial_page,
             pages,
-            content: overview,
+            content: initial_view,
             header: cx.new(|cx| Header::new(stores.clone(), main_weak, cx)),
             active_requests: stores.telemetry.read(cx).0.active_connections,
             last_capture_error: stores.capture.read(cx).0.last_error.clone(),
@@ -571,6 +617,7 @@ impl Render for MainWindow {
         let routing_enabled = plugins_snap.is_enabled(vela_domain::PLUGIN_ROUTING);
         let diagnostics_enabled = plugins_snap.is_enabled(vela_domain::PLUGIN_DIAGNOSTICS);
         let yaml_rules_enabled = plugins_snap.is_enabled(vela_domain::PLUGIN_YAML_RULES);
+        let toolbox_enabled = plugins_snap.is_enabled(vela_domain::PLUGIN_TOOLBOX);
         for (index, page) in Page::ALL.into_iter().enumerate() {
             if !routing_enabled && matches!(page, Page::Policy | Page::Rules | Page::Profiles) {
                 continue;
@@ -579,6 +626,9 @@ impl Render for MainWindow {
                 continue;
             }
             if !yaml_rules_enabled && page == Page::RewriteRules {
+                continue;
+            }
+            if !toolbox_enabled && page == Page::Tools {
                 continue;
             }
             if let Some(section) = page.section_header() {
@@ -595,7 +645,7 @@ impl Render for MainWindow {
                 } else {
                     sidebar = sidebar.child(
                         div()
-                            .px_2p5()
+                            .px_3()
                             .pt(px(if index == 0 { 2. } else { 10. }))
                             .pb(px(2.))
                             .text_size(text::CAPTION)
@@ -635,7 +685,12 @@ impl Render for MainWindow {
                 if page == Page::Requests && self.active_requests > 0 {
                     button = button.child(
                         data_text(self.active_requests.to_string(), cx)
-                            .px_1p5()
+                            .min_w(px(24.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .px_1()
                             .py_0p5()
                             .rounded(radius::BADGE)
                             .text_size(text::CAPTION)
@@ -652,7 +707,15 @@ impl Render for MainWindow {
                     );
                 }
                 if page == Page::Capture && capture_running {
-                    button = button.child(div().size(px(7.)).rounded_full().bg(cx.theme().success));
+                    button = button.child(
+                        div()
+                            .w(px(24.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().size(px(7.)).rounded_full().bg(cx.theme().success)),
+                    );
                 }
                 if page == Page::RewriteRules {
                     let active_packs = self
@@ -667,7 +730,12 @@ impl Render for MainWindow {
                     if active_packs > 0 {
                         button = button.child(
                             data_text(active_packs.to_string(), cx)
-                                .px_1p5()
+                                .min_w(px(24.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .px_1()
                                 .py_0p5()
                                 .rounded(radius::BADGE)
                                 .text_size(text::CAPTION)
@@ -685,11 +753,18 @@ impl Render for MainWindow {
                     }
                 }
                 if page == Page::Settings && self.stores.update.read(cx).0.is_ready() {
-                    button =
-                        button.child(div().size(px(8.)).rounded(px(4.)).bg(cx.theme().primary));
+                    button = button.child(
+                        div()
+                            .w(px(24.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().size(px(8.)).rounded(px(4.)).bg(cx.theme().primary)),
+                    );
                 }
             }
-            if page == Page::Settings {
+            if page == Page::Plugins {
                 sidebar = sidebar.child(div().flex_1());
             }
             sidebar = sidebar
@@ -717,9 +792,17 @@ impl Render for MainWindow {
                 .label(t(locale, Text::Dashboard))
                 .child(div().flex_1())
                 .child(
-                    Icon::new(IconName::ArrowUpRight)
-                        .xsmall()
-                        .text_color(cx.theme().muted_foreground),
+                    div()
+                        .w(px(24.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(IconName::ArrowUpRight)
+                                .xsmall()
+                                .text_color(cx.theme().muted_foreground),
+                        ),
                 );
         }
         let status = t(
@@ -742,15 +825,27 @@ impl Render for MainWindow {
                     view.justify_center().child(status_dot(state.connected, cx))
                 })
                 .when(!self.collapsed, |view| {
-                    view.pl_2().child(status_dot(state.connected, cx)).child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(text::COMPACT)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(status),
-                    )
+                    view.px_3()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(16.))
+                                .h(px(16.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(status_dot(state.connected, cx)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(text::COMPACT)
+                                .text_color(cx.theme().muted_foreground)
+                                .child(status),
+                        )
                 }),
         );
         row()
@@ -994,6 +1089,7 @@ struct PageView {
     capture: Option<Entity<capture::CaptureView>>,
     yaml_rules: Option<Entity<yaml_rules::YamlRulesView>>,
     plugins: Option<Entity<plugins::PluginsView>>,
+    toolbox: Option<Entity<toolbox::ToolboxView>>,
     connectivity: Option<Entity<egress::EgressView>>,
     rules: Option<Entity<RulesView>>,
     policy: Option<Entity<policy::PolicyView>>,
@@ -1040,6 +1136,8 @@ impl PageView {
                 .then(|| cx.new(|cx| yaml_rules::YamlRulesView::new(stores.clone(), cx))),
             plugins: (page == Page::Plugins)
                 .then(|| cx.new(|cx| plugins::PluginsView::new(stores.clone(), cx))),
+            toolbox: (page == Page::Tools)
+                .then(|| cx.new(|cx| toolbox::ToolboxView::new(stores.clone(), cx))),
             connectivity: (page == Page::Connectivity)
                 .then(|| cx.new(|cx| egress::EgressView::full(stores.clone(), cx))),
             rules: (page == Page::Rules).then(|| cx.new(|cx| RulesView::new(stores.clone(), cx))),
@@ -1149,7 +1247,7 @@ impl Render for PageView {
             });
         let is_workspace = matches!(
             self.page,
-            Page::Capture | Page::RewriteRules | Page::Plugins
+            Page::Capture | Page::RewriteRules | Page::Plugins | Page::Tools
         );
         let mut content = column()
             .id("page-content")
@@ -1199,6 +1297,7 @@ impl Render for PageView {
             Page::Capture => content = content.children(self.capture.clone()),
             Page::RewriteRules => content = content.children(self.yaml_rules.clone()),
             Page::Plugins => content = content.children(self.plugins.clone()),
+            Page::Tools => content = content.children(self.toolbox.clone()),
             Page::Connectivity => content = content.children(self.connectivity.clone()),
             Page::Rules => content = content.children(self.rules.clone()),
             Page::Profiles => {

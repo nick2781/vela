@@ -16,8 +16,6 @@ use vela_domain::{
     PluginPreferences, RuleHitRecord, RuleHitStage, VelaError,
 };
 
-pub const OFFICIAL_PLUGINS: &[&str] = &["llm-sse-decoder", "jwt-inspector", "graphql-inspector"];
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ExternalPluginManifest {
     pub id: String,
@@ -71,6 +69,7 @@ impl ExternalPluginEntry {
     ) -> PluginInfo {
         let enabled = prefs.is_enabled(&self.manifest.id);
         let mut capabilities = Vec::new();
+        let mut ui_surfaces = Vec::new();
         if self
             .manifest
             .hooks
@@ -78,6 +77,7 @@ impl ExternalPluginEntry {
             .any(|h| matches!(h.as_str(), "decode_payload" | "encode_payload"))
         {
             capabilities.push(PluginCapability::ProtocolDecoder);
+            ui_surfaces.push("Capture · Decoded View".into());
         }
         if self
             .manifest
@@ -86,6 +86,10 @@ impl ExternalPluginEntry {
             .any(|h| matches!(h.as_str(), "rewrite_request" | "rewrite_response"))
         {
             capabilities.push(PluginCapability::TrafficPipeline);
+            ui_surfaces.push("Capture · Traffic Rewrite".into());
+        }
+        if ui_surfaces.is_empty() {
+            ui_surfaces.push("Capture · Body & Rewrite".into());
         }
 
         PluginInfo {
@@ -95,6 +99,8 @@ impl ExternalPluginEntry {
             description: self.manifest.description.clone(),
             kind: PluginKind::External,
             origin: PluginOrigin::External,
+            official: false,
+            ui_surfaces,
             capabilities,
             enabled,
             toggleable: true,
@@ -510,7 +516,8 @@ impl ExternalPluginHost {
                 let message_type = result
                     .get("message_type")
                     .and_then(Value::as_str)
-                    .map(str::to_owned);
+                    .map(str::to_owned)
+                    .or_else(|| Some(format!("Plugin: {}", entry.manifest.name)));
                 let json_val = result.get("json").cloned().unwrap_or(result);
                 let pretty_text = serde_json::to_string_pretty(&json_val)
                     .unwrap_or_else(|_| json_val.to_string());
@@ -522,6 +529,8 @@ impl ExternalPluginHost {
                     json: json_val,
                     pretty_text,
                     schema_resolved: true,
+                    plugin_id: Some(entry.manifest.id.clone()),
+                    plugin_name: Some(entry.manifest.name.clone()),
                 });
             }
         }
@@ -767,22 +776,6 @@ impl ExternalPluginHost {
         Ok(true)
     }
 
-    pub fn install_official_plugin(&self, name: &str) -> Result<ExternalPluginManifest, VelaError> {
-        let clean = name.trim().trim_start_matches("ext.");
-        if !OFFICIAL_PLUGINS.contains(&clean) {
-            return Err(VelaError::Configuration(format!(
-                "Unknown official plugin `{name}`. Available: {}",
-                OFFICIAL_PLUGINS.join(", ")
-            )));
-        }
-        let dir = discover_official_plugin_dir(clean).ok_or_else(|| {
-            VelaError::Unavailable(format!(
-                "Official plugin `{clean}` source directory could not be located on this machine"
-            ))
-        })?;
-        self.install_from_path(&dir, false)
-    }
-
     pub fn test_plugin(&self, id: &str, method: &str, params: Value) -> Result<Value, VelaError> {
         self.maybe_hot_reload();
         let target_id = if id.starts_with("ext.") {
@@ -811,32 +804,6 @@ impl ExternalPluginHost {
             "result": result,
         }))
     }
-}
-
-pub fn discover_official_plugin_dir(name: &str) -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(env_dir) = std::env::var_os("VELA_OFFICIAL_PLUGINS_DIR") {
-        candidates.push(PathBuf::from(env_dir).join(name));
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(exe_dir) = exe.parent()
-    {
-        candidates.push(exe_dir.join("plugins").join(name));
-        candidates.push(exe_dir.join("../Resources/plugins").join(name));
-        candidates.push(exe_dir.join("../../plugins").join(name));
-        candidates.push(exe_dir.join("../../../plugins").join(name));
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("plugins").join(name));
-    }
-    candidates.push(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../plugins")
-            .join(name),
-    );
-    candidates
-        .into_iter()
-        .find(|dir| dir.join("plugin.toml").is_file())
 }
 
 fn set_header_vec(headers: &mut Vec<CaptureHeader>, name: &str, value: &str) {
@@ -898,7 +865,10 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), VelaError> {
     Ok(())
 }
 
-/// Generates a ready-to-run external JSON-RPC plugin scaffold (`python`, `node`, or `sh`).
+/// Supported languages for `scaffold_plugin` (`vela plugin new --lang`).
+pub const SCAFFOLD_LANGS: &[&str] = &["python", "node", "go", "rust", "shell"];
+
+/// Generates a ready-to-run external JSON-RPC plugin scaffold (`python`, `node`, `go`, `rust`, or `shell`).
 pub fn scaffold_plugin(
     parent_dir: &Path,
     raw_name: &str,
@@ -907,47 +877,195 @@ pub fn scaffold_plugin(
     let slug = sanitize_plugin_dir_name(raw_name.trim());
     let plugin_dir = parent_dir.join(&slug);
     std::fs::create_dir_all(&plugin_dir).map_err(|e| VelaError::Io(e.to_string()))?;
-    let (command, args_toml, script_name, script_body) = match lang.to_ascii_lowercase().as_str() {
-        "node" | "js" | "javascript" => (
-            "node",
-            r#"["plugin.mjs"]"#,
-            "plugin.mjs",
-            r#"import fs from "node:fs";
+
+    let canonical_lang = match lang.trim().to_ascii_lowercase().as_str() {
+        "python" | "py" => "python",
+        "node" | "js" | "javascript" => "node",
+        "go" | "golang" => "go",
+        "rust" | "rs" => "rust",
+        "shell" | "sh" | "bash" => "shell",
+        other => {
+            return Err(VelaError::Configuration(format!(
+                "Unsupported plugin language `{other}`. Supported: {}",
+                SCAFFOLD_LANGS.join(", ")
+            )));
+        }
+    };
+
+    let (command, args_toml, timeout_ms, executable_file): (&str, &str, u64, Option<&str>) =
+        match canonical_lang {
+            "node" => {
+                let body = r#"import fs from "node:fs";
 
 const line = fs.readFileSync(0, "utf8").trim();
 if (!line) process.exit(0);
 const req = JSON.parse(line);
+const params = req.params || {};
 let result = null;
 
 if (req.method === "decode_payload") {
-  const raw = Buffer.from(req.params.payload_base64 || "", "base64").toString("utf8");
+  const raw = Buffer.from(params.payload_base64 || "", "base64").toString("utf8");
   result = {
     protocol: "CustomJS",
     message_type: "DecodedFrame",
-    json: { decoded_by: "node-plugin", preview: raw.slice(0, 256) },
+    json: {
+      decoded_by: "node-plugin",
+      byte_len: Buffer.byteLength(raw),
+      preview: raw.slice(0, 256),
+    },
   };
+} else if (req.method === "rewrite_request") {
+  result = { set_headers: { "X-Vela-Plugin-Req": "node" } };
 } else if (req.method === "rewrite_response") {
-  result = { set_headers: { "X-Vela-External-Plugin": "node" } };
+  result = { set_headers: { "X-Vela-Plugin-Res": "node" } };
 }
 
 process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id ?? 1, result }) + "\n");
-"#,
-        ),
-        "sh" | "bash" => (
-            "sh",
-            r#"["plugin.sh"]"#,
-            "plugin.sh",
-            r#"#!/bin/sh
+"#;
+                std::fs::write(plugin_dir.join("plugin.mjs"), body)
+                    .map_err(|e| VelaError::Io(e.to_string()))?;
+                ("node", r#"["plugin.mjs"]"#, 2_000, Some("plugin.mjs"))
+            }
+            "go" => {
+                let go_mod = format!("module vela-plugin-{slug}\n\ngo 1.22\n");
+                let main_go = r#"package main
+
+import (
+	"bufio"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+)
+
+type rpcRequest struct {
+	ID     any            `json:"id"`
+	Method string         `json:"method"`
+	Params map[string]any `json:"params"`
+}
+
+type rpcResponse struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      any    `json:"id"`
+	Result  any    `json:"result"`
+}
+
+func main() {
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	if !scanner.Scan() {
+		return
+	}
+	var req rpcRequest
+	if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
+		return
+	}
+
+	var result any
+	switch req.Method {
+	case "decode_payload":
+		rawB64, _ := req.Params["payload_base64"].(string)
+		raw, _ := base64.StdEncoding.DecodeString(rawB64)
+		preview := string(raw)
+		if len(preview) > 256 {
+			preview = preview[:256]
+		}
+		result = map[string]any{
+			"protocol":     "CustomGo",
+			"message_type": "DecodedFrame",
+			"json": map[string]any{
+				"decoded_by": "go-plugin",
+				"byte_len":   len(raw),
+				"preview":    preview,
+			},
+		}
+	case "rewrite_request":
+		result = map[string]any{
+			"set_headers": map[string]string{"X-Vela-Plugin-Req": "go"},
+		}
+	case "rewrite_response":
+		result = map[string]any{
+			"set_headers": map[string]string{"X-Vela-Plugin-Res": "go"},
+		}
+	}
+
+	id := req.ID
+	if id == nil {
+		id = 1
+	}
+	out, err := json.Marshal(rpcResponse{JSONRPC: "2.0", ID: id, Result: result})
+	if err == nil {
+		fmt.Println(string(out))
+	}
+}
+"#;
+                std::fs::write(plugin_dir.join("go.mod"), go_mod)
+                    .map_err(|e| VelaError::Io(e.to_string()))?;
+                std::fs::write(plugin_dir.join("main.go"), main_go)
+                    .map_err(|e| VelaError::Io(e.to_string()))?;
+                ("go", r#"["run", "main.go"]"#, 10_000, None)
+            }
+            "rust" => {
+                let crate_name = slug.replace(['.', '-'], "_");
+                let cargo_toml = format!(
+                    "[package]\nname = \"{crate_name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n"
+                );
+                let main_rs = r##"use std::io::{self, BufRead, Write};
+
+fn main() {
+    let stdin = io::stdin();
+    let mut line = String::new();
+    if stdin.lock().read_line(&mut line).unwrap_or(0) == 0 {
+        return;
+    }
+
+    let response = if line.contains("\"decode_payload\"") {
+        r#"{"jsonrpc":"2.0","id":1,"result":{"protocol":"CustomRust","message_type":"DecodedFrame","json":{"decoded_by":"rust-plugin","status":"ok"}}}"#
+    } else if line.contains("\"rewrite_request\"") {
+        r#"{"jsonrpc":"2.0","id":1,"result":{"set_headers":{"X-Vela-Plugin-Req":"rust"}}}"#
+    } else if line.contains("\"rewrite_response\"") {
+        r#"{"jsonrpc":"2.0","id":1,"result":{"set_headers":{"X-Vela-Plugin-Res":"rust"}}}"#
+    } else {
+        r#"{"jsonrpc":"2.0","id":1,"result":null}"#
+    };
+
+    let mut stdout = io::stdout().lock();
+    let _ = writeln!(stdout, "{response}");
+}
+"##;
+                std::fs::create_dir_all(plugin_dir.join("src"))
+                    .map_err(|e| VelaError::Io(e.to_string()))?;
+                std::fs::write(plugin_dir.join("Cargo.toml"), cargo_toml)
+                    .map_err(|e| VelaError::Io(e.to_string()))?;
+                std::fs::write(plugin_dir.join("src/main.rs"), main_rs)
+                    .map_err(|e| VelaError::Io(e.to_string()))?;
+                ("cargo", r#"["run", "--quiet"]"#, 15_000, None)
+            }
+            "shell" => {
+                let body = r#"#!/bin/sh
 # Minimal Vela external JSON-RPC 2.0 plugin (reads 1 JSON line on stdin, writes 1 JSON line on stdout)
-read -r _line
-printf '{"jsonrpc":"2.0","id":1,"result":{"set_headers":{"X-Vela-External-Plugin":"sh"}}}\n'
-"#,
-        ),
-        _ => (
-            "python3",
-            r#"["plugin.py"]"#,
-            "plugin.py",
-            r#"#!/usr/bin/env python3
+IFS= read -r line || exit 0
+case "$line" in
+  *'"decode_payload"'*)
+    printf '{"jsonrpc":"2.0","id":1,"result":{"protocol":"CustomShell","message_type":"DecodedFrame","json":{"decoded_by":"shell-plugin"}}}\n'
+    ;;
+  *'"rewrite_request"'*)
+    printf '{"jsonrpc":"2.0","id":1,"result":{"set_headers":{"X-Vela-Plugin-Req":"shell"}}}\n'
+    ;;
+  *'"rewrite_response"'*)
+    printf '{"jsonrpc":"2.0","id":1,"result":{"set_headers":{"X-Vela-External-Plugin":"sh","X-Vela-Plugin-Res":"shell"}}}\n'
+    ;;
+  *)
+    printf '{"jsonrpc":"2.0","id":1,"result":null}\n'
+    ;;
+esac
+"#;
+                std::fs::write(plugin_dir.join("plugin.sh"), body)
+                    .map_err(|e| VelaError::Io(e.to_string()))?;
+                ("sh", r#"["plugin.sh"]"#, 2_000, Some("plugin.sh"))
+            }
+            _ => {
+                let body = r#"#!/usr/bin/env python3
 import base64
 import json
 import sys
@@ -968,6 +1086,7 @@ def main() -> None:
             "protocol": "CustomProto",
             "message_type": "DecodedMessage",
             "json": {
+                "decoded_by": "python-plugin",
                 "byte_len": len(raw),
                 "utf8_preview": raw.decode("utf-8", errors="replace")[:256],
             },
@@ -982,26 +1101,42 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-"#,
-        ),
+"#;
+                std::fs::write(plugin_dir.join("plugin.py"), body)
+                    .map_err(|e| VelaError::Io(e.to_string()))?;
+                ("python3", r#"["plugin.py"]"#, 2_000, Some("plugin.py"))
+            }
+        };
+
+    let build_hint = match canonical_lang {
+        "go" => {
+            "# Tip: run `go build -o plugin .` and set command = \"./plugin\", args = [] for zero startup latency.\n"
+        }
+        "rust" => {
+            "# Tip: run `cargo build --release` and set command = \"./target/release/<bin>\", args = [] for instant execution.\n"
+        }
+        _ => "",
     };
 
     let manifest = format!(
-        "id = \"ext.{slug}\"\nname = \"{raw_name}\"\nversion = \"0.1.0\"\ndescription = \"Custom Vela JSON-RPC plugin ({lang})\"\ncommand = \"{command}\"\nargs = {args_toml}\nhooks = [\"decode_payload\", \"rewrite_request\", \"rewrite_response\"]\ncontent_types = [\"application/x-custom\"]\ntimeout_ms = 2000\n"
+        "{build_hint}id = \"ext.{slug}\"\nname = \"{raw_name}\"\nversion = \"0.1.0\"\ndescription = \"Custom Vela JSON-RPC plugin ({canonical_lang})\"\ncommand = \"{command}\"\nargs = {args_toml}\nhooks = [\"decode_payload\", \"rewrite_request\", \"rewrite_response\"]\ncontent_types = [\"application/x-custom\"]\ntimeout_ms = {timeout_ms}\n"
     );
     std::fs::write(plugin_dir.join("plugin.toml"), manifest)
         .map_err(|e| VelaError::Io(e.to_string()))?;
-    let script_path = plugin_dir.join(script_name);
-    std::fs::write(&script_path, script_body).map_err(|e| VelaError::Io(e.to_string()))?;
+
     #[cfg(unix)]
-    {
+    if let Some(exec_name) = executable_file {
         use std::os::unix::fs::PermissionsExt;
+        let script_path = plugin_dir.join(exec_name);
         if let Ok(meta) = std::fs::metadata(&script_path) {
             let mut perms = meta.permissions();
             perms.set_mode(0o755);
             let _ = std::fs::set_permissions(&script_path, perms);
         }
     }
+    #[cfg(not(unix))]
+    let _ = executable_file;
+
     Ok(plugin_dir)
 }
 
@@ -1215,21 +1350,35 @@ hooks = ["rewrite_response"]
             .ok_or("missing reloaded diag-plugin info")?;
         assert_eq!(info2.version, "0.2.0");
         assert_eq!(info2.invocations, 2);
+        assert!(!info2.official);
+        assert_eq!(info2.ui_surfaces, vec!["Capture · Traffic Rewrite"]);
+        Ok(())
+    }
 
-        // Official plugin installer test (discovers workspace `plugins/jwt-inspector`).
-        let manifest = host.install_official_plugin("jwt-inspector")?;
-        assert_eq!(manifest.id, "ext.jwt-inspector");
-        let jwt_out = host.test_plugin(
-            "ext.jwt-inspector",
-            "decode_payload",
-            json!({
-                "content_type": "text/plain",
-                "payload_base64": base64::engine::general_purpose::STANDARD.encode(
-                    "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1XzQyIn0.sig"
-                )
-            }),
-        )?;
-        assert_eq!(jwt_out["ok"], json!(true));
+    #[test]
+    fn scaffold_supports_all_five_languages() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        for (lang, expected_file) in [
+            ("python", "plugin.py"),
+            ("node", "plugin.mjs"),
+            ("go", "main.go"),
+            ("rust", "src/main.rs"),
+            ("shell", "plugin.sh"),
+        ] {
+            let out = scaffold_plugin(dir.path(), &format!("demo-{lang}"), lang)?;
+            assert!(
+                out.join("plugin.toml").is_file(),
+                "missing manifest for {lang}"
+            );
+            assert!(
+                out.join(expected_file).is_file(),
+                "missing {expected_file} for {lang}"
+            );
+            let raw = std::fs::read_to_string(out.join("plugin.toml"))?;
+            let manifest: ExternalPluginManifest = toml::from_str(&raw)?;
+            assert_eq!(manifest.id, format!("ext.demo-{lang}"));
+        }
+        assert!(scaffold_plugin(dir.path(), "bad", "cobol").is_err());
         Ok(())
     }
 }

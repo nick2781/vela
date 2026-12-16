@@ -58,9 +58,18 @@ Open **Capture → Client** to build and invoke HTTP/HTTPS and native HTTP/2 gRP
 - **Lossless `.vela` Session Archives**: Use **Save `.vela`** / **Open `.vela`** in the Capture toolbar (or `vela capture export-session trace.vela` / `vela capture import-session trace.vela`) to share complete versioned capture sessions — preserving SSE/WebSocket `frames`, HTTP/2 `response_trailers`, `http_version`, decoded Protobuf/plugin bodies, and YAML rule traces.
 - **One-Click `Connections → MITM`**: Right-click any live or recent socket row in **Connections** and choose **Add Host to MITM & Capture** to add the hostname to the MITM allowlist and ensure Capture + MITM is enabled immediately.
 
-## Streams, LLM SSE Transcripts, and Inspector Actions
+## Built-in & Custom Plugin Inspector Tabs (`SSE`, `JWT`, `GraphQL`, and Custom Plugins)
 
-- **SSE & WebSocket Frame Timeline**: Inspect live and completed `text/event-stream` and WebSocket exchanges frame by frame (index, event type or direction, timestamp, and payload preview). For OpenAI, Anthropic, and Gemini SSE streams, switch to the **LLM Transcript** view to read aggregated assistant text, model metadata, tool calls, and token usage.
+Vela's Capture inspector pairs its always-on built-in Rust decoders with uniform slots for toggleable custom external plugins:
+
+- **SSE Decoder (`vela.decoder.sse`)**: Parses **all** `text/event-stream` streams into a structured event timeline (`#`, `event`, `id`, `retry`, multi-line `data` with JSON auto-formatting) — not limited to LLMs. When OpenAI, Anthropic, or Gemini streaming chunks are detected, a **Transcript** toggle also summarizes assistant text, model metadata, tool calls, and token usage.
+- **JWT Inspector (`vela.decoder.jwt`)**: Automatically detects JWTs in `Authorization: Bearer`, `Cookie`, and JSON bodies, adds a `JWT` pill, and provides the **`JWT`** inspector tab showing source, algorithm, expiry status (`Valid` / `Expired`), formatted Header and Claims JSON, plus a one-click **Open in Toolbox** button to verify or re-sign tokens in **Tools → JWT**.
+- **GraphQL Inspector (`vela.decoder.graphql`)**: Detects GraphQL requests (including batched queries), displays a `GQL <Operation>` badge, and unlocks the **`GraphQL`** inspector tab with operation type, operation name, root fields, formatted query, and Variables JSON Tree.
+- **Custom External Plugins (`ext.*`)**: Decoded payloads from user-installed external plugins appear in Capture's uniform decoded slot with a `Plugin · <Name>` attribution badge, while `rewrite_request` / `rewrite_response` hooks surface `REQ` / `RES` badges and **Before / After** diffs.
+
+## Streams, WebSocket Frames, and Inspector Actions
+
+- **WebSocket Frame Timeline**: Inspect live and completed WebSocket exchanges frame by frame (index, direction, timestamp, and payload preview).
 - **Keyboard & Context Menu Ergonomics**: Navigate captured rows with Up/Down arrow keys and right-click any row to **Open in Client**, **Add host to MITM**, **Create YAML Rewrite**, **Replay**, **Copy URL**, or **Copy as cURL**.
 - **Replay & Assertions**: Re-send any captured exchange in the UI or assert status, latency, headers, body text, and JSON/Protobuf fields in CI via `vela capture replay <id> --assert ...`.
 - **YAML Rule Draft**: Click **YAML Rule** in the inspector (or run `vela rules from-capture <id>`) to generate a ready-to-edit YAML Rule Pack targeting that endpoint.
