@@ -2,7 +2,7 @@
 
 All notable changes to **Vela** are documented in this file.
 
-## [1.3.2] - 2026-12-16
+## [1.4.0] - 2026-12-16
 ### Changed
 - **Upgraded to `gpui-kit 1.0.0` & `longbridge/gpui-fast 0.1.23`**: Switched Vela's desktop UI runtime from standard `gpui` to **`gpui-fast 0.1.23`** via `gpui-kit 1.0.0` for retained view subtrees, cached Taffy layout / text measurement, and scroll-layer compositing during live traffic telemetry and capture scrolling.
 - **Migrated Font Features & Dependency Hygiene**: Updated tabular figure styling (`tnum`/`zero`) to `gpui-kit 1.0.0`'s encapsulated `FontFeatures::new` API, aligned `boa_engine` to resolve `icu_properties` cleanly with zero duplicate `gpui` crates, and tightened `scripts/check-boundaries.py` to enforce single `gpui-kit 1.0.0` (`gpui-fast`).
