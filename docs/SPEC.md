@@ -105,7 +105,7 @@ flowchart TD
 ## 3. Rust + GPUI + `gpui-kit` 最佳实践规范
 
 1. **单一 `gpui-kit` 入口**：
-   - Workspace 依赖统一使用 `gpui-kit = { version = "0.13.0", features = ["tree-sitter-yaml", "tree-sitter-javascript"] }`，通过 `gpui_kit` 提供的导出使用框架与组件。
+   - Workspace 依赖统一使用 `gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "component", "assets", "tree-sitter-yaml", "tree-sitter-javascript"] }`，通过 `gpui_kit` 提供的导出使用框架与组件。
    - **严禁**额外手动引入版本不一致的 `gpui` / `gpui-component` / `gpui-tray`。
 2. **零自定义 UI 图标**：
    - 应用启动直接 `.with_assets(gpui_kit::assets::AllAssets)`（内嵌完整 Lucide 图标集），全部界面图标只使用 `gpui-kit` 提供的 `IconName`，严禁添加任何自定义业务 SVG/图标资源。

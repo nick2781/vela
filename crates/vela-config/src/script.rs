@@ -1,10 +1,9 @@
 use boa_engine::{
-    Context, JsResult, JsValue, NativeFunction, Script, Source, error::EngineError, js_string,
-    object::ObjectInitializer, property::Attribute,
+    Context, JsNativeError, JsResult, JsValue, NativeFunction, Script, Source, gc::GcRefCell,
+    js_string, object::ObjectInitializer, property::Attribute,
 };
 use serde_json::Value;
 use std::{
-    cell::RefCell,
     future::Future,
     task::{Context as PollContext, Poll, Waker},
     time::{Duration, Instant},
@@ -14,7 +13,7 @@ use vela_domain::{DiagnosticLevel, ProfileDiagnostic, ProfileDocument, VelaError
 const MAX_SCRIPT_BYTES: usize = 256 * 1024;
 const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CONSOLE_LINES: usize = 40;
-type Console = RefCell<Vec<(DiagnosticLevel, String)>>;
+type Console = GcRefCell<Vec<(bool, String)>>;
 
 // Run serialization in the same VM budget as main. Check sparse arrays,
 // nesting and total size before encoding the result back into Rust data.
@@ -58,10 +57,14 @@ pub(crate) fn apply(
         .map_err(|_| VelaError::Configuration("cannot initialize JavaScript engine".into()))?;
     let result = run(value, name, source, &mut context);
     if let Some(console) = context.remove_data::<Console>() {
-        diagnostics.extend(console.into_inner().into_iter().map(|(level, message)| {
+        diagnostics.extend(console.into_inner().into_iter().map(|(warning, message)| {
             ProfileDiagnostic {
                 document: Some(document),
-                level,
+                level: if warning {
+                    DiagnosticLevel::Warning
+                } else {
+                    DiagnosticLevel::Info
+                },
                 position: None,
                 message,
             }
@@ -130,7 +133,8 @@ fn run(value: &Value, name: &str, source: &str, context: &mut Context) -> Result
     let deadline = Instant::now() + Duration::from_millis(500);
     let mut steps = 4096;
     evaluate(source, context, deadline, &mut steps)?;
-    let output = evaluate(INVOKE, context, deadline, &mut steps)?
+    let output_value = evaluate(INVOKE, context, deadline, &mut steps)?;
+    let output = output_value
         .as_string()
         .filter(|s| s.len() <= MAX_RESULT_BYTES)
         .ok_or_else(|| "JavaScript did not return a bounded configuration object".to_owned())?;
@@ -165,7 +169,10 @@ fn evaluate(
 }
 
 fn js_message(error: boa_engine::JsError) -> String {
-    if matches!(error.as_engine(), Some(EngineError::RuntimeLimit(_))) {
+    if error
+        .as_native()
+        .is_some_and(JsNativeError::is_runtime_limit)
+    {
         return "JavaScript exceeded the execution budget".into();
     }
     format!("JavaScript: {error}").chars().take(800).collect()
@@ -206,7 +213,10 @@ fn console_line(
                 })
                 .collect::<Vec<_>>()
                 .join(" ");
-            log.push((level, line.chars().take(400).collect()));
+            log.push((
+                matches!(level, DiagnosticLevel::Warning | DiagnosticLevel::Error),
+                line.chars().take(400).collect(),
+            ));
         }
     }
     Ok(JsValue::undefined())

@@ -9,10 +9,11 @@ user-facing text, `vela-*` for Cargo packages, `vela` for the executable,
 
 - Keep `vela-domain`, `vela-mihomo`, `vela-service`, `vela-config`,
   `vela-platform`, and `vela-runtime` free of GPUI dependencies. Enable
-  `gpui-kit 0.13.0` through the workspace dependency with the Tree-sitter
-  YAML and JavaScript features. Use the facade for GPUI APIs and components.
-  Adding direct `gpui`, `gpui-component`, or `gpui-tray` dependencies can
-  introduce incompatible versions and is prohibited.
+  `gpui-kit 1.0.0` (with `default-features = false` and `gpui-fast`) through
+  the workspace dependency with the Tree-sitter YAML and JavaScript features.
+  Use the facade for GPUI APIs and components. Adding direct `gpui`,
+  `gpui-component`, or `gpui-tray` dependencies can introduce incompatible
+  versions and is prohibited.
 - Check the installed `gpui-kit` source before relying on a new API. Use
   `TitleBar::new()` and `TitleBar::title_bar_options()`. Await or detach the
   `Task<Result<(AnyWindowHandle, Entity<V>)>>` returned by `open_window`.

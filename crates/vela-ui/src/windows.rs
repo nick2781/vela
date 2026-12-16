@@ -54,7 +54,7 @@ use network_tools::NetworkTools;
 use profile_editor::ProfileEditorView;
 use requests::RequestsView;
 use rule_management::RulesView;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use telemetry::rate;
 use vela_domain::*;
 
@@ -263,8 +263,10 @@ fn confirm_reset_overrides(
     });
 }
 pub(super) fn tabular_figures() -> FontFeatures {
+    const TNUM: FontFeatureTag = FontFeatureTag::expect_valid(*b"tnum");
+    const ZERO: FontFeatureTag = FontFeatureTag::expect_valid(*b"zero");
     static FIGURES: LazyLock<FontFeatures> =
-        LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1), ("zero".into(), 0)])));
+        LazyLock::new(|| FontFeatures::new([(TNUM, 1), (ZERO, 0)]));
     FIGURES.clone()
 }
 fn data_text(text: impl Into<SharedString>, cx: &App) -> Div {

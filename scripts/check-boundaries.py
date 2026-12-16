@@ -24,5 +24,11 @@ for package in packages.values():
 ui = next(p for p in packages.values() if p["name"] == "vela-ui")
 assert {d["name"] for d in ui["dependencies"]} <= {"vela-domain", "vela-runtime", "gpui-kit"}
 kit = [p for p in packages.values() if p["name"] == "gpui-kit"]
-assert len(kit) == 1 and kit[0]["version"] == "0.13.0", kit
-print("Architecture boundaries passed: six UI-free core crates, I/O-free UI dependencies, one gpui-kit 0.13.0")
+assert len(kit) == 1 and kit[0]["version"] == "1.0.0", kit
+fast = [p for p in packages.values() if p["name"] == "gpui-fast"]
+assert len(fast) == 1, fast
+legacy = [p for p in packages.values() if p["name"] in ("gpui", "gpui-pre", "gpui_platform")]
+assert not legacy, legacy
+print(
+    f"Architecture boundaries passed: UI-free core crates, I/O-free UI dependencies, one gpui-kit 1.0.0 (gpui-fast {fast[0]['version']})"
+)

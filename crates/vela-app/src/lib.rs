@@ -978,6 +978,7 @@ fn apply_mock_preview_overrides(main: Option<&Entity<MainWindow>>, cx: &mut App)
             "history" => Some(Page::History),
             "capture" => Some(Page::Capture),
             "rewrite" | "yaml" | "mock" => Some(Page::RewriteRules),
+            "tools" | "toolbox" => Some(Page::Tools),
             "plugins" | "proto" | "protobuf" => Some(Page::Plugins),
             "connectivity" => Some(Page::Connectivity),
             "policy" => Some(Page::Policy),
