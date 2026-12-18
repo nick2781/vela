@@ -260,6 +260,9 @@ enum RuntimeCommand {
         reply: oneshot::Sender<Result<(), VelaError>>,
     },
     CheckAppUpdate,
+    DownloadAppUpdate {
+        version: String,
+    },
     InstallAppUpdate {
         version: String,
         dashboard_open: bool,
@@ -648,6 +651,11 @@ impl RuntimeHandle {
     }
     pub fn trigger_update_check(&self) {
         let _ = self.commands.try_send(RuntimeCommand::CheckAppUpdate);
+    }
+    pub fn download_app_update(&self, version: String) {
+        let _ = self
+            .commands
+            .try_send(RuntimeCommand::DownloadAppUpdate { version });
     }
     pub async fn install_app_update(
         &self,
@@ -1400,6 +1408,9 @@ fn demo_release(version: &str) -> ReleaseInfo {
 fn mock_update_state(value: Option<&str>) -> AppUpdateState {
     let version = next_demo_version();
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("available") => AppUpdateState::Available {
+            release: demo_release(&version),
+        },
         Some("downloading") => AppUpdateState::Downloading {
             release: demo_release(&version),
             downloaded: 48_600_000,
@@ -1846,6 +1857,18 @@ rules:
                     }
                     RuntimeCommand::CheckAppUpdate => {
                         tx.update.send_replace(Arc::new(mock_update.clone()));
+                        continue;
+                    }
+                    RuntimeCommand::DownloadAppUpdate { version } => {
+                        let release = tx
+                            .update
+                            .borrow()
+                            .release()
+                            .filter(|r| r.version == version)
+                            .cloned()
+                            .unwrap_or_else(|| demo_release(&version));
+                        tx.update
+                            .send_replace(Arc::new(AppUpdateState::ReadyToInstall { release }));
                         continue;
                     }
                     RuntimeCommand::InstallAppUpdate { reply, .. } => {
@@ -2541,6 +2564,10 @@ mod tests {
             mock_update_state(Some("checking")),
             AppUpdateState::Checking
         );
+        assert!(matches!(
+            mock_update_state(Some("available")),
+            AppUpdateState::Available { ref release } if release.version == expected
+        ));
         assert!(matches!(
             mock_update_state(Some("downloading")),
             AppUpdateState::Downloading {

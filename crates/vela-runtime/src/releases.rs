@@ -43,6 +43,10 @@ pub enum AppUpdateState {
     Idle,
     Checking,
     UpToDate,
+    /// A newer version was found during a manual check and awaits user confirmation to download.
+    Available {
+        release: ReleaseInfo,
+    },
     Downloading {
         release: ReleaseInfo,
         downloaded: u64,
@@ -68,7 +72,8 @@ pub enum AppUpdateState {
 impl AppUpdateState {
     pub fn release(&self) -> Option<&ReleaseInfo> {
         match self {
-            Self::Downloading { release, .. }
+            Self::Available { release }
+            | Self::Downloading { release, .. }
             | Self::Verifying { release }
             | Self::ReadyToInstall { release }
             | Self::Installing { release } => Some(release),
@@ -79,6 +84,10 @@ impl AppUpdateState {
             | Self::Unavailable
             | Self::OfflineDemo => None,
         }
+    }
+
+    pub fn is_available(&self) -> bool {
+        matches!(self, Self::Available { .. })
     }
 
     pub fn is_ready(&self) -> bool {
@@ -187,10 +196,22 @@ async fn check_cached_valid(updates_root: &Path, version: &str) -> bool {
     }
 }
 
+fn version_matches(skipped: Option<&str>, candidate: &str) -> bool {
+    fn norm(s: &str) -> &str {
+        s.trim().trim_start_matches(['v', 'V'])
+    }
+    let Some(skipped) = skipped else {
+        return false;
+    };
+    let s = norm(skipped);
+    !s.is_empty() && s == norm(candidate)
+}
+
 pub(super) async fn check_and_prepare(
     updates_root: PathBuf,
     tx: watch::Sender<Arc<AppUpdateState>>,
     manual: bool,
+    skipped_version: Option<String>,
 ) {
     let previously_ready = {
         let current = tx.borrow().clone();
@@ -205,7 +226,14 @@ pub(super) async fn check_and_prepare(
     if CHECK_IN_FLIGHT.swap(true, Ordering::AcqRel) {
         return;
     }
-    let result = run_check_and_prepare(&updates_root, &tx, manual, previously_ready.as_ref()).await;
+    let result = run_check_and_prepare(
+        &updates_root,
+        &tx,
+        manual,
+        previously_ready.as_ref(),
+        skipped_version.as_deref(),
+    )
+    .await;
     CHECK_IN_FLIGHT.store(false, Ordering::Release);
     if let Err(error) = result {
         let release = tx.borrow().release().cloned();
@@ -237,11 +265,74 @@ pub(super) async fn check_and_prepare(
     }
 }
 
+pub(super) async fn download(
+    updates_root: PathBuf,
+    version: &str,
+    tx: watch::Sender<Arc<AppUpdateState>>,
+) {
+    let release = {
+        let current = tx.borrow().clone();
+        if matches!(
+            current.as_ref(),
+            AppUpdateState::Downloading { .. }
+                | AppUpdateState::Verifying { .. }
+                | AppUpdateState::Installing { .. }
+        ) {
+            return;
+        }
+        current
+            .release()
+            .filter(|info| info.version == version)
+            .cloned()
+            .unwrap_or_else(|| ReleaseInfo {
+                version: version.to_owned(),
+                published_at: None,
+                notes: String::new(),
+                changelog: Vec::new(),
+            })
+    };
+    if CHECK_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let result: Result<(), VelaError> = async {
+        if !check_cached_valid(&updates_root, &release.version).await {
+            #[cfg(target_os = "macos")]
+            {
+                macos::prepare_cached(&updates_root, &release, &tx).await?;
+            }
+        } else {
+            #[cfg(target_os = "macos")]
+            macos::prune_cache(&updates_root, Some(&release.version)).await;
+        }
+        if !matches!(tx.borrow().as_ref(), AppUpdateState::Installing { .. }) {
+            publish(
+                &tx,
+                AppUpdateState::ReadyToInstall {
+                    release: release.clone(),
+                },
+            );
+        }
+        Ok(())
+    }
+    .await;
+    CHECK_IN_FLIGHT.store(false, Ordering::Release);
+    if let Err(error) = result {
+        publish(
+            &tx,
+            AppUpdateState::Error {
+                release: Some(release),
+                message: error.to_string(),
+            },
+        );
+    }
+}
+
 async fn run_check_and_prepare(
     updates_root: &Path,
     tx: &watch::Sender<Arc<AppUpdateState>>,
     manual: bool,
     previously_ready: Option<&ReleaseInfo>,
+    skipped_version: Option<&str>,
 ) -> Result<(), VelaError> {
     if manual && previously_ready.is_none() {
         publish(tx, AppUpdateState::Checking);
@@ -302,6 +393,12 @@ async fn run_check_and_prepare(
     );
 
     if action == CachedReleaseAction::PrepareLatest {
+        if manual || version_matches(skipped_version, &release.version) {
+            if !matches!(tx.borrow().as_ref(), AppUpdateState::Installing { .. }) {
+                publish(tx, AppUpdateState::Available { release });
+            }
+            return Ok(());
+        }
         #[cfg(target_os = "macos")]
         {
             macos::prepare_cached(updates_root, &release, tx).await?;
@@ -720,6 +817,15 @@ mod tests {
         assert!(!installing.is_downloading());
         assert!(!installing.is_ready());
         assert_eq!(installing.progress_fraction(), None);
+
+        let available = AppUpdateState::Available {
+            release: rel.clone(),
+        };
+        assert!(available.is_available());
+        assert!(!available.is_ready());
+        assert!(!available.is_downloading());
+        assert!(!available.is_in_progress());
+        assert_eq!(available.release(), Some(&rel));
 
         let ready = AppUpdateState::ReadyToInstall { release: rel };
         assert!(!ready.is_in_progress());

@@ -2,6 +2,12 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [1.5.1] - 2026-12-18
+### Changed
+- **Manual Check vs. Background Pre-Download Separation**:
+  - Manually clicking **Check for Updates…** now checks release metadata and pauses in `AppUpdateState::Available` (showing release notes with **Download Update**, **Later**, and **Skip This Version**) instead of starting an automatic download immediately; if a verified archive was already cached in the background, it still jumps straight to **Restart & Update**.
+  - Scheduled and startup background checks continue to pre-download and SHA-256 verify unskipped updates silently in the background (while respecting skipped versions and not interrupting an active manual check) so the next launch or **Restart & Update** applies instantly.
+
 ## [1.5.0] - 2026-12-18
 ### Changed
 - **~40% Smaller macOS App & DMG Distribution**:

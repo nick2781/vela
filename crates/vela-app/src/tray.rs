@@ -80,6 +80,21 @@ pub fn install(smoke_test: bool, cx: &mut App) {
                     let is_zh = matches!(state.locale, Locale::ZhCn);
                     let (update_menu, update_tooltip, badge_dot, notify_ready) =
                         match update_state.as_ref() {
+                            vela_runtime::AppUpdateState::Available { release }
+                                if !state.snapshot.desktop.is_version_skipped(&release.version) =>
+                            {
+                                let menu_label = if is_zh {
+                                    format!("↑ 发现新版本 v{}", release.version)
+                                } else {
+                                    format!("↑ Update Available: v{}", release.version)
+                                };
+                                let tip = if is_zh {
+                                    format!(" · 发现新版本 v{}", release.version)
+                                } else {
+                                    format!(" · v{} Available", release.version)
+                                };
+                                (Some((menu_label, true)), tip, true, None)
+                            }
                             vela_runtime::AppUpdateState::ReadyToInstall { release }
                                 if !state.snapshot.desktop.is_version_skipped(&release.version) =>
                             {

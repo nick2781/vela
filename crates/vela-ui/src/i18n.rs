@@ -51,6 +51,7 @@ labels! {
     CheckingForUpdates => ("Checking for Updates…", "正在检查更新…"),
     UpdateAvailableTitle => ("Update Available", "发现新版本"),
     UpdateAvailable => ("A newer version is available.", "有新版本可用。"),
+    DownloadUpdate => ("Download Update", "下载更新"),
     SkipThisVersion => ("Skip This Version", "跳过此版本"),
     UpdateLater => ("Later", "稍后提醒"),
     ReleaseNotes => ("What's New", "更新内容"),

@@ -534,15 +534,19 @@ impl MainWindow {
     }
 
     fn maybe_prompt_for_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = self.stores.update.read(cx).0.clone();
-        let vela_runtime::AppUpdateState::ReadyToInstall { release } = state.as_ref() else {
-            return;
-        };
         let settings = self.stores.settings.read(cx).snapshot.clone();
-        if settings.desktop.is_version_skipped(&release.version) {
+        let mock_auto_prompt =
+            settings.mock && std::env::var("VELA_MOCK_AUTO_PROMPT").as_deref() == Ok("1");
+        if settings.mock && !mock_auto_prompt {
             return;
         }
-        if settings.mock && std::env::var("VELA_MOCK_AUTO_PROMPT").as_deref() != Ok("1") {
+        let state = self.stores.update.read(cx).0.clone();
+        let release = match state.as_ref() {
+            vela_runtime::AppUpdateState::ReadyToInstall { release } => release,
+            vela_runtime::AppUpdateState::Available { release } if mock_auto_prompt => release,
+            _ => return,
+        };
+        if settings.desktop.is_version_skipped(&release.version) {
             return;
         }
         let already_prompted = self

@@ -151,17 +151,35 @@ pub(super) async fn run(
     let update_scheduler = if auto_update_checks {
         let updates_root = live.repo.root().join("updates");
         let update_tx = tx.update.clone();
+        let settings_rx = tx.settings.subscribe();
         Some(tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(3)).await;
-            super::releases::check_and_prepare(updates_root.clone(), update_tx.clone(), false)
+            if matches!(
+                update_tx.borrow().as_ref(),
+                super::releases::AppUpdateState::Idle
+            ) {
+                let skipped = settings_rx.borrow().desktop.skipped_update_version.clone();
+                super::releases::check_and_prepare(
+                    updates_root.clone(),
+                    update_tx.clone(),
+                    false,
+                    skipped,
+                )
                 .await;
+            }
             let mut interval = tokio::time::interval(Duration::from_secs(4 * 60 * 60));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             interval.tick().await;
             loop {
                 interval.tick().await;
-                super::releases::check_and_prepare(updates_root.clone(), update_tx.clone(), false)
-                    .await;
+                let skipped = settings_rx.borrow().desktop.skipped_update_version.clone();
+                super::releases::check_and_prepare(
+                    updates_root.clone(),
+                    update_tx.clone(),
+                    false,
+                    skipped,
+                )
+                .await;
             }
         }))
     } else {
@@ -239,7 +257,16 @@ pub(super) async fn run(
                         let updates_root = live.repo.root().join("updates");
                         let update_tx = live.tx.update.clone();
                         tokio::spawn(async move {
-                            super::releases::check_and_prepare(updates_root, update_tx, true).await;
+                            super::releases::check_and_prepare(updates_root, update_tx, true, None)
+                                .await;
+                        });
+                        continue;
+                    }
+                    RuntimeCommand::DownloadAppUpdate { version } => {
+                        let updates_root = live.repo.root().join("updates");
+                        let update_tx = live.tx.update.clone();
+                        tokio::spawn(async move {
+                            super::releases::download(updates_root, &version, update_tx).await;
                         });
                         continue;
                     }

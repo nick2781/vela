@@ -220,10 +220,13 @@ pub fn open_update_dialog(window: &mut Window, cx: &mut App) {
     }
     let stores = cx.global::<AppStores>().clone();
     let locale = stores.locale(cx);
-    let title = if stores.update.read(cx).0.is_ready() {
-        t(locale, Text::UpdateAvailableTitle)
-    } else {
-        t(locale, Text::CheckForUpdates)
+    let title = {
+        let state = stores.update.read(cx).0.clone();
+        if state.is_ready() || state.is_available() {
+            t(locale, Text::UpdateAvailableTitle)
+        } else {
+            t(locale, Text::CheckForUpdates)
+        }
     };
     let content = cx.new(|cx| {
         let subscriptions = vec![
@@ -417,6 +420,14 @@ pub(super) fn update_tooltip_text(state: &AppUpdateState, locale: Locale) -> Opt
         } else {
             format!("Installing v{}…", release.version)
         }),
+        AppUpdateState::Available { release } => Some(if is_zh {
+            format!("发现新版本 v{} — 点击查看并下载", release.version)
+        } else {
+            format!(
+                "v{} available — click to review & download",
+                release.version
+            )
+        }),
         AppUpdateState::ReadyToInstall { release } => Some(if is_zh {
             format!("v{} 已下载就绪 — 点击重启并更新", release.version)
         } else {
@@ -434,6 +445,38 @@ pub(super) fn sidebar_update_indicator(
     let theme = cx.theme();
     let dark = theme.mode.is_dark();
     let tooltip_text = update_tooltip_text(state, locale)?;
+
+    if matches!(state, AppUpdateState::Available { .. }) {
+        let tip: SharedString = tooltip_text.into();
+        return Some(
+            div()
+                .id("sidebar-settings-update-available")
+                .w(px(24.))
+                .h(px(24.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(
+                    div()
+                        .size(px(20.))
+                        .rounded_full()
+                        .bg(theme.accent.opacity(if dark { 0.85 } else { 0.95 }))
+                        .border_1()
+                        .border_color(theme.progress_bar.opacity(if dark { 0.6 } else { 0.5 }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(IconName::Download)
+                                .size(px(11.))
+                                .text_color(theme.accent_foreground),
+                        ),
+                )
+                .into_any_element(),
+        );
+    }
 
     if matches!(state, AppUpdateState::ReadyToInstall { .. }) {
         let tip: SharedString = tooltip_text.into();
@@ -502,6 +545,36 @@ pub(super) fn sidebar_collapsed_settings_icon(state: &AppUpdateState, cx: &App) 
     let theme = cx.theme();
     let dark = theme.mode.is_dark();
     let base = Icon::new(IconName::Settings).size(px(20.));
+
+    if matches!(state, AppUpdateState::Available { .. }) {
+        return div()
+            .relative()
+            .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(base)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(-3.))
+                    .right(px(-4.))
+                    .size(px(14.))
+                    .rounded_full()
+                    .bg(theme.progress_bar)
+                    .border_1()
+                    .border_color(theme.sidebar)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(IconName::Download)
+                            .size(px(8.5))
+                            .text_color(theme.primary_foreground),
+                    ),
+            )
+            .into_any_element();
+    }
 
     if matches!(state, AppUpdateState::ReadyToInstall { .. }) {
         return div()
@@ -583,13 +656,13 @@ pub(super) fn settings_update_card(stores: &AppStores, locale: Locale, cx: &App)
 
     let version_title = format!("Vela v{}", env!("CARGO_PKG_VERSION"));
     let version_badge = match state.as_ref() {
-        AppUpdateState::Downloading { release, .. } | AppUpdateState::Verifying { release } => {
-            Some((
-                format!("→ v{}", release.version),
-                theme.accent,
-                theme.accent_foreground,
-            ))
-        }
+        AppUpdateState::Available { release }
+        | AppUpdateState::Downloading { release, .. }
+        | AppUpdateState::Verifying { release } => Some((
+            format!("→ v{}", release.version),
+            theme.accent,
+            theme.accent_foreground,
+        )),
         AppUpdateState::ReadyToInstall { release } | AppUpdateState::Installing { release } => {
             Some((
                 format!("→ v{}", release.version),
@@ -621,6 +694,39 @@ pub(super) fn settings_update_card(stores: &AppStores, locale: Locale, cx: &App)
             t(locale, Text::CheckingForUpdates).to_owned(),
             theme.muted_foreground,
         ),
+        AppUpdateState::Available { release } => {
+            let skipped = stores
+                .settings
+                .read(cx)
+                .snapshot
+                .desktop
+                .is_version_skipped(&release.version);
+            if skipped {
+                (
+                    if is_zh {
+                        format!(
+                            "发现新版本 v{}（已跳过自动提醒，可随时下载）",
+                            release.version
+                        )
+                    } else {
+                        format!(
+                            "v{} available (skipped — download anytime from here)",
+                            release.version
+                        )
+                    },
+                    theme.muted_foreground,
+                )
+            } else {
+                (
+                    if is_zh {
+                        format!("发现新版本 v{} — 点击下载更新", release.version)
+                    } else {
+                        format!("v{} available — click to download", release.version)
+                    },
+                    theme.foreground,
+                )
+            }
+        }
         AppUpdateState::Downloading {
             release,
             downloaded,
@@ -720,6 +826,34 @@ pub(super) fn settings_update_card(stores: &AppStores, locale: Locale, cx: &App)
     };
 
     let trailing: AnyElement = match state.as_ref() {
+        AppUpdateState::Available { release } => {
+            let runtime = stores.runtime.clone();
+            let version = release.version.clone();
+            row()
+                .flex_none()
+                .gap_2()
+                .child(
+                    Button::new("settings-available-release-notes")
+                        .small()
+                        .ghost()
+                        .rounded(radius::CONTROL)
+                        .label(t(locale, Text::ReleaseNotesAction))
+                        .on_click(|_, window, cx| open_update_dialog(window, cx)),
+                )
+                .child(
+                    Button::new("settings-download-update")
+                        .small()
+                        .primary()
+                        .rounded(radius::CONTROL)
+                        .icon(IconName::Download)
+                        .label(t(locale, Text::DownloadUpdate))
+                        .disabled(!supported)
+                        .on_click(move |_, _, _| {
+                            runtime.download_app_update(version.clone());
+                        }),
+                )
+                .into_any_element()
+        }
         AppUpdateState::ReadyToInstall { release } => {
             let runtime = stores.runtime.clone();
             let version = release.version.clone();
@@ -882,6 +1016,7 @@ impl Render for ReleaseStatus {
         let status = match state.as_ref() {
             AppUpdateState::Idle | AppUpdateState::Checking => Text::CheckingForUpdates,
             AppUpdateState::UpToDate => Text::UpToDate,
+            AppUpdateState::Available { .. } => Text::UpdateAvailable,
             AppUpdateState::Downloading { .. } => Text::DownloadingUpdate,
             AppUpdateState::Verifying { .. } => Text::VerifyingUpdate,
             AppUpdateState::ReadyToInstall { .. } => Text::UpdateReady,
@@ -1026,6 +1161,63 @@ impl Render for ReleaseStatus {
         let runtime = self.stores.runtime.clone();
         let stores_for_skip = self.stores.clone();
         let action_row = match state.as_ref() {
+            AppUpdateState::Available { release } => {
+                let version = release.version.clone();
+                let skip_version = release.version.clone();
+                let skipped = self
+                    .stores
+                    .settings
+                    .read(cx)
+                    .snapshot
+                    .desktop
+                    .is_version_skipped(&release.version);
+                Some(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .gap_2()
+                        .pt_1()
+                        .child(
+                            Button::new("skip-available-update")
+                                .ghost()
+                                .label(t(locale, Text::SkipThisVersion))
+                                .disabled(skipped)
+                                .on_click(move |_, window, cx| {
+                                    stores_for_skip.send(
+                                        vela_domain::AppCommand::UpdateDesktop(
+                                            vela_domain::DesktopSetting::SkippedUpdateVersion(
+                                                Some(skip_version.clone()),
+                                            ),
+                                        ),
+                                        cx,
+                                    );
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                        .child(
+                            row()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    Button::new("later-available-update")
+                                        .outline()
+                                        .label(t(locale, Text::UpdateLater))
+                                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                                )
+                                .child(
+                                    Button::new("download-app-update")
+                                        .primary()
+                                        .icon(IconName::Download)
+                                        .label(t(locale, Text::DownloadUpdate))
+                                        .disabled(!supported)
+                                        .on_click(move |_, _, _| {
+                                            runtime.download_app_update(version.clone());
+                                        }),
+                                ),
+                        ),
+                )
+            }
             AppUpdateState::ReadyToInstall { release } => {
                 let version = release.version.clone();
                 let skip_version = release.version.clone();
@@ -1128,7 +1320,23 @@ impl Render for ReleaseStatus {
                         .disabled(true),
                 ),
             ),
-            AppUpdateState::Error { .. } | AppUpdateState::Unavailable => Some(
+            AppUpdateState::Error { release, .. } => {
+                let retry_version = release.as_ref().map(|r| r.version.clone());
+                Some(
+                    row().w_full().justify_end().pt_1().child(
+                        Button::new("retry-app-update")
+                            .label(t(locale, Text::Retry))
+                            .on_click(move |_, _, _| {
+                                if let Some(version) = retry_version.clone() {
+                                    runtime.download_app_update(version);
+                                } else {
+                                    runtime.trigger_update_check();
+                                }
+                            }),
+                    ),
+                )
+            }
+            AppUpdateState::Unavailable => Some(
                 row().w_full().justify_end().pt_1().child(
                     Button::new("retry-app-update")
                         .label(t(locale, Text::Retry))
