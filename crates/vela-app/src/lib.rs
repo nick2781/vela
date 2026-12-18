@@ -18,7 +18,7 @@ use subscription_link::SubscriptionLink;
 use vela_runtime::{RuntimeEngine, RuntimeOptions};
 use vela_ui::{
     MainWindow, Page, RestartForAppUpdate, i18n::Locale, install_appearance, install_shortcuts,
-    open_about, open_dashboard, open_process_dashboard, open_update_check,
+    open_about, open_dashboard, open_process_dashboard, open_update_check, open_update_dialog,
     set_dashboard_external_hooks, stores::AppStores, window_options,
 };
 
@@ -117,6 +117,7 @@ enum MainMenuAction {
     Settings,
     About,
     Updates,
+    UpdateDialog,
 }
 
 fn may_keep_running(cx: &App) -> bool {
@@ -332,6 +333,7 @@ fn run_main_menu_action(handle: AnyWindowHandle, main: &Entity<MainWindow>, cx: 
             MainMenuAction::Settings => view.navigate(Page::Settings, cx),
             MainMenuAction::About => open_about(window, cx),
             MainMenuAction::Updates => open_update_check(window, cx),
+            MainMenuAction::UpdateDialog => open_update_dialog(window, cx),
         });
         window.refresh();
     });

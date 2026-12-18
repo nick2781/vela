@@ -31,6 +31,7 @@ pub struct TrayLabels<'a> {
 }
 pub enum TrayAction {
     OpenMain,
+    OpenUpdate,
     Settings,
     Dashboard,
     ShowProcess(String),
@@ -49,7 +50,11 @@ pub struct PlatformTray {
     icon: TrayIcon,
     #[cfg(target_os = "macos")]
     status_appearance: Option<status_item::Appearance>,
-    _menu: Menu,
+    menu: Menu,
+    update_item: MenuItem,
+    update_separator: PredefinedMenuItem,
+    update_visible: bool,
+    update_ready: bool,
     open: MenuItem,
     settings: MenuItem,
     dashboard: MenuItem,
@@ -132,6 +137,8 @@ impl PlatformTray {
             .collect();
         mode.append_items(&[&modes[0], &modes[1], &modes[2]])
             .map_err(|_| VelaError::Unavailable("native tray mode menu failed".into()))?;
+        let update_item = MenuItem::new("", false, None);
+        let update_separator = PredefinedMenuItem::separator();
         let quit = MenuItem::new(
             labels.quit,
             true,
@@ -178,7 +185,11 @@ impl PlatformTray {
             #[cfg(target_os = "macos")]
             status_appearance: status_item::Appearance::new(&icon),
             icon,
-            _menu: menu,
+            menu,
+            update_item,
+            update_separator,
+            update_visible: false,
+            update_ready: false,
             open,
             settings,
             dashboard,
@@ -215,10 +226,39 @@ impl PlatformTray {
         let _ = self.icon.set_tooltip(Some(tooltip));
         #[cfg(target_os = "macos")]
         if let Some(appearance) = &mut self.status_appearance {
-            appearance.update(&self.icon, mode, rates);
+            appearance.update(&self.icon, mode, rates, self.update_ready);
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (mode, rates);
+    }
+
+    pub fn update_app_release(
+        &mut self,
+        label: Option<&str>,
+        clickable: bool,
+        badge_dot: bool,
+    ) -> Result<(), VelaError> {
+        self.update_ready = badge_dot;
+        let error = |_| VelaError::Unavailable("native tray update menu failed".into());
+        match label {
+            Some(text) => {
+                self.update_item.set_text(text);
+                self.update_item.set_enabled(clickable);
+                if !self.update_visible {
+                    self.menu.insert(&self.update_item, 0).map_err(error)?;
+                    self.menu.insert(&self.update_separator, 1).map_err(error)?;
+                    self.update_visible = true;
+                }
+            }
+            None => {
+                if self.update_visible {
+                    let _ = self.menu.remove(&self.update_separator);
+                    let _ = self.menu.remove(&self.update_item);
+                    self.update_visible = false;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn update_controls(
@@ -244,7 +284,7 @@ impl PlatformTray {
     pub fn shows_status(&self, rates: Option<(&str, &str)>, mode: OutboundMode) -> bool {
         self.status_appearance
             .as_ref()
-            .is_some_and(|appearance| appearance.shows(&self.icon, mode, rates))
+            .is_some_and(|appearance| appearance.shows(&self.icon, mode, rates, self.update_ready))
             && status_item::shows_proxy_activity(
                 &self.icon,
                 self.proxy.is_checked() || self.tun.is_checked(),
@@ -416,6 +456,9 @@ impl PlatformTray {
 
     pub fn poll(&self) -> Option<TrayAction> {
         while let Ok(event) = MenuEvent::receiver().try_recv() {
+            if event.id == *self.update_item.id() {
+                return Some(TrayAction::OpenUpdate);
+            }
             if event.id == *self.open.id() {
                 return Some(TrayAction::OpenMain);
             }

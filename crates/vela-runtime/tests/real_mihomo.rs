@@ -105,7 +105,7 @@ async fn desktop_preferences_survive_runtime_restart() -> Result<(), Box<dyn std
     drop(engine);
     let restarted = start()?;
     ready(&restarted.handle, |state| state.connected).await?;
-    let desktop = restarted.handle.settings.borrow().desktop;
+    let desktop = restarted.handle.settings.borrow().desktop.clone();
     assert_eq!(desktop.theme, ThemePreference::Dark);
     assert_eq!(desktop.language, LanguagePreference::ZhCn);
     assert!(desktop.keep_running && desktop.menu_bar_rates);

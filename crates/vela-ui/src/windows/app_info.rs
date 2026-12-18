@@ -220,6 +220,11 @@ pub fn open_update_dialog(window: &mut Window, cx: &mut App) {
     }
     let stores = cx.global::<AppStores>().clone();
     let locale = stores.locale(cx);
+    let title = if stores.update.read(cx).0.is_ready() {
+        t(locale, Text::UpdateAvailableTitle)
+    } else {
+        t(locale, Text::CheckForUpdates)
+    };
     let content = cx.new(|cx| {
         let subscriptions = vec![
             cx.observe(&stores.settings, |_, _, cx| cx.notify()),
@@ -231,10 +236,7 @@ pub fn open_update_dialog(window: &mut Window, cx: &mut App) {
         }
     });
     window.open_dialog(cx, move |dialog, _, _| {
-        dialog
-            .w(px(540.))
-            .title(t(locale, Text::CheckForUpdates))
-            .child(content.clone())
+        dialog.w(px(540.)).title(title).child(content.clone())
     });
 }
 
@@ -670,17 +672,42 @@ pub(super) fn settings_update_card(stores: &AppStores, locale: Locale, cx: &App)
             },
             theme.muted_foreground,
         ),
-        AppUpdateState::ReadyToInstall { release } => (
-            if is_zh {
-                format!("v{} 已下载就绪 — 重启即可完成更新", release.version)
-            } else {
-                format!(
-                    "v{} downloaded — ready to restart and update",
-                    release.version
+        AppUpdateState::ReadyToInstall { release } => {
+            let skipped = stores
+                .settings
+                .read(cx)
+                .snapshot
+                .desktop
+                .is_version_skipped(&release.version);
+            if skipped {
+                (
+                    if is_zh {
+                        format!(
+                            "v{} 已下载就绪（已跳过自动提醒，可随时更新）",
+                            release.version
+                        )
+                    } else {
+                        format!(
+                            "v{} ready (skipped — install anytime from here)",
+                            release.version
+                        )
+                    },
+                    theme.muted_foreground,
                 )
-            },
-            theme.success,
-        ),
+            } else {
+                (
+                    if is_zh {
+                        format!("v{} 已下载就绪 — 重启即可完成更新", release.version)
+                    } else {
+                        format!(
+                            "v{} downloaded — ready to restart and update",
+                            release.version
+                        )
+                    },
+                    theme.success,
+                )
+            }
+        }
         AppUpdateState::Installing { release } => (
             if is_zh {
                 format!("正在安装 v{} 并重启…", release.version)
@@ -997,20 +1024,100 @@ impl Render for ReleaseStatus {
         };
 
         let runtime = self.stores.runtime.clone();
+        let stores_for_skip = self.stores.clone();
         let action_row = match state.as_ref() {
             AppUpdateState::ReadyToInstall { release } => {
                 let version = release.version.clone();
+                let skip_version = release.version.clone();
+                let skipped = self
+                    .stores
+                    .settings
+                    .read(cx)
+                    .snapshot
+                    .desktop
+                    .is_version_skipped(&release.version);
                 Some(
-                    row().w_full().justify_end().pt_1().child(
-                        Button::new("install-app-update")
-                            .primary()
-                            .icon(IconName::RotateCw)
-                            .label(t(locale, Text::RestartAndUpdate))
-                            .disabled(!supported)
-                            .on_click(move |_, _, cx| {
-                                trigger_install_update(runtime.clone(), version.clone(), cx);
-                            }),
-                    ),
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .gap_2()
+                        .pt_1()
+                        .child(
+                            Button::new("skip-app-update")
+                                .ghost()
+                                .label(t(locale, Text::SkipThisVersion))
+                                .disabled(skipped)
+                                .on_click(move |_, window, cx| {
+                                    stores_for_skip.send(
+                                        vela_domain::AppCommand::UpdateDesktop(
+                                            vela_domain::DesktopSetting::SkippedUpdateVersion(
+                                                Some(skip_version.clone()),
+                                            ),
+                                        ),
+                                        cx,
+                                    );
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                        .child(
+                            row()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    Button::new("later-app-update")
+                                        .outline()
+                                        .label(t(locale, Text::UpdateLater))
+                                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                                )
+                                .child(
+                                    Button::new("install-app-update")
+                                        .primary()
+                                        .icon(IconName::RotateCw)
+                                        .label(t(locale, Text::RestartAndUpdate))
+                                        .disabled(!supported)
+                                        .on_click(move |_, _, cx| {
+                                            trigger_install_update(
+                                                runtime.clone(),
+                                                version.clone(),
+                                                cx,
+                                            );
+                                        }),
+                                ),
+                        ),
+                )
+            }
+            AppUpdateState::Downloading { release, .. } | AppUpdateState::Verifying { release } => {
+                let skip_version = release.version.clone();
+                Some(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .gap_2()
+                        .pt_1()
+                        .child(
+                            Button::new("skip-downloading-update")
+                                .ghost()
+                                .label(t(locale, Text::SkipThisVersion))
+                                .on_click(move |_, window, cx| {
+                                    stores_for_skip.send(
+                                        vela_domain::AppCommand::UpdateDesktop(
+                                            vela_domain::DesktopSetting::SkippedUpdateVersion(
+                                                Some(skip_version.clone()),
+                                            ),
+                                        ),
+                                        cx,
+                                    );
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("background-downloading-update")
+                                .outline()
+                                .label(t(locale, Text::UpdateLater))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        ),
                 )
             }
             AppUpdateState::Installing { .. } => Some(

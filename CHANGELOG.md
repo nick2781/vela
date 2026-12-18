@@ -2,6 +2,16 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [1.4.1] - 2026-12-18
+### Added
+- **Startup Auto-Prompt Update Dialog**: When a new version has been pre-downloaded and verified in the background (`ReadyToInstall`), opening Vela automatically presents the Update Available dialog with release notes and three actions: **Restart & Update**, **Later** (dismisses for the current session without repeating when reopening from the menu bar), and **Skip This Version** (persisted in `desktop.json` so future launches stay quiet while still allowing manual installation from Settings).
+- **macOS Notification Center & Menu Bar Update Reminders**:
+  - Sends a one-time macOS system notification banner per unskipped version as soon as a verified update is ready.
+  - Draws a crisp status dot on the macOS menu bar icon, appends readiness status to the tooltip, and inserts a clickable `↑ Update Ready: vX (Restart & Update)` entry (plus live download/verification progress) at the top of the tray menu.
+
+### Changed
+- **Faster Startup Update Detection**: Shortened the initial startup background update check delay from `15s` to `3s` so cached or newly published releases surface promptly on launch.
+
 ## [1.4.0] - 2026-12-16
 ### Changed
 - **Upgraded to `gpui-kit 1.0.0` & `longbridge/gpui-fast 0.1.23`**: Switched Vela's desktop UI runtime from standard `gpui` to **`gpui-fast 0.1.23`** via `gpui-kit 1.0.0` for retained view subtrees, cached Taffy layout / text measurement, and scroll-layer compositing during live traffic telemetry and capture scrolling.

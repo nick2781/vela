@@ -1367,9 +1367,24 @@ fn rank_connections(active: &[Connection]) -> [Vec<TrafficRank>; 3] {
     })
 }
 
+fn next_demo_version() -> String {
+    let mut parts = env!("CARGO_PKG_VERSION").split('.');
+    match (
+        parts.next().and_then(|v| v.parse::<u64>().ok()),
+        parts.next().and_then(|v| v.parse::<u64>().ok()),
+        parts
+            .next()
+            .and_then(|v| v.split('-').next())
+            .and_then(|v| v.parse::<u64>().ok()),
+    ) {
+        (Some(major), Some(minor), Some(patch)) => format!("{major}.{minor}.{}", patch + 1),
+        _ => "9.9.9".to_owned(),
+    }
+}
+
 fn demo_release(version: &str) -> ReleaseInfo {
-    let notes = "## Highlights\n- Background pre-download and instant Restart & Update\n- Reorganized sidebar with dedicated Utilities section\n- Circular download progress ring with live hover tooltips".to_owned();
-    let published_at = Some("2026-12-16".to_owned());
+    let notes = "## Highlights\n- Automatic startup update prompt with Skip This Version & Restart & Update\n- macOS Notification Center & menu bar status indicator for ready updates\n- Background pre-download and instant Restart & Update".to_owned();
+    let published_at = Some("2026-12-18".to_owned());
     ReleaseInfo {
         version: version.to_owned(),
         published_at: published_at.clone(),
@@ -1383,17 +1398,18 @@ fn demo_release(version: &str) -> ReleaseInfo {
 }
 
 fn mock_update_state(value: Option<&str>) -> AppUpdateState {
+    let version = next_demo_version();
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("downloading") => AppUpdateState::Downloading {
-            release: demo_release("1.3.1"),
+            release: demo_release(&version),
             downloaded: 48_600_000,
             total: Some(74_200_000),
         },
         Some("verifying") => AppUpdateState::Verifying {
-            release: demo_release("1.3.1"),
+            release: demo_release(&version),
         },
         Some("ready") => AppUpdateState::ReadyToInstall {
-            release: demo_release("1.3.1"),
+            release: demo_release(&version),
         },
         Some("checking") => AppUpdateState::Checking,
         _ => AppUpdateState::OfflineDemo,
@@ -2514,6 +2530,8 @@ mod tests {
 
     #[test]
     fn mock_update_state_parses_all_deterministic_variants() {
+        let expected = next_demo_version();
+        assert_ne!(expected, env!("CARGO_PKG_VERSION"));
         assert_eq!(mock_update_state(None), AppUpdateState::OfflineDemo);
         assert_eq!(
             mock_update_state(Some("unknown")),
@@ -2529,15 +2547,15 @@ mod tests {
                 ref release,
                 downloaded: 48_600_000,
                 total: Some(74_200_000),
-            } if release.version == "1.3.1"
+            } if release.version == expected
         ));
         assert!(matches!(
             mock_update_state(Some("verifying")),
-            AppUpdateState::Verifying { ref release } if release.version == "1.3.1"
+            AppUpdateState::Verifying { ref release } if release.version == expected
         ));
         assert!(matches!(
             mock_update_state(Some("ready")),
-            AppUpdateState::ReadyToInstall { ref release } if release.version == "1.3.1"
+            AppUpdateState::ReadyToInstall { ref release } if release.version == expected
         ));
     }
 }

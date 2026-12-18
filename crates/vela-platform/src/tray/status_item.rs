@@ -39,6 +39,7 @@ pub(super) struct Appearance {
 struct RenderedStatus {
     mode: OutboundMode,
     rates: Option<(String, String)>,
+    update_ready: bool,
     width: f64,
     image: Retained<NSImage>,
 }
@@ -55,12 +56,13 @@ impl Appearance {
         tray: &TrayIcon,
         mode: OutboundMode,
         rates: Option<(&str, &str)>,
+        update_ready: bool,
     ) {
-        if self.shows(tray, mode, rates) {
+        if self.shows(tray, mode, rates, update_ready) {
             return;
         }
         if let Some(button) = button(tray) {
-            let (image, width) = status_image(mode, rates);
+            let (image, width) = status_image(mode, rates, update_ready);
             let width_changed = self
                 .displayed
                 .as_ref()
@@ -73,6 +75,7 @@ impl Appearance {
             self.displayed = Some(RenderedStatus {
                 mode,
                 rates: rates.map(|(upload, download)| (upload.to_owned(), download.to_owned())),
+                update_ready,
                 width,
                 image,
             });
@@ -84,9 +87,11 @@ impl Appearance {
         tray: &TrayIcon,
         mode: OutboundMode,
         rates: Option<(&str, &str)>,
+        update_ready: bool,
     ) -> bool {
         self.displayed.as_ref().is_some_and(|shown| {
             shown.mode == mode
+                && shown.update_ready == update_ready
                 && shown
                     .rates
                     .as_ref()
@@ -123,7 +128,11 @@ fn draw_signal_foil(origin: NSPoint, size: NSSize) {
     inner.fill();
 }
 
-fn status_image(mode: OutboundMode, rates: Option<(&str, &str)>) -> (Retained<NSImage>, f64) {
+fn status_image(
+    mode: OutboundMode,
+    rates: Option<(&str, &str)>,
+    update_ready: bool,
+) -> (Retained<NSImage>, f64) {
     // Follow Apple macOS Menu Bar HIG: 22pt bar height with a ~16pt optical glyph
     // vertically centered on the same y≈3..19pt baseline as standard system/app icons.
     let height = 22.0;
@@ -187,6 +196,28 @@ fn status_image(mode: OutboundMode, rates: Option<(&str, &str)>) -> (Retained<NS
             tile.origin.y + (tile.size.height - text.height) * 0.5,
         ));
         context.restoreGraphicsState();
+        if update_ready {
+            // Subtle upper-right update reminder dot on the menu bar icon.
+            let dot_r = 2.3;
+            let dot_cx = tile.origin.x + tile.size.width - 1.5;
+            let dot_cy = height - 4.2;
+            context.saveGraphicsState();
+            NSColor::blackColor().setFill();
+            context.setCompositingOperation(NSCompositingOperation::DestinationOut);
+            let cutout = NSRect::new(
+                NSPoint::new(dot_cx - dot_r - 1.0, dot_cy - dot_r - 1.0),
+                NSSize::new((dot_r + 1.0) * 2.0, (dot_r + 1.0) * 2.0),
+            );
+            NSBezierPath::bezierPathWithOvalInRect(cutout).fill();
+            context.setCompositingOperation(NSCompositingOperation::SourceOver);
+            NSColor::blackColor().setFill();
+            let dot = NSRect::new(
+                NSPoint::new(dot_cx - dot_r, dot_cy - dot_r),
+                NSSize::new(dot_r * 2.0, dot_r * 2.0),
+            );
+            NSBezierPath::bezierPathWithOvalInRect(dot).fill();
+            context.restoreGraphicsState();
+        }
         if let Some((lines, _)) = &lines {
             for (line, y) in lines.iter().zip([height * 0.75, height * 0.25]) {
                 let size = line.size();

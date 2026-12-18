@@ -42,6 +42,7 @@ pub fn install(smoke_test: bool, cx: &mut App) {
     tracing::info!("native tray initialized");
     cx.spawn(async move |cx| {
         let mut ticks = 0_u64;
+        let mut notified_update_version: Option<String> = None;
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(150))
@@ -75,6 +76,91 @@ pub fn install(smoke_test: bool, cx: &mut App) {
                         .desktop
                         .menu_bar_rates
                         .then_some((upload.as_str(), download.as_str()));
+                    let update_state = stores.update.read(cx).0.clone();
+                    let is_zh = matches!(state.locale, Locale::ZhCn);
+                    let (update_menu, update_tooltip, badge_dot, notify_ready) =
+                        match update_state.as_ref() {
+                            vela_runtime::AppUpdateState::ReadyToInstall { release }
+                                if !state.snapshot.desktop.is_version_skipped(&release.version) =>
+                            {
+                                let menu_label = if is_zh {
+                                    format!("↑ 发现新版本 v{}（重启并更新）", release.version)
+                                } else {
+                                    format!("↑ Update Ready: v{} (Restart & Update)", release.version)
+                                };
+                                let tip = if is_zh {
+                                    format!(" · 新版本 v{} 就绪", release.version)
+                                } else {
+                                    format!(" · v{} Ready", release.version)
+                                };
+                                (
+                                    Some((menu_label, true)),
+                                    tip,
+                                    true,
+                                    Some(release.version.clone()),
+                                )
+                            }
+                            vela_runtime::AppUpdateState::Downloading {
+                                release,
+                                downloaded,
+                                total,
+                            } if !state.snapshot.desktop.is_version_skipped(&release.version) => {
+                                let pct = total
+                                    .filter(|&t| t > 0)
+                                    .map(|t| ((*downloaded as f64 / t as f64) * 100.0).round() as u8);
+                                let menu_label = match (is_zh, pct) {
+                                    (true, Some(p)) => {
+                                        format!("正在后台下载更新 v{} ({p}%)…", release.version)
+                                    }
+                                    (true, None) => {
+                                        format!("正在后台下载更新 v{}…", release.version)
+                                    }
+                                    (false, Some(p)) => {
+                                        format!("Downloading v{} ({p}%)…", release.version)
+                                    }
+                                    (false, None) => {
+                                        format!("Downloading v{}…", release.version)
+                                    }
+                                };
+                                (Some((menu_label, true)), String::new(), false, None)
+                            }
+                            vela_runtime::AppUpdateState::Verifying { release }
+                                if !state.snapshot.desktop.is_version_skipped(&release.version) =>
+                            {
+                                let menu_label = if is_zh {
+                                    format!("正在校验更新 v{}…", release.version)
+                                } else {
+                                    format!("Verifying v{}…", release.version)
+                                };
+                                (Some((menu_label, true)), String::new(), false, None)
+                            }
+                            _ => (None, String::new(), false, None),
+                        };
+                    if let Some(version) = notify_ready
+                        && !smoke_test
+                        && !state.snapshot.mock
+                        && notified_update_version.as_deref() != Some(version.as_str())
+                    {
+                        notified_update_version = Some(version.clone());
+                        let (subtitle, body) = if is_zh {
+                            (
+                                format!("Vela v{version} 已准备就绪"),
+                                "新版本已后台下载并校验完成，打开 Vela 或点击状态栏即可重启更新。",
+                            )
+                        } else {
+                            (
+                                format!("Vela v{version} is ready"),
+                                "Downloaded and verified in the background. Open Vela or the menu bar to restart and update.",
+                            )
+                        };
+                        vela_platform::send_system_notification("Vela", &subtitle, body);
+                    }
+                    let menu_text = update_menu.as_ref().map(|(label, _)| label.as_str());
+                    let menu_clickable = update_menu.as_ref().is_some_and(|(_, enabled)| *enabled);
+                    if let Err(error) = tray.update_app_release(menu_text, menu_clickable, badge_dot)
+                    {
+                        tracing::warn!(%error, "native tray update item failed");
+                    }
                     tray.update_routing(
                         labels(state.locale),
                         state.snapshot.mode,
@@ -84,7 +170,7 @@ pub fn install(smoke_test: bool, cx: &mut App) {
                     tray.update(
                         labels(state.locale),
                         state.snapshot.system_proxy,
-                        &format!("Vela · ↑ {upload}  ↓ {download}"),
+                        &format!("Vela · ↑ {upload}  ↓ {download}{update_tooltip}"),
                         state.snapshot.mode,
                         rates,
                     );
@@ -126,6 +212,9 @@ pub fn install(smoke_test: bool, cx: &mut App) {
                 match action {
                     Some(TrayAction::OpenMain) => {
                         super::show_main(cx);
+                    }
+                    Some(TrayAction::OpenUpdate) => {
+                        super::show_main_menu(super::MainMenuAction::UpdateDialog, cx);
                     }
                     Some(TrayAction::Settings) => {
                         super::show_main_menu(super::MainMenuAction::Settings, cx)

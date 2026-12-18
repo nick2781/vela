@@ -38,8 +38,14 @@ pub fn record_window_activation(window: &Window, cx: &mut App) {
 pub fn track_window_visibility(window: &mut Window, cx: &mut App) {
     let handle = window.window_handle();
     let id = handle.window_id();
-    let desktop = cx.global::<AppStores>().settings.read(cx).snapshot.desktop;
-    if desktop.theme == ThemePreference::System {
+    let desktop_theme = cx
+        .global::<AppStores>()
+        .settings
+        .read(cx)
+        .snapshot
+        .desktop
+        .theme;
+    if desktop_theme == ThemePreference::System {
         crate::windows::apply_theme(ThemeMode::from(window.appearance()), cx);
     }
     record_window_activation(window, cx);
@@ -57,8 +63,14 @@ pub fn track_window_visibility(window: &mut Window, cx: &mut App) {
             let activity = cx.global_mut::<UiActivity>();
             if visibility.is_visible() {
                 let inserted = activity.visible.insert(id);
-                let desktop = cx.global::<AppStores>().settings.read(cx).snapshot.desktop;
-                if desktop.theme == ThemePreference::System {
+                let desktop_theme = cx
+                    .global::<AppStores>()
+                    .settings
+                    .read(cx)
+                    .snapshot
+                    .desktop
+                    .theme;
+                if desktop_theme == ThemePreference::System {
                     crate::windows::apply_theme(ThemeMode::from(window.appearance()), cx);
                 }
                 if inserted {
@@ -76,8 +88,14 @@ pub fn track_window_visibility(window: &mut Window, cx: &mut App) {
         .detach();
     window
         .observe_window_appearance(|window, cx| {
-            let desktop = cx.global::<AppStores>().settings.read(cx).snapshot.desktop;
-            if desktop.theme == ThemePreference::System {
+            let desktop_theme = cx
+                .global::<AppStores>()
+                .settings
+                .read(cx)
+                .snapshot
+                .desktop
+                .theme;
+            if desktop_theme == ThemePreference::System {
                 crate::windows::apply_theme(ThemeMode::from(window.appearance()), cx);
             }
         })
@@ -131,6 +149,7 @@ pub struct WorkspaceBridge {
     pub pending_toolbox_jwt: Option<String>,
     pub pending_toolbox_url: Option<String>,
     pub pending_toasts: Vec<ToastNotice>,
+    pub prompted_update_version: Option<String>,
 }
 
 #[derive(Clone)]

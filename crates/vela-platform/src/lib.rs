@@ -63,6 +63,31 @@ pub fn network_environment() -> vela_domain::NetworkEnvironment {
 pub fn has_ipv6_connectivity() -> bool {
     true
 }
+
+/// Posts a native desktop notification banner without blocking the caller.
+///
+/// Uses `/usr/bin/osascript` with explicit `argv` parameter passing on macOS so it works reliably
+/// both inside signed/ad-hoc `.app` bundles and standalone development binaries with zero unsafe FFI.
+#[cfg(target_os = "macos")]
+pub fn send_system_notification(title: &str, subtitle: &str, body: &str) {
+    let title = title.to_owned();
+    let subtitle = subtitle.to_owned();
+    let body = body.to_owned();
+    let _ = std::thread::Builder::new()
+        .name("vela-os-notify".into())
+        .spawn(move || {
+            let script = "on run argv\ndisplay notification (item 3 of argv) with title (item 1 of argv) subtitle (item 2 of argv)\nend run";
+            let _ = std::process::Command::new("/usr/bin/osascript")
+                .args(["-e", script, "--", &title, &subtitle, &body])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn send_system_notification(_: &str, _: &str, _: &str) {}
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]

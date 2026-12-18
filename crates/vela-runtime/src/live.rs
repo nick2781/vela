@@ -152,7 +152,7 @@ pub(super) async fn run(
         let updates_root = live.repo.root().join("updates");
         let update_tx = tx.update.clone();
         Some(tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(15)).await;
+            tokio::time::sleep(Duration::from_secs(3)).await;
             super::releases::check_and_prepare(updates_root.clone(), update_tx.clone(), false)
                 .await;
             let mut interval = tokio::time::interval(Duration::from_secs(4 * 60 * 60));
@@ -794,7 +794,7 @@ pub(super) async fn run(
         }
     }
     let mut pending_placement = None;
-    let mut desktop = live.settings.desktop;
+    let mut desktop = live.settings.desktop.clone();
     while let Ok(command) = commands.try_recv() {
         match command {
             RuntimeCommand::Action(AppCommand::RememberDashboard(placement)) => {
@@ -1663,13 +1663,14 @@ impl Live {
         Ok(())
     }
     async fn update_desktop(&mut self, setting: DesktopSetting) -> Result<(), VelaError> {
-        let mut desktop = self.settings.desktop;
+        let mut desktop = self.settings.desktop.clone();
         desktop.set(setting);
         if desktop != self.settings.desktop {
+            let to_save = desktop.clone();
             let repo = self.repo.clone();
-            disk(move || repo.save_desktop_preferences(desktop)).await?;
+            disk(move || repo.save_desktop_preferences(to_save)).await?;
             self.settings.desktop = desktop;
-            if !desktop.system_proxy_guard {
+            if !self.settings.desktop.system_proxy_guard {
                 self.settings.proxy_guard_paused = false;
             }
         }

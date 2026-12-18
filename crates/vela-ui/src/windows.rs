@@ -19,7 +19,9 @@ mod rule_management;
 mod telemetry;
 mod toolbox;
 mod yaml_rules;
-pub use app_info::{RestartForAppUpdate, open_about, open_shortcuts, open_update_check};
+pub use app_info::{
+    RestartForAppUpdate, open_about, open_shortcuts, open_update_check, open_update_dialog,
+};
 pub use appearance::install_appearance;
 pub(crate) use appearance::{apply_theme, apply_theme_preference};
 pub use dashboard::{
@@ -423,7 +425,10 @@ impl MainWindow {
                 }
                 cx.notify();
             }),
-            cx.observe(&stores.update, |_, _, cx| cx.notify()),
+            cx.observe_in(&stores.update, window, |main, _, window, cx| {
+                main.maybe_prompt_for_update(window, cx);
+                cx.notify();
+            }),
             cx.observe_in(&stores.capture, window, |main, capture, window, cx| {
                 let err = capture.read(cx).0.last_error.clone();
                 if err != main.last_capture_error {
@@ -513,7 +518,7 @@ impl MainWindow {
         pages[initial_page as usize] = Some(initial_view.clone());
         let main_weak = cx.entity().downgrade();
         let collapsed = is_mock && std::env::var("VELA_MOCK_COLLAPSED").as_deref() == Ok("1");
-        Self {
+        let mut this = Self {
             collapsed,
             page: initial_page,
             pages,
@@ -523,7 +528,40 @@ impl MainWindow {
             last_capture_error: stores.capture.read(cx).0.last_error.clone(),
             stores,
             _subscriptions: subscriptions,
+        };
+        this.maybe_prompt_for_update(window, cx);
+        this
+    }
+
+    fn maybe_prompt_for_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.stores.update.read(cx).0.clone();
+        let vela_runtime::AppUpdateState::ReadyToInstall { release } = state.as_ref() else {
+            return;
+        };
+        let settings = self.stores.settings.read(cx).snapshot.clone();
+        if settings.desktop.is_version_skipped(&release.version) {
+            return;
         }
+        if settings.mock && std::env::var("VELA_MOCK_AUTO_PROMPT").as_deref() != Ok("1") {
+            return;
+        }
+        let already_prompted = self
+            .stores
+            .bridge
+            .read(cx)
+            .prompted_update_version
+            .as_deref()
+            == Some(release.version.as_str());
+        if already_prompted {
+            return;
+        }
+        let version = release.version.clone();
+        self.stores.bridge.update(cx, |bridge, _| {
+            bridge.prompted_update_version = Some(version);
+        });
+        window.defer(cx, |window, cx| {
+            open_update_dialog(window, cx);
+        });
     }
 
     fn page_entity(&mut self, page: Page, cx: &mut Context<Self>) -> Entity<PageView> {
@@ -718,8 +756,16 @@ impl Render for MainWindow {
                 sidebar = sidebar.child(div().flex_1());
             }
             let selected = self.page == page;
+            let sidebar_update_skipped = update_state
+                .release()
+                .is_some_and(|release| state.desktop.is_version_skipped(&release.version));
+            let effective_sidebar_update = if sidebar_update_skipped {
+                &vela_runtime::AppUpdateState::Idle
+            } else {
+                update_state.as_ref()
+            };
             let tooltip_text = if page == Page::Settings {
-                app_info::update_tooltip_text(update_state.as_ref(), locale)
+                app_info::update_tooltip_text(effective_sidebar_update, locale)
                     .unwrap_or_else(|| t(locale, page.label()).to_owned())
             } else {
                 t(locale, page.label()).to_owned()
@@ -739,7 +785,7 @@ impl Render for MainWindow {
             if self.collapsed {
                 button = button.accessibility_label(t(locale, page.label())).child(
                     if page == Page::Settings {
-                        app_info::sidebar_collapsed_settings_icon(update_state.as_ref(), cx)
+                        app_info::sidebar_collapsed_settings_icon(effective_sidebar_update, cx)
                     } else {
                         Icon::new(page.icon()).size(px(20.)).into_any_element()
                     },
@@ -826,7 +872,7 @@ impl Render for MainWindow {
                 }
                 if page == Page::Settings
                     && let Some(indicator) =
-                        app_info::sidebar_update_indicator(update_state.as_ref(), locale, cx)
+                        app_info::sidebar_update_indicator(effective_sidebar_update, locale, cx)
                 {
                     button = button.child(indicator);
                 }
