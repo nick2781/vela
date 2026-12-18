@@ -121,9 +121,22 @@ EOF
 plutil -lint "$app/Contents/Info.plist"
 plutil -lint "$dash_app/Contents/Info.plist"
 
+cat > "$staging/cli_launcher.c" <<'EOF'
+#include <stdint.h>
+extern int32_t vela_cli_main(void);
+int main(void) {
+    return (int)vela_cli_main();
+}
+EOF
+
+clang -arch "$clang_arch" -mmacosx-version-min=13.0 -O2 \
+    "$staging/cli_launcher.c" \
+    "$dylib_dst" \
+    -Wl,-rpath,@executable_path/../Frameworks \
+    -o "$app/Contents/MacOS/vela-cli"
+
 MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release -p vela-cli --bin vela-cli --target "$target"
 cli_built="${CARGO_TARGET_DIR:-target}/$target/release/vela-cli"
-install -m 755 "$cli_built" "$app/Contents/MacOS/vela-cli"
 
 identity="${VELA_CODESIGN_IDENTITY:--}"
 codesign --force --sign "$identity" "$dylib_dst"
@@ -139,7 +152,7 @@ codesign --verify --deep --strict "$app"
 
 ln -s /Applications "$payload/Applications"
 image="$output/Vela-$version-$core.dmg"
-hdiutil create -quiet -format UDZO -volname "Vela" -srcfolder "$payload" "$staging/Vela.dmg"
+hdiutil create -quiet -format ULFO -volname "Vela" -srcfolder "$payload" "$staging/Vela.dmg"
 mv -f "$staging/Vela.dmg" "$image"
 
 if [[ -n "${VELA_NOTARY_PROFILE:-}" ]]; then

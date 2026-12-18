@@ -416,7 +416,7 @@ fn run_standalone_dashboard(cli: Cli) -> Result<()> {
     })
     .context("start Vela Dashboard runtime")?;
     let locale = Locale::from_system(&sys_locale::get_locale().unwrap_or_default());
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    let app = gpui_kit::application().with_assets(VelaAssets);
     app.on_reopen(|cx| {
         if let Some(window) = frontmost_window(cx) {
             cx.activate(true);
@@ -537,7 +537,7 @@ pub fn run(default_dashboard: bool) -> Result<()> {
     let locale = Locale::from_system(&sys_locale::get_locale().unwrap_or_default());
     let smoke_ok = Arc::new(AtomicBool::new(false));
     let result = smoke_ok.clone();
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    let app = gpui_kit::application().with_assets(VelaAssets);
     app.on_reopen(|cx| {
         if let Some(window) = frontmost_window(cx) {
             cx.activate(true);
@@ -1005,6 +1005,167 @@ pub extern "C" fn vela_desktop_main(dashboard: u8) -> i32 {
         Err(error) => {
             eprintln!("vela: {error:?}");
             1
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn vela_cli_main() -> i32 {
+    match vela_cli::run_standalone() {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("vela: {error:?}");
+            1
+        }
+    }
+}
+
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [
+        AppWindow,
+        ArrowLeftRight,
+        ArrowUpDown,
+        ArrowUpRight,
+        Bug,
+        ChevronsDownUp,
+        Clock,
+        Columns3Cog,
+        Command,
+        Download,
+        FileCode,
+        FilePlus,
+        FileSliders,
+        Gauge,
+        Import,
+        Keyboard,
+        Laptop,
+        LayoutGrid,
+        Link,
+        ListFilter,
+        LocateFixed,
+        Pencil,
+        Pin,
+        PinOff,
+        QrCode,
+        Radar,
+        Route,
+        Save,
+        Shield,
+        ShieldCheck,
+        Smartphone,
+        Trash,
+        Unplug,
+        Upload,
+        Waypoints,
+        Wifi,
+        Zap,
+    ]
+);
+
+#[derive(Clone, Copy, Debug, Default)]
+struct VelaAssets;
+
+impl gpui_kit::AssetSource for VelaAssets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(bytes) = ExtraIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(ExtraIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod asset_tests {
+    use super::VelaAssets;
+    use gpui_kit::{AssetSource as _, assets::IconName};
+
+    #[test]
+    fn vela_assets_bundle_includes_every_used_icon() {
+        let icons = [
+            IconName::AppWindow,
+            IconName::ArrowDown,
+            IconName::ArrowLeftRight,
+            IconName::ArrowUp,
+            IconName::ArrowUpDown,
+            IconName::ArrowUpRight,
+            IconName::Bot,
+            IconName::Bug,
+            IconName::Check,
+            IconName::ChevronDown,
+            IconName::ChevronRight,
+            IconName::ChevronsDownUp,
+            IconName::ChevronsUpDown,
+            IconName::CircleAlert,
+            IconName::CircleCheck,
+            IconName::CircleX,
+            IconName::Clock,
+            IconName::Columns3Cog,
+            IconName::Command,
+            IconName::Copy,
+            IconName::Download,
+            IconName::Ellipsis,
+            IconName::FileCode,
+            IconName::FilePlus,
+            IconName::FileSliders,
+            IconName::FileText,
+            IconName::FolderOpen,
+            IconName::Gauge,
+            IconName::Globe,
+            IconName::Import,
+            IconName::Info,
+            IconName::Keyboard,
+            IconName::Laptop,
+            IconName::LayoutDashboard,
+            IconName::LayoutGrid,
+            IconName::Link,
+            IconName::ListFilter,
+            IconName::LocateFixed,
+            IconName::MemoryStick,
+            IconName::PanelLeft,
+            IconName::PanelRight,
+            IconName::Pause,
+            IconName::Pencil,
+            IconName::Pin,
+            IconName::PinOff,
+            IconName::Play,
+            IconName::Plus,
+            IconName::QrCode,
+            IconName::Radar,
+            IconName::RefreshCw,
+            IconName::RotateCw,
+            IconName::Route,
+            IconName::Save,
+            IconName::Search,
+            IconName::Settings,
+            IconName::Shield,
+            IconName::ShieldCheck,
+            IconName::Smartphone,
+            IconName::SquareTerminal,
+            IconName::Trash,
+            IconName::Undo,
+            IconName::Unplug,
+            IconName::Upload,
+            IconName::Waypoints,
+            IconName::Wifi,
+            IconName::Zap,
+        ];
+        for icon in icons {
+            let path = icon.path();
+            assert!(
+                matches!(VelaAssets.load(&path), Ok(Some(_))),
+                "missing bundled icon asset: {path}"
+            );
         }
     }
 }

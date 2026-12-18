@@ -2,6 +2,15 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [1.5.0] - 2026-12-18
+### Changed
+- **~40% Smaller macOS App & DMG Distribution**:
+  - Added size-optimized `[profile.release]` (`opt-level = "z"`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`), cutting `libvela_desktop.dylib` from `73 MB` to `28 MB` and standalone `vela-cli` from `32 MB` to `15 MB`.
+  - Replaced `gpui_kit::assets::AllAssets` (1,833 Lucide SVGs) with a curated `VelaAssets` bundle containing only the default component icons plus the 37 additional icons Vela uses (backed by a unit test covering all 66 icons).
+  - Converted `Vela.app/Contents/MacOS/vela-cli` into a thin `33 KB` launcher linked against `@rpath/libvela_desktop.dylib` instead of duplicating the runtime inside the `.app` bundle, while keeping the standalone downloadable `vela-cli` binary self-contained.
+  - Replaced `1024×1024` embedded in-app PNG icons (`2.5 MB`) with lossless `256×256` Retina assets (`132 KB`).
+  - Switched macOS DMG packaging from `UDZO` (zlib) to native `ULFO` (LZFSE), reducing the `arm64` DMG from `74 MB` to `45 MB` (`Vela.app` unpacked from `174 MB` to `96 MB`).
+
 ## [1.4.1] - 2026-12-18
 ### Added
 - **Startup Auto-Prompt Update Dialog**: When a new version has been pre-downloaded and verified in the background (`ReadyToInstall`), opening Vela automatically presents the Update Available dialog with release notes and three actions: **Restart & Update**, **Later** (dismisses for the current session without repeating when reopening from the menu bar), and **Skip This Version** (persisted in `desktop.json` so future launches stay quiet while still allowing manual installation from Settings).

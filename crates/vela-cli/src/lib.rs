@@ -8,7 +8,7 @@ pub mod mcp;
 
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
-use clap::{Subcommand, ValueEnum};
+use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand, ValueEnum};
 use semver::Version;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -32,6 +32,29 @@ pub fn cli_version_label() -> &'static str {
     } else {
         concat!(env!("CARGO_PKG_VERSION"), " (cli · standalone)")
     }
+}
+
+#[derive(Parser)]
+#[command(
+    name = "vela",
+    bin_name = "vela",
+    about = "Command-line interface for Vela network toolbox, traffic analyzer & HTTPS debugger"
+)]
+struct StandaloneCli {
+    /// Output machine-readable JSON (for scripts & AI agents).
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+/// Entrypoint shared by both the standalone `vela-cli` binary and the thin
+/// `Vela.app/Contents/MacOS/vela-cli` launcher that links `libvela_desktop.dylib`.
+pub fn run_standalone() -> Result<()> {
+    let version = cli_version_label();
+    let matches = StandaloneCli::command().version(version).get_matches();
+    let cli = StandaloneCli::from_arg_matches(&matches)?;
+    run(cli.command, cli.json)
 }
 
 #[derive(Subcommand)]

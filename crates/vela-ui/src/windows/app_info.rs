@@ -23,13 +23,13 @@ fn app_icon(dark: bool) -> Arc<Image> {
     static LIGHT_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
         Arc::new(Image::from_bytes(
             ImageFormat::Png,
-            include_bytes!("../../../../assets/macos/vela-app.png").to_vec(),
+            include_bytes!("../../../../assets/macos/vela-app-256.png").to_vec(),
         ))
     });
     static DARK_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
         Arc::new(Image::from_bytes(
             ImageFormat::Png,
-            include_bytes!("../../../../assets/macos/vela-app-dark.png").to_vec(),
+            include_bytes!("../../../../assets/macos/vela-app-dark-256.png").to_vec(),
         ))
     });
     if dark {
