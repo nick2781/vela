@@ -2,6 +2,10 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [1.5.2] - 2026-12-20
+### Changed
+- **Switched Back to Official GPUI Runtime**: Switched `gpui-kit 1.0.0` from `gpui-fast` back to official GPUI (`gpui-pre` / `gpui 0.3.0`) for maximum rendering stability, and updated `scripts/check-boundaries.py` to enforce a single official `gpui` runtime with zero `gpui-fast` crates.
+
 ## [1.5.1] - 2026-12-18
 ### Changed
 - **Manual Check vs. Background Pre-Download Separation**:

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "1.5.1"
+version = "1.5.2"
 edition = "2024"
 rust-version = "1.100.1"
 license = "GPL-3.0-or-later"
@@ -19,7 +19,7 @@ vela-platform = { path = "crates/vela-platform" }
 vela-runtime = { path = "crates/vela-runtime" }
 vela-cli = { path = "crates/vela-cli" }
 vela-ui = { path = "crates/vela-ui" }
-gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "component", "assets", "tree-sitter-yaml", "tree-sitter-javascript"] }
+gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "assets", "tree-sitter-yaml", "tree-sitter-javascript"] }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
