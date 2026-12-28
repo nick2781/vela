@@ -83,6 +83,8 @@ pub struct ProxyNode {
     pub name: String,
     pub protocol: String,
     pub delay_ms: Option<u32>,
+    /// Optional upstream transit/relay proxy (`dialer-proxy`) chained before this node.
+    pub dialer_proxy: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -331,6 +331,11 @@ impl MihomoClient {
                                 .and_then(|p| p.history.last())
                                 .map(|h| h.delay)
                                 .filter(|d| *d > 0),
+                            dialer_proxy: proxy
+                                .and_then(|p| p.dialer_proxy.as_deref())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned),
                         }
                     })
                     .collect(),
@@ -485,6 +490,8 @@ struct ProxyDto {
     now: String,
     #[serde(default)]
     history: Vec<Delay>,
+    #[serde(default, rename = "dialer-proxy", alias = "dialerProxy")]
+    dialer_proxy: Option<String>,
 }
 #[derive(Deserialize)]
 struct Delay {

@@ -150,6 +150,7 @@ pub struct WorkspaceBridge {
     pub pending_toolbox_url: Option<String>,
     pub pending_toasts: Vec<ToastNotice>,
     pub prompted_update_version: Option<String>,
+    pub focus_mode: bool,
 }
 
 #[derive(Clone)]
@@ -301,6 +302,19 @@ impl AppStores {
         self.bridge.update(cx, |bridge, cx| {
             bridge.pending_page = Some(page);
             cx.notify();
+        });
+    }
+
+    pub fn focus_mode(&self, cx: &App) -> bool {
+        self.bridge.read(cx).focus_mode
+    }
+
+    pub fn set_focus_mode(&self, enabled: bool, cx: &mut App) {
+        self.bridge.update(cx, |bridge, cx| {
+            if bridge.focus_mode != enabled {
+                bridge.focus_mode = enabled;
+                cx.notify();
+            }
         });
     }
 

@@ -26,6 +26,7 @@ pub mod text {
     use super::*;
 
     /// Hero KPI / throughput numbers (`Activity`, `History`).
+    #[allow(dead_code)]
     pub const METRIC: Pixels = px(26.);
     /// Top-level page heading (`Activity`, `Capture`, `Policy`, ...).
     pub const PAGE_TITLE: Pixels = px(22.);

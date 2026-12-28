@@ -5,6 +5,7 @@ mod capture;
 mod capture_helpers;
 mod dashboard;
 mod egress;
+mod hero_map;
 mod history;
 mod hosts;
 mod migration;
@@ -310,10 +311,11 @@ fn toolbar_pill(id: &'static str, enabled: bool, disabled: bool, cx: &App) -> Bu
     };
     let mut btn = Button::new(id)
         .small()
-        .h(height::CONTROL_MD)
+        .h(px(28.))
         .px_2p5()
-        .text_size(text::BODY)
-        .rounded(radius::PANEL)
+        .text_size(text::CAPTION)
+        .font_weight(FontWeight::MEDIUM)
+        .rounded(radius::CONTROL)
         .custom(
             ButtonCustomVariant::new(cx)
                 .color(if disabled {
@@ -364,7 +366,7 @@ fn status_pill(
         .toggled(enabled)
         .child(
             div()
-                .size(px(6.5))
+                .size(px(5.5))
                 .rounded_full()
                 .flex_none()
                 .when(enabled, |d| d.bg(dot_color))
@@ -519,7 +521,13 @@ impl MainWindow {
         let mut pages: [Option<Entity<PageView>>; 13] = Default::default();
         pages[initial_page as usize] = Some(initial_view.clone());
         let main_weak = cx.entity().downgrade();
-        let collapsed = is_mock && std::env::var("VELA_MOCK_COLLAPSED").as_deref() == Ok("1");
+        let mock_collapsed = is_mock
+            && (std::env::var("VELA_MOCK_COLLAPSED").as_deref() == Ok("1")
+                || std::env::var("VELA_MOCK_FOCUS").as_deref() == Ok("1"));
+        if mock_collapsed {
+            stores.set_focus_mode(true, cx);
+        }
+        let collapsed = mock_collapsed;
         let mut this = Self {
             collapsed,
             page: initial_page,
@@ -960,6 +968,7 @@ impl Header {
             cx.observe(&stores.update, |_, _, cx| cx.notify()),
             cx.observe(&stores.profiles, |_, _, cx| cx.notify()),
             cx.observe(&stores.capture, |_, _, cx| cx.notify()),
+            cx.observe(&stores.bridge, |_, _, cx| cx.notify()),
         ];
         Self {
             stores,
@@ -983,14 +992,15 @@ impl Render for Header {
         let profile_menu = Button::new("profile-switcher")
             .small()
             .ghost()
-            .h(height::CONTROL_MD)
+            .h(px(28.))
             .rounded(radius::CONTROL)
-            .text_size(text::BODY)
+            .text_size(text::CAPTION)
+            .font_weight(FontWeight::MEDIUM)
             .max_w(px(200.))
             .overflow_hidden()
             .icon(IconName::FileSliders)
             .label(profile)
-            .child(Icon::new(IconName::ChevronDown).small())
+            .child(Icon::new(IconName::ChevronDown).xsmall())
             .disabled(settings.busy || profiles.profiles.is_empty())
             .dropdown_menu(move |menu, _, _| {
                 profiles.profiles.iter().fold(menu, |menu, profile| {
@@ -1011,7 +1021,7 @@ impl Render for Header {
         let mode_disabled = !settings.connected || settings.busy;
         let theme = cx.theme();
         let mut mode_switcher = row()
-            .h(height::CONTROL_MD)
+            .h(px(28.))
             .p(px(2.))
             .gap(px(2.))
             .rounded(radius::PANEL)
@@ -1054,10 +1064,10 @@ impl Render for Header {
             mode_switcher = mode_switcher.child(
                 Button::new(("outbound-mode-seg", index))
                     .small()
-                    .h(px(24.))
-                    .px_2p5()
+                    .h(px(22.))
+                    .px_2()
                     .rounded(radius::CONTROL)
-                    .text_size(text::COMPACT)
+                    .text_size(text::CAPTION)
                     .font_weight(if selected {
                         FontWeight::SEMIBOLD
                     } else {
@@ -1069,7 +1079,7 @@ impl Render for Header {
                     .when(selected, |btn| {
                         btn.shadow_xs().child(
                             div()
-                                .size(px(6.))
+                                .size(px(5.5))
                                 .rounded_full()
                                 .bg(if mode_disabled {
                                     dot_color.opacity(0.55)
@@ -1090,13 +1100,15 @@ impl Render for Header {
         let capture_snap = self.stores.capture.read(cx).0.clone();
         let capture_enabled = capture_snap.config.enabled;
         let capture_cfg = capture_snap.config.clone();
+        let focus_mode = self.stores.focus_mode(cx);
+        let focus_stores = self.stores.clone();
         let proxy_stores = self.stores.clone();
         let tun_stores = self.stores.clone();
         let capture_stores = self.stores.clone();
         let main_toggle = self.main.clone();
         DragBar::new("main-header-drag")
             .w_full()
-            .h(px(46.))
+            .h(px(44.))
             .flex_none()
             .px_3()
             .gap_1p5()
@@ -1105,13 +1117,19 @@ impl Render for Header {
                 Button::new("sidebar-toggle")
                     .ghost()
                     .small()
-                    .h(height::CONTROL_MD)
+                    .h(px(28.))
                     .rounded(radius::CONTROL)
                     .icon(IconName::PanelLeft)
-                    .tooltip(t(locale, Text::Collapse))
+                    .tooltip(if focus_mode {
+                        t(locale, Text::ExpandSidebar)
+                    } else {
+                        t(locale, Text::FocusMode)
+                    })
                     .on_click(move |_, _, cx| {
                         let _ = main_toggle.update(cx, |main, cx| {
-                            main.collapsed = !main.collapsed;
+                            let next = !main.collapsed;
+                            main.collapsed = next;
+                            focus_stores.set_focus_mode(next, cx);
                             cx.notify();
                         });
                     }),
@@ -1121,13 +1139,15 @@ impl Render for Header {
                 Button::new("command-palette")
                     .ghost()
                     .small()
+                    .h(px(28.))
+                    .rounded(radius::CONTROL)
                     .icon(IconName::Search)
                     .tooltip(t(locale, Text::CommandPalette))
                     .on_click(|_, window, cx| palette::open(window, cx)),
             )
             .child(div().flex_1())
             .child(mode_switcher)
-            .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
+            .child(div().w(px(1.)).h(px(14.)).bg(cx.theme().border))
             .child(
                 status_pill(
                     "sysproxy",
@@ -1333,16 +1353,27 @@ impl Render for PageView {
             self.page,
             Page::Capture | Page::RewriteRules | Page::Plugins | Page::Tools
         );
+        let is_overview = self.page == Page::Overview;
         let mut content = column()
             .id("page-content")
             .flex_1()
             .min_w_0()
             .h_full()
-            .gap(if is_workspace { px(10.) } else { px(16.) })
-            .px(if is_workspace { px(16.) } else { px(24.) })
-            .py(if is_workspace { px(12.) } else { px(20.) })
+            .gap(if is_workspace { px(10.) } else { px(14.) })
+            .px(if is_workspace {
+                px(16.)
+            } else if is_overview {
+                px(20.)
+            } else {
+                px(24.)
+            })
+            .py(if is_workspace || is_overview {
+                px(12.)
+            } else {
+                px(20.)
+            })
             .overflow_hidden()
-            .child(heading);
+            .when(!is_overview, |col| col.child(heading));
         if !state.mock && !state.connected {
             content = content.child(
                 row()
@@ -1370,7 +1401,7 @@ impl Render for PageView {
         if state.busy {
             content = content.child(muted(t(locale, Text::Working), cx));
         }
-        if matches!(self.page, Page::Overview | Page::Settings) {
+        if self.page == Page::Settings {
             content = content.overflow_y_scroll();
         }
         match self.page {

@@ -2,6 +2,19 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [1.6.0] - 2026-12-28
+### Added
+- **Live Panoramic World Map & Multi-Hop Routing Topology (`Overview`)**:
+  - Redesigned **Overview** into a full-viewport routing cockpit backed by a standard **Natural Earth 110m** `160 × 69` dot-matrix world map (`1,380`-byte static land mask, zero runtime network calls) that stretches edge-to-edge across the window height.
+  - Supports multi-exit rule routing and multi-hop relay chains (`A → B → SG`, `A → HK`, `A → DE`) automatically resolved from active connection chains, `Relay` groups, and node-level `dialer-proxy` metadata.
+  - Visually distinguishes local origin anchors, hollow transit relay rings with marching dashed legs, glowing exit sonar beacons with zero-collision floating labels, continuous directional flow comets gliding along active paths, and an aligned bottom-left active route legend (clickable to **Policies**).
+- **Mirror-Bar Live Throughput Strip & Minimal Quick Jumps**:
+  - Replaced heavy stacked overview cards with a single compact dual-direction 64-bar mirror waveform (`↓ DOWNLOAD` / `↑ UPLOAD`) paired with a clickable **Today Traffic** summary (`History`) and 4 single-line glanceable jump tiles (**Policies**, **Connections**, **Probe**, **Profiles**).
+
+### Changed
+- **Merged Sidebar Collapse & Focus Mode**: Collapsing the left sidebar now enters Focus Mode on Overview (hiding the quick-jump strip and expanding the panoramic world map + throughput strip across the full viewport) without a separate competing top-right toggle.
+- **Unified Compact Header Typography**: Aligned the top titlebar controls (profile switcher, outbound mode selector, **System Proxy**, **TUN**, and **Capture**) to a consistent `12.5px` typography scale and `28px` height.
+
 ## [1.5.2] - 2026-12-20
 ### Changed
 - **Switched Back to Official GPUI Runtime**: Switched `gpui-kit 1.0.0` from `gpui-fast` back to official GPUI (`gpui-pre` / `gpui 0.3.0`) for maximum rendering stability, and updated `scripts/check-boundaries.py` to enforce a single official `gpui` runtime with zero `gpui-fast` crates.

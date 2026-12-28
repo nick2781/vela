@@ -57,10 +57,6 @@ pub(super) struct EgressView {
 }
 
 impl EgressView {
-    pub(super) fn new(stores: AppStores, cx: &mut Context<Self>) -> Self {
-        Self::with_mode(stores, false, cx)
-    }
-
     pub(super) fn full(stores: AppStores, cx: &mut Context<Self>) -> Self {
         Self::with_mode(stores, true, cx)
     }

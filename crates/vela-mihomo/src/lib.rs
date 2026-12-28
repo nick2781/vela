@@ -23,33 +23,29 @@ impl MockSource {
             upload: 40_000 + (wave.sin().abs() * 180_000.0) as u64,
             download: 400_000 + (wave.cos().abs() * 2_000_000.0) as u64,
         };
-        let activity = [
-            ("github.com", "Safari", "Development", "HK-01"),
-            ("docs.rs", "Safari", "Development", "HK-01"),
-            ("crates.io", "cargo", "Development", "HK-01"),
-            ("www.rust-lang.org", "Safari", "DIRECT", ""),
-            ("cdn.example.test", "Firefox", "Development", "JP-01"),
-            ("assets.example.test", "Firefox", "Development", "JP-01"),
-            ("api.example.test", "curl", "DIRECT", ""),
-            ("registry.example.test", "cargo", "Development", "HK-01"),
-            ("sync.example.test", "Calendar", "DIRECT", ""),
-            ("mail.example.test", "Mail", "DIRECT", ""),
-            ("updates.example.test", "Software Update", "DIRECT", ""),
-            ("status.example.test", "curl", "DIRECT", ""),
-            ("metrics.example.test", "Monitor", "Telemetry", "SG-01"),
-            ("editor.example.test", "Code", "Development", "HK-01"),
-            ("chat.example.test", "Safari", "Development", "HK-01"),
-            ("dns.example.test", "System", "DIRECT", ""),
+        let activity: &[(&str, &str, &[&str])] = &[
+            ("github.com", "Safari", &["Development", "HK-01"]),
+            ("docs.rs", "Safari", &["Development", "HK-01"]),
+            ("crates.io", "cargo", &["Development", "HK-01"]),
+            ("www.rust-lang.org", "Safari", &["DIRECT"]),
+            ("cdn.example.test", "Firefox", &["AI", "JP-01", "SG-01"]),
+            ("assets.example.test", "Firefox", &["AI", "JP-01", "SG-01"]),
+            ("api.example.test", "curl", &["DIRECT"]),
+            ("registry.example.test", "cargo", &["Development", "HK-01"]),
+            ("sync.example.test", "Calendar", &["DIRECT"]),
+            ("mail.example.test", "Mail", &["DIRECT"]),
+            ("updates.example.test", "Software Update", &["DIRECT"]),
+            ("status.example.test", "curl", &["DIRECT"]),
+            ("metrics.example.test", "Monitor", &["Telemetry", "DE-01"]),
+            ("editor.example.test", "Code", &["Development", "HK-01"]),
+            ("chat.example.test", "Safari", &["AI", "JP-01", "SG-01"]),
+            ("dns.example.test", "System", &["DIRECT"]),
         ];
         let connections = activity
             .iter()
             .enumerate()
-            .map(|(i, &(host, process, policy, outbound))| {
-                let chains = [policy, outbound]
-                    .into_iter()
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_owned)
-                    .collect();
+            .map(|(i, &(host, process, chain_slice))| {
+                let chains = chain_slice.iter().map(|s| (*s).to_owned()).collect();
                 let rotating = i >= 12;
                 let generation = if rotating {
                     self.tick.saturating_sub(1) / 4
@@ -103,13 +99,14 @@ impl MockSource {
     }
 
     pub fn proxies() -> ProxySnapshot {
-        let nodes = |items: &[(&str, &str, Option<u32>)]| {
+        let nodes = |items: &[(&str, &str, Option<u32>, Option<&str>)]| {
             items
                 .iter()
-                .map(|&(name, protocol, delay_ms)| ProxyNode {
+                .map(|&(name, protocol, delay_ms, dialer)| ProxyNode {
                     name: name.into(),
                     protocol: protocol.into(),
                     delay_ms,
+                    dialer_proxy: dialer.map(str::to_owned),
                 })
                 .collect()
         };
@@ -120,10 +117,11 @@ impl MockSource {
                     kind: "Selector".into(),
                     selected: "HK-01".into(),
                     nodes: nodes(&[
-                        ("HK-01", "Shadowsocks", Some(42)),
-                        ("JP-01", "VLESS", Some(86)),
-                        ("SG-01", "Trojan", Some(165)),
-                        ("US-01", "Hysteria2", Some(246)),
+                        ("HK-01", "Shadowsocks", Some(42), None),
+                        ("JP-01", "VLESS", Some(86), None),
+                        ("SG-01", "Trojan", Some(165), Some("JP-01")),
+                        ("DE-01", "VLESS", Some(188), None),
+                        ("US-01", "Hysteria2", Some(246), None),
                     ]),
                 },
                 ProxyGroup {
@@ -131,19 +129,29 @@ impl MockSource {
                     kind: "Selector".into(),
                     selected: "Proxy".into(),
                     nodes: nodes(&[
-                        ("Proxy", "Selector", None),
-                        ("JP-01", "VLESS", Some(86)),
-                        ("DIRECT", "Direct", None),
+                        ("Proxy", "Selector", None, None),
+                        ("JP-01", "VLESS", Some(86), None),
+                        ("DIRECT", "Direct", None, None),
+                    ]),
+                },
+                ProxyGroup {
+                    name: "AI".into(),
+                    kind: "Relay".into(),
+                    selected: "SG-01".into(),
+                    nodes: nodes(&[
+                        ("JP-01", "VLESS", Some(86), None),
+                        ("SG-01", "Trojan", Some(165), Some("JP-01")),
                     ]),
                 },
                 ProxyGroup {
                     name: "Telemetry".into(),
                     kind: "Fallback".into(),
-                    selected: "SG-01".into(),
+                    selected: "DE-01".into(),
                     nodes: nodes(&[
-                        ("SG-01", "Trojan", Some(165)),
-                        ("DIRECT", "Direct", None),
-                        ("REJECT", "Reject", None),
+                        ("DE-01", "VLESS", Some(188), None),
+                        ("SG-01", "Trojan", Some(165), None),
+                        ("DIRECT", "Direct", None, None),
+                        ("REJECT", "Reject", None, None),
                     ]),
                 },
             ],

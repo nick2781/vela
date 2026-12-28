@@ -1559,8 +1559,13 @@ rules:
             id: "demo".into(),
             name: "Vela Demo".into(),
             source: "mock".into(),
-            subscription: None,
-            refreshable: false,
+            subscription: Some(SubscriptionUsage {
+                upload: 18 * 1024 * 1024 * 1024,
+                download: 124 * 1024 * 1024 * 1024,
+                total: Some(300 * 1024 * 1024 * 1024),
+                expires_at: Some(1_799_539_200),
+            }),
+            refreshable: true,
         }],
         selected: Some("demo".into()),
     }));
@@ -2468,6 +2473,7 @@ fn seed_pressure_fixture(
                 name: format!("Test node {:03}", index + 1),
                 protocol: "Shadowsocks".into(),
                 delay_ms: Some(30 + (index as u32 * 17) % 525),
+                dialer_proxy: None,
             }),
         );
     }

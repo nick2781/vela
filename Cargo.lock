@@ -8391,7 +8391,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vela-app"
-version = "1.5.2"
+version = "1.6.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -8410,7 +8410,7 @@ dependencies = [
 
 [[package]]
 name = "vela-cli"
-version = "1.5.2"
+version = "1.6.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -8427,7 +8427,7 @@ dependencies = [
 
 [[package]]
 name = "vela-config"
-version = "1.5.2"
+version = "1.6.0"
 dependencies = [
  "boa_engine",
  "reqwest",
@@ -8442,7 +8442,7 @@ dependencies = [
 
 [[package]]
 name = "vela-domain"
-version = "1.5.2"
+version = "1.6.0"
 dependencies = [
  "base64 0.22.1",
  "hex",
@@ -8455,7 +8455,7 @@ dependencies = [
 
 [[package]]
 name = "vela-mihomo"
-version = "1.5.2"
+version = "1.6.0"
 dependencies = [
  "axum",
  "bytes",
@@ -8476,7 +8476,7 @@ dependencies = [
 
 [[package]]
 name = "vela-platform"
-version = "1.5.2"
+version = "1.6.0"
 dependencies = [
  "block2 0.6.2",
  "image",
@@ -8492,7 +8492,7 @@ dependencies = [
 
 [[package]]
 name = "vela-plugin"
-version = "1.5.2"
+version = "1.6.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -8511,7 +8511,7 @@ dependencies = [
 
 [[package]]
 name = "vela-runtime"
-version = "1.5.2"
+version = "1.6.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -8550,7 +8550,7 @@ dependencies = [
 
 [[package]]
 name = "vela-service"
-version = "1.5.2"
+version = "1.6.0"
 dependencies = [
  "clash_verge_service_ipc",
  "flate2",
@@ -8566,7 +8566,7 @@ dependencies = [
 
 [[package]]
 name = "vela-ui"
-version = "1.5.2"
+version = "1.6.0"
 dependencies = [
  "gpui-kit",
  "vela-domain",
