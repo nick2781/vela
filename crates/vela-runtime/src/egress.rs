@@ -116,7 +116,7 @@ pub(super) async fn check(port: u16) -> Result<EgressReport, VelaError> {
 }
 
 pub(super) async fn check_for_proxy(
-    client: &vela_mihomo::MihomoClient,
+    client: &vela_engine::EngineClient,
     proxy_name: String,
 ) -> Result<EgressReport, VelaError> {
     let direct = direct_client()?;
@@ -152,7 +152,7 @@ pub(super) async fn check_for_proxy(
     Ok(EgressReport {
         proxy_name: Some(proxy_name),
         address: Err(VelaError::Unavailable(
-            "Per-node probe uses Mihomo delay API (no exit IP lookup required)".into(),
+            "Per-node probe uses Concord delay API (no exit IP lookup required)".into(),
         )),
         direct_address,
         checks,

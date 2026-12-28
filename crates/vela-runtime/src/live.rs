@@ -7,7 +7,7 @@ use vela_config::{
     DIRECT_PROFILE, DownloadedProfile, ProfileRepository, data_directory, download_profile,
 };
 use vela_domain::*;
-use vela_mihomo::{ControllerEndpoint, MihomoClient, StreamKind, decode_connections};
+use vela_engine::{ControllerEndpoint, EngineClient, StreamKind, decode_connections};
 use vela_platform::{PlatformSystemProxy, ProxyAddress, SystemProxy};
 use vela_service::{Sidecar, resolve_core, validate};
 
@@ -47,9 +47,9 @@ enum Event {
 }
 
 struct Live {
-    client: MihomoClient,
+    client: EngineClient,
     #[cfg(target_os = "macos")]
-    normal_client: MihomoClient,
+    normal_client: EngineClient,
     #[cfg(target_os = "macos")]
     enhanced: Option<vela_service::enhanced::Session>,
     repo: ProfileRepository,
@@ -69,8 +69,6 @@ struct Live {
     controller_secret: String,
     published_dashboard_session: std::sync::Mutex<Option<dashboard_session::DashboardSession>>,
     _data_lock: std::fs::File,
-    #[cfg(unix)]
-    _socket_directory: Option<tempfile::TempDir>,
 }
 
 struct PreparedEdit {
@@ -315,7 +313,7 @@ pub(super) async fn run(
                             });
                         } else {
                             let _ = reply.send(Err(VelaError::Unavailable(
-                                "Connect a Mihomo controller to probe a specific proxy".into(),
+                                "Connect a Concord controller to probe a specific proxy".into(),
                             )));
                         }
                         continue;
@@ -894,7 +892,7 @@ async fn initialize(
         network_automation,
         network_env,
         login_item,
-        mut core_preference,
+        core_preference,
         recovery_error,
     ) = disk(move || {
         let lock = r.acquire_lock()?;
@@ -935,57 +933,40 @@ async fn initialize(
     enhanced::recover(repo.root()).await?;
     tx.profiles.send_replace(Arc::new(snapshot));
     let explicit_core = options.core_path.is_some();
-    if options.alpha {
-        core_preference.channel = CoreChannel::Alpha;
-        core_preference.custom = None;
-    }
-    #[cfg(unix)]
-    let mut socket_directory = None;
+    let route_modules = disk({
+        let repo = repo.clone();
+        move || Ok(repo.route_modules())
+    })
+    .await?;
     let (endpoint, injections, core) = if let Some(controller) = options.controller {
         (ControllerEndpoint::parse(&controller)?, json!({}), None)
     } else {
         let executable = options
             .core_path
             .unwrap_or_else(|| configured_core(&repo, &core_preference));
-        #[cfg(windows)]
-        let endpoint = ControllerEndpoint::NamedPipe(r"\\.\pipe\vela-mihomo".into());
-        #[cfg(unix)]
-        let endpoint = {
-            let directory = disk(|| {
-                tempfile::Builder::new()
-                    .prefix("vela-ipc-")
-                    .permissions({
-                        use std::os::unix::fs::PermissionsExt as _;
-                        std::fs::Permissions::from_mode(0o700)
-                    })
-                    .tempdir_in("/tmp")
-                    .map_err(|error| VelaError::Io(error.kind().to_string()))
-            })
-            .await?;
-            // Mihomo does not authenticate UDS clients and gives the socket mode 0666.
-            // The enclosing directory limits access to the current user.
-            let endpoint = ControllerEndpoint::Unix(directory.path().join("control.sock"));
-            socket_directory = Some(directory);
-            endpoint
-        };
-        #[cfg(not(any(unix, windows)))]
-        let endpoint = ControllerEndpoint::parse("http://127.0.0.1:9090")?;
-        let mut injections = json!({
-            "external-controller": "", "external-controller-tls": "",
-            "external-controller-unix": "", "external-controller-pipe": "",
-            "secret": secret, "tun": {"enable": false},
-            "allow-lan": false, "port": 0, "socks-port": 0,
-            "redir-port": 0, "tproxy-port": 0
+        let controller_addr = disk(|| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")
+                .map_err(|error| VelaError::Io(error.kind().to_string()))?;
+            let addr = listener
+                .local_addr()
+                .map_err(|error| VelaError::Io(error.kind().to_string()))?;
+            Ok(addr.to_string())
+        })
+        .await?;
+        let endpoint = ControllerEndpoint::parse(&format!("http://{controller_addr}"))?;
+        let injections = json!({
+            "external-controller": controller_addr,
+            "external-controller-tls": "",
+            "external-controller-unix": "",
+            "external-controller-pipe": "",
+            "secret": secret,
+            "tun": {"enable": false},
+            "allow-lan": false,
+            "port": 0,
+            "socks-port": 0,
+            "redir-port": 0,
+            "tproxy-port": 0
         });
-        match &endpoint {
-            ControllerEndpoint::Unix(path) => {
-                injections["external-controller-unix"] = path.to_string_lossy().as_ref().into()
-            }
-            ControllerEndpoint::NamedPipe(path) => {
-                injections["external-controller-pipe"] = path.clone().into()
-            }
-            _ => {}
-        }
         (
             endpoint,
             injections,
@@ -1005,7 +986,7 @@ async fn initialize(
     } else {
         options.secret.as_deref()
     };
-    let client = MihomoClient::new(endpoint, controller_secret)?;
+    let client = EngineClient::new(endpoint, controller_secret)?;
     let managed_core = core.is_some();
     #[cfg(target_os = "macos")]
     let (managed_tun_available, enhanced_service) = if managed_core {
@@ -1042,8 +1023,6 @@ async fn initialize(
         controller_secret: controller_secret.unwrap_or_default().to_string(),
         published_dashboard_session: std::sync::Mutex::new(None),
         _data_lock: data_lock,
-        #[cfg(unix)]
-        _socket_directory: socket_directory,
         proxy,
         last_network_env: None,
         last_ipv6_available: initial_ipv6,
@@ -1055,6 +1034,7 @@ async fn initialize(
             enhanced_service,
             network_env,
             plugins: plugins_snapshot,
+            route_modules,
             network_automation,
             login_item,
             core_preference,
@@ -1310,30 +1290,6 @@ impl Live {
         Ok(())
     }
 
-    #[cfg(target_os = "macos")]
-    async fn download_core(&mut self, channel: CoreChannel) -> Result<(), VelaError> {
-        if self.core.is_none() {
-            return Err(VelaError::Unavailable(
-                "External controllers manage their own core".into(),
-            ));
-        }
-        let download = vela_service::download_core(channel).await?;
-        let digest = download.digest.clone();
-        let repo = self.repo.clone();
-        let path = disk(move || repo.cache_core(&download.digest, &download.executable()?)).await?;
-        let _ = vela_service::core_version(&path).await?;
-        let mut preference = self.settings.core_preference.clone();
-        preference.remember(channel, digest);
-        self.persist_core_preference(preference).await
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    async fn download_core(&mut self, _: CoreChannel) -> Result<(), VelaError> {
-        Err(VelaError::Unavailable(
-            "Online core downloads are available on macOS".into(),
-        ))
-    }
-
     async fn persist_core_preference(
         &mut self,
         preference: CorePreference,
@@ -1345,9 +1301,8 @@ impl Live {
         Ok(())
     }
 
-    async fn select_core(&mut self, channel: CoreChannel) -> Result<(), VelaError> {
+    async fn reset_bundled_core(&mut self) -> Result<(), VelaError> {
         let mut preference = self.settings.core_preference.clone();
-        preference.channel = channel;
         preference.custom = None;
         self.switch_core(preference).await
     }
@@ -1367,7 +1322,7 @@ impl Live {
         #[cfg(target_os = "macos")]
         if self.enhanced.is_some() {
             return Err(VelaError::Unavailable(
-                "Turn off TUN Mode before changing the Mihomo core".into(),
+                "Turn off TUN Mode before changing the Concord core".into(),
             ));
         }
         let previous = self.core.as_ref().ok_or_else(|| {
@@ -1377,14 +1332,7 @@ impl Live {
         if executable == previous.executable() && self.settings.connected {
             return self.persist_core_preference(preference).await;
         }
-        if !vela_service::core_version(&executable)
-            .await?
-            .contains("Mihomo")
-        {
-            return Err(VelaError::Configuration(
-                "The selected executable does not report a Mihomo version".into(),
-            ));
-        }
+        let _ = vela_service::core_version(&executable).await?;
         let repo = self.repo.clone();
         let injections = self.injections.clone();
         let candidate = disk(move || {
@@ -1396,7 +1344,8 @@ impl Live {
             repo.write_candidate(&payload)
         })
         .await?;
-        validate(&executable, self.repo.root(), &candidate).await?;
+        let warnings = validate(&executable, &candidate).await?;
+        self.settings.core_warnings = warnings;
         let proxy_was_enabled = self.settings.system_proxy;
         let core_was_connected = self.settings.connected;
         let mode = self.settings.mode;
@@ -1491,7 +1440,7 @@ impl Live {
                         .unwrap_or(&entry.message)
                         .to_owned()
                 })
-                .unwrap_or_else(|| "Imported rules were rejected by Mihomo".into());
+                .unwrap_or_else(|| "Imported rules were rejected by Concord".into());
             return Err(VelaError::Configuration(message));
         }
         Ok(count)
@@ -1529,7 +1478,7 @@ impl Live {
                         .unwrap_or(&entry.message)
                         .to_owned()
                 })
-                .unwrap_or_else(|| "Rule was rejected by Mihomo".into());
+                .unwrap_or_else(|| "Rule was rejected by Concord".into());
             return Err(VelaError::Configuration(message));
         }
         Ok(count)
@@ -1570,7 +1519,7 @@ impl Live {
                         .unwrap_or(&entry.message)
                         .to_owned()
                 })
-                .unwrap_or_else(|| "Mihomo rejected clearing imported rules".into());
+                .unwrap_or_else(|| "Concord rejected clearing imported rules".into());
             return Err(VelaError::Configuration(message));
         }
         Ok(())
@@ -1597,7 +1546,7 @@ impl Live {
             let repo = self.repo.clone();
             let candidate_payload = payload.clone();
             let candidate = disk(move || repo.write_candidate(&candidate_payload)).await?;
-            validate(core.executable(), self.repo.root(), &candidate).await?;
+            let _ = validate(core.executable(), &candidate).await?;
         }
         let repo = self.repo.clone();
         if let Err(error) = disk(move || repo.reset_profile_overrides(&id)).await {
@@ -1633,7 +1582,7 @@ impl Live {
         if !target_is_active && let Some(core) = &self.core {
             let repo = self.repo.clone();
             let candidate = disk(move || repo.write_candidate(&target.yaml)).await?;
-            if let Err(error) = validate(core.executable(), self.repo.root(), &candidate).await {
+            if let Err(error) = validate(core.executable(), &candidate).await {
                 diagnostics.push(editor::error_entry(error));
                 return Ok(editor::rejected(diagnostics));
             }
@@ -1908,12 +1857,12 @@ impl Live {
         let desired_port = port(&self.injections);
         let mut mixed_port = port(&configs);
         if mixed_port == 0 && desired_port != 0 && self.core.is_some() {
-            // Mihomo can bring up its controller even when the listener failed to bind.
+            // Concord can bring up its controller even when the listener failed to bind.
             self.client.set_mixed_port(desired_port).await?;
             mixed_port = port(&self.client.configs().await?);
             if mixed_port != desired_port {
                 return Err(VelaError::Unavailable(
-                    "Mihomo’s mixed proxy listener is not ready".into(),
+                    "Concord’s mixed proxy listener is not ready".into(),
                 ));
             }
         }
@@ -1991,11 +1940,12 @@ impl Live {
         })
         .await?;
         self.last_ipv6_available = Some(ipv6_available);
-        validate(core.executable(), self.repo.root(), &candidate).await?;
+        let warnings = validate(core.executable(), &candidate).await?;
         let r = self.repo.clone();
         disk(move || r.commit_runtime(&payload)).await?;
         drop(listener);
-        core.start().await?;
+        let _ = core.start().await?;
+        self.settings.core_warnings = warnings;
         let readiness = self.wait_for_core().await;
         if readiness.is_err()
             && let Some(core) = &mut self.core
@@ -2012,7 +1962,7 @@ impl Live {
             }
         })
         .await
-        .map_err(|_| VelaError::Unavailable("Mihomo’s controller did not become ready".into()))
+        .map_err(|_| VelaError::Unavailable("Concord’s controller did not become ready".into()))
     }
 
     async fn activate(&mut self, id: String) -> Result<(), VelaError> {
@@ -2082,7 +2032,7 @@ impl Live {
         .await?;
         self.last_ipv6_available = Some(ipv6_available);
         if let Some(core) = &self.core {
-            validate(core.executable(), self.repo.root(), &candidate).await?;
+            self.settings.core_warnings = validate(core.executable(), &candidate).await?;
         }
         if self.settings.system_proxy && port != Some(self.settings.mixed_port) {
             self.restore_system_proxy().await?;
@@ -2156,7 +2106,7 @@ impl Live {
             self.settings.lan_proxy = previous;
             self.restore_payload(old_payload.as_deref(), true).await?;
             return Err(VelaError::Unavailable(
-                "Mihomo could not open the LAN listener".into(),
+                "Concord could not open the LAN listener".into(),
             ));
         }
         self.client.set_mode(self.settings.mode).await?;
@@ -2279,9 +2229,20 @@ impl Live {
                 self.tx.profiles.send_replace(Arc::new(snapshot));
             }
             AppCommand::StartCore => self.start_core().await?,
-            AppCommand::DownloadCore(channel) => self.download_core(channel).await?,
-            AppCommand::SelectCore(channel) => self.select_core(channel).await?,
             AppCommand::UseCustomCore(path) => self.use_custom_core(path).await?,
+            AppCommand::ResetBundledCore => self.reset_bundled_core().await?,
+            AppCommand::ImportRouteModule { source, name } => {
+                self.import_route_module(source, name).await?;
+            }
+            AppCommand::ToggleRouteModule { id, enabled } => {
+                self.toggle_route_module(id, enabled).await?;
+            }
+            AppCommand::RemoveRouteModule { id } => {
+                self.remove_route_module(id).await?;
+            }
+            AppCommand::DismissCoreWarnings => {
+                self.settings.core_warnings.clear();
+            }
             AppCommand::StopCore => {
                 self.restore_system_proxy().await?;
                 #[cfg(target_os = "macos")]
@@ -2341,6 +2302,78 @@ impl Live {
         Ok(())
     }
 
+    async fn reload_active_for_modules(&mut self) -> Result<(), VelaError> {
+        let repo = self.repo.clone();
+        let selected = disk(move || Ok(repo.snapshot()?.selected)).await?;
+        if let Some(id) = selected
+            && (self.settings.connected || self.core.is_some())
+        {
+            let repo = self.repo.clone();
+            let injections = self.injections.clone();
+            let payload = disk(move || repo.effective(&id, injections)).await?;
+            let _ = self.apply_payload(&payload).await?;
+            if self.settings.connected {
+                let _ = self.refresh().await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn import_route_module(&mut self, source: String, name: String) -> Result<(), VelaError> {
+        let trimmed = source.trim().to_owned();
+        let (content, origin) = if trimmed.starts_with("http://") || trimmed.starts_with("https://")
+        {
+            let client = reqwest::Client::builder()
+                .user_agent(USER_AGENT)
+                .timeout(Duration::from_secs(30))
+                .build()
+                .map_err(|_| VelaError::Transport)?;
+            let resp = client
+                .get(&trimmed)
+                .send()
+                .await
+                .map_err(|_| VelaError::Transport)?;
+            if !resp.status().is_success() {
+                return Err(VelaError::SubscriptionHttp {
+                    status: resp.status().as_u16(),
+                });
+            }
+            let text = resp.text().await.map_err(|_| VelaError::Response)?;
+            (text, Some(trimmed))
+        } else if std::path::Path::new(&trimmed).is_file() {
+            let p = trimmed.clone();
+            let text = disk(move || {
+                std::fs::read_to_string(&p).map_err(|e| VelaError::Io(e.kind().to_string()))
+            })
+            .await?;
+            (text, Some(trimmed))
+        } else {
+            (trimmed, None)
+        };
+        let repo = self.repo.clone();
+        let modules = disk(move || {
+            let _ = repo.import_route_module(name, origin, content)?;
+            Ok(repo.route_modules())
+        })
+        .await?;
+        self.settings.route_modules = modules;
+        self.reload_active_for_modules().await
+    }
+
+    async fn toggle_route_module(&mut self, id: String, enabled: bool) -> Result<(), VelaError> {
+        let repo = self.repo.clone();
+        let modules = disk(move || repo.toggle_route_module(&id, enabled)).await?;
+        self.settings.route_modules = modules;
+        self.reload_active_for_modules().await
+    }
+
+    async fn remove_route_module(&mut self, id: String) -> Result<(), VelaError> {
+        let repo = self.repo.clone();
+        let modules = disk(move || repo.remove_route_module(&id)).await?;
+        self.settings.route_modules = modules;
+        self.reload_active_for_modules().await
+    }
+
     async fn delays(&mut self, names: Vec<String>) {
         let client = self.client.clone();
         let mut pool = stream::iter(names)
@@ -2376,18 +2409,10 @@ fn restore_proxy(proxy: &dyn SystemProxy, repo: &ProfileRepository) -> Result<()
 }
 
 fn configured_core(repo: &ProfileRepository, preference: &CorePreference) -> PathBuf {
-    if let Some(path) = &preference.custom {
-        return path.clone();
-    }
-    let channel = preference.channel;
-    preference
-        .installed(channel)
-        .and_then(|digest| repo.cached_core(digest))
-        .filter(|path| path.is_file())
-        .unwrap_or_else(|| resolve_core(repo.root(), channel, None))
+    resolve_core(repo.root(), preference.custom.as_deref())
 }
 
-async fn feed(client: MihomoClient, kind: StreamKind, events: mpsc::Sender<Event>) {
+async fn feed(client: EngineClient, kind: StreamKind, events: mpsc::Sender<Event>) {
     let mut backoff = Duration::from_millis(250);
     loop {
         if let Ok(mut socket) = client.stream(kind).await {
@@ -2590,7 +2615,7 @@ fn align_runtime_ipv6(payload: &str, ipv6_available: bool) -> Result<String, Vel
 mod tests {
     use super::*;
     use crate::RuntimeEngine;
-    use vela_mihomo::mock_server::MockMihomoServer;
+    use vela_engine::mock_server::MockEngineServer;
 
     #[test]
     fn logs_redact_secrets_headers_and_subscription_queries() {
@@ -2619,7 +2644,7 @@ mod tests {
     #[tokio::test]
     async fn controller_reaches_stores_and_commands_preserve_profile_on_failure()
     -> Result<(), Box<dyn std::error::Error>> {
-        let server = MockMihomoServer::tcp("secret").await?;
+        let server = MockEngineServer::tcp("secret").await?;
         let endpoint = match &server.endpoint {
             ControllerEndpoint::Http(url) => url.to_string(),
             _ => return Err("expected TCP".into()),

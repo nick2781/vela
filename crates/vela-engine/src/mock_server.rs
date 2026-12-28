@@ -24,13 +24,13 @@ struct ServerState {
     alive: watch::Receiver<bool>,
 }
 
-pub struct MockMihomoServer {
+pub struct MockEngineServer {
     pub endpoint: ControllerEndpoint,
     shutdown: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
 
-impl MockMihomoServer {
+impl MockEngineServer {
     pub async fn tcp(secret: &str) -> Result<Self, VelaError> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -75,7 +75,7 @@ impl MockMihomoServer {
         })
     }
 }
-impl Drop for MockMihomoServer {
+impl Drop for MockEngineServer {
     fn drop(&mut self) {
         let _ = self.shutdown.send(false);
         self.task.abort();
@@ -252,12 +252,12 @@ async fn feed(mut socket: WebSocket, mut state: ServerState, kind: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MihomoClient, StreamKind, decode_connections};
+    use crate::{EngineClient, StreamKind, decode_connections};
     use futures_util::StreamExt;
     use vela_domain::OutboundMode;
 
-    async fn exercise(server: MockMihomoServer) -> Result<(), VelaError> {
-        let client = MihomoClient::new(server.endpoint.clone(), Some("test-secret"))?;
+    async fn exercise(server: MockEngineServer) -> Result<(), VelaError> {
+        let client = EngineClient::new(server.endpoint.clone(), Some("test-secret"))?;
         assert_eq!(client.version().await?, "mock-1.0");
         client.set_mode(OutboundMode::Global).await?;
         assert_eq!(client.configs().await?["mode"], "global");
@@ -283,7 +283,7 @@ mod tests {
                 assert_eq!(connections[0].chains, ["Proxy", "HK-01"]);
             }
         }
-        let unauthorized = MihomoClient::new(server.endpoint.clone(), Some("wrong"))?;
+        let unauthorized = EngineClient::new(server.endpoint.clone(), Some("wrong"))?;
         assert!(matches!(
             unauthorized.version().await,
             Err(VelaError::Controller { status: 401 })
@@ -294,7 +294,7 @@ mod tests {
 
     #[tokio::test]
     async fn tcp_rest_ws_and_authentication() -> Result<(), VelaError> {
-        exercise(MockMihomoServer::tcp("test-secret").await?).await
+        exercise(MockEngineServer::tcp("test-secret").await?).await
     }
 
     #[cfg(unix)]
@@ -303,7 +303,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         // macOS Unix socket paths have a 104-byte limit; /tmp is short enough.
         let path = dir.path().join("mihomo.sock");
-        exercise(MockMihomoServer::unix(&path, "test-secret").await?).await?;
+        exercise(MockEngineServer::unix(&path, "test-secret").await?).await?;
         Ok(())
     }
 }

@@ -1,4 +1,4 @@
-//! Opt-in acceptance against an official, separately supplied Mihomo binary.
+//! Opt-in acceptance against a real Concord binary.
 //! Uses temporary Vela data, loopback ports and explicit per-request proxies.
 use std::{path::PathBuf, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -8,6 +8,14 @@ use vela_domain::{
     ResolverCache,
 };
 use vela_runtime::{RuntimeEngine, RuntimeHandle, RuntimeOptions};
+
+fn test_concord_executable() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    Ok(PathBuf::from(
+        std::env::var_os("VELA_TEST_CONCORD")
+            .or_else(|| std::env::var_os("VELA_TEST_MIHOMO"))
+            .ok_or("set VELA_TEST_CONCORD")?,
+    ))
+}
 
 async fn ready(
     handle: &RuntimeHandle,
@@ -34,10 +42,9 @@ async fn ready_before(
 
 #[cfg(unix)]
 #[tokio::test]
-#[ignore = "requires VELA_TEST_MIHOMO pointing to a real Mihomo executable"]
+#[ignore = "requires VELA_TEST_CONCORD pointing to a real Concord executable"]
 async fn repairs_a_missing_managed_mixed_listener() -> Result<(), Box<dyn std::error::Error>> {
-    let executable =
-        PathBuf::from(std::env::var_os("VELA_TEST_MIHOMO").ok_or("set VELA_TEST_MIHOMO")?);
+    let executable = test_concord_executable()?;
     let directory = tempfile::tempdir()?;
     let root = directory.path().join("vela");
     let engine = RuntimeEngine::start_options(RuntimeOptions {
@@ -51,25 +58,31 @@ async fn repairs_a_missing_managed_mixed_listener() -> Result<(), Box<dyn std::e
     let config = vela_config::decode_yaml(
         &tokio::fs::read_to_string(root.join("runtime-config.yaml")).await?,
     )?;
-    let socket = config["external-controller-unix"]
+    let addr = config["external-controller"]
         .as_str()
-        .ok_or("missing controller path")?;
-    let controller =
-        vela_mihomo::MihomoClient::new(vela_mihomo::ControllerEndpoint::Unix(socket.into()), None)?;
+        .ok_or("missing controller address")?;
+    let secret = config["secret"].as_str();
+    let controller = vela_engine::EngineClient::new(
+        vela_engine::ControllerEndpoint::parse(&format!("http://{addr}"))?,
+        secret,
+    )?;
     controller.set_mixed_port(0).await?;
     assert_eq!(controller.configs().await?["mixed-port"], 0);
 
     handle.send(AppCommand::Refresh)?;
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if controller.configs().await?["mixed-port"] == port {
+            if controller.configs().await?["mixed-port"] == port
+                && tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .is_ok()
+            {
                 return Ok::<(), vela_domain::VelaError>(());
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await??;
-    tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
     assert!(!handle.settings.borrow().system_proxy);
     assert!(!handle.settings.borrow().tun);
     handle.shutdown().await;
@@ -77,11 +90,10 @@ async fn repairs_a_missing_managed_mixed_listener() -> Result<(), Box<dyn std::e
 }
 
 #[tokio::test]
-#[ignore = "requires VELA_TEST_MIHOMO pointing to a real Mihomo executable"]
+#[ignore = "requires VELA_TEST_CONCORD pointing to a real Concord executable"]
 async fn desktop_preferences_survive_runtime_restart() -> Result<(), Box<dyn std::error::Error>> {
     use vela_domain::{DesktopSetting, LanguagePreference, ThemePreference};
-    let executable =
-        PathBuf::from(std::env::var_os("VELA_TEST_MIHOMO").ok_or("set VELA_TEST_MIHOMO")?);
+    let executable = test_concord_executable()?;
     let directory = tempfile::tempdir()?;
     let start = || {
         RuntimeEngine::start_options(RuntimeOptions {
@@ -113,85 +125,107 @@ async fn desktop_preferences_survive_runtime_restart() -> Result<(), Box<dyn std
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
 #[tokio::test]
-#[ignore = "requires VELA_VERIFY_CORE_DOWNLOAD and network access to the official Mihomo releases"]
-async fn downloads_and_switches_both_macos_core_channels() -> Result<(), Box<dyn std::error::Error>>
-{
-    use vela_domain::CoreChannel;
-    if std::env::var_os("VELA_VERIFY_CORE_DOWNLOAD").is_none() {
-        return Ok(());
-    }
-    let executable =
-        PathBuf::from(std::env::var_os("VELA_TEST_MIHOMO").ok_or("set VELA_TEST_MIHOMO")?);
+#[ignore = "requires VELA_TEST_CONCORD pointing to a real Concord executable"]
+async fn isolates_bad_nodes_and_applies_surge_sgmodule_against_real_concord()
+-> Result<(), Box<dyn std::error::Error>> {
+    let executable = PathBuf::from(
+        std::env::var_os("VELA_TEST_CONCORD")
+            .or_else(|| std::env::var_os("VELA_TEST_MIHOMO"))
+            .ok_or("set VELA_TEST_CONCORD")?,
+    );
     let directory = tempfile::tempdir()?;
     let root = directory.path().join("vela");
     let repo = ProfileRepository::open(root.clone())?;
-    let custom = executable.clone();
+    let direct_id = repo.import(
+        "Direct".into(),
+        "builtin".into(),
+        DownloadedProfile {
+            yaml: DIRECT_PROFILE.into(),
+            subscription: None,
+        },
+    )?;
+    let bad_node_id = repo.import(
+        "BadNodeTest".into(),
+        "builtin".into(),
+        DownloadedProfile {
+            yaml: "mixed-port: 7890\nmode: rule\nproxies:\n  - name: Good-SS\n    type: ss\n    server: 198.51.100.1\n    port: 443\n    cipher: aes-128-gcm\n    password: test\n  - name: Bad-Node\n    type: nonexistent-proto\n    server: 198.51.100.2\n    port: 443\nproxy-groups:\n  - name: Proxy\n    type: select\n    proxies: [Good-SS, Bad-Node, DIRECT]\nrules:\n  - MATCH,Proxy\n".into(),
+            subscription: None,
+        },
+    )?;
+    repo.select(&direct_id)?;
     let engine = RuntimeEngine::start_options(RuntimeOptions {
         core_path: Some(executable),
-        data_home: Some(root),
+        data_home: Some(root.clone()),
         ..Default::default()
     })?;
     let handle = &engine.handle;
     ready(handle, |settings| settings.connected).await?;
-    handle.send(AppCommand::SetMode(OutboundMode::Global))?;
-    ready(handle, |settings| {
-        settings.mode == OutboundMode::Global && !settings.busy
+
+    // 1. Import a Surge .sgmodule and verify Concord merges its rule live.
+    let module_path = directory.path().join("demo.sgmodule");
+    tokio::fs::write(
+        &module_path,
+        "#!name=Vela Test Module\n#!desc=Blocks ads.test\n\n[Rule]\nDOMAIN-SUFFIX,ads.vela.test,REJECT\n",
+    )
+    .await?;
+    handle.send(AppCommand::ImportRouteModule {
+        source: module_path.to_string_lossy().into_owned(),
+        name: String::new(),
+    })?;
+    ready_before(handle, Duration::from_secs(10), |settings| {
+        !settings.busy && (!settings.route_modules.is_empty() || settings.error.is_some())
     })
     .await?;
-    for channel in [CoreChannel::Alpha, CoreChannel::Release] {
-        handle.send(AppCommand::DownloadCore(channel))?;
-        // The updater has separate request deadlines for metadata and the binary.
-        ready_before(handle, Duration::from_secs(140), |settings| {
-            !settings.busy
-                && (settings.core_preference.installed(channel).is_some()
-                    || settings.error.is_some())
-        })
-        .await?;
-        if let Some(error) = &handle.settings.borrow().error {
-            return Err(error.clone().into());
-        }
-    }
-    let old_port = handle.settings.borrow().mixed_port;
-    let mut versions = Vec::new();
-    for channel in [CoreChannel::Alpha, CoreChannel::Release] {
-        handle.send(AppCommand::SelectCore(channel))?;
-        ready(handle, |settings| {
-            !settings.busy
-                && (settings.error.is_some()
-                    || settings.connected && settings.core_preference.channel == channel)
-        })
-        .await?;
-        let settings = handle.settings.borrow();
-        if let Some(error) = &settings.error {
-            return Err(error.clone().into());
-        }
-        assert_eq!(settings.mode, OutboundMode::Global);
-        assert_eq!(settings.mixed_port, old_port);
-        assert_eq!(repo.core_preference().channel, channel);
-        versions.push(settings.core_version.clone());
-    }
-    assert_ne!(versions[0], versions[1]);
-    handle.send(AppCommand::UseCustomCore(custom))?;
-    ready(handle, |settings| {
-        settings.connected
-            && !settings.busy
-            && (settings.core_preference.custom.is_some() || settings.error.is_some())
+    assert_eq!(
+        handle.settings.borrow().error,
+        None,
+        "unexpected error after importing route module"
+    );
+    assert_eq!(
+        handle.settings.borrow().route_modules[0].name,
+        "Vela Test Module"
+    );
+    assert!(
+        handle
+            .rules
+            .borrow()
+            .rules
+            .iter()
+            .any(|r| r.payload == "ads.vela.test"),
+        "expected Concord to merge .sgmodule [Rule] into active rules"
+    );
+
+    // 2. Activate a profile containing an unsupported node type and verify
+    // Concord isolates the bad node with a structured warning instead of failing the profile.
+    handle.send(AppCommand::ActivateProfile { id: bad_node_id })?;
+    ready_before(handle, Duration::from_secs(10), |settings| {
+        !settings.busy && (!settings.core_warnings.is_empty() || settings.error.is_some())
     })
     .await?;
-    assert!(repo.core_preference().custom.is_some());
-    assert!(handle.settings.borrow().error.is_none());
+    assert_eq!(
+        handle.settings.borrow().error,
+        None,
+        "unexpected error after activating profile with quarantined node"
+    );
+    assert!(
+        handle
+            .settings
+            .borrow()
+            .core_warnings
+            .iter()
+            .any(|w| w.code == "proxy_quarantined" && w.subject_name.as_deref() == Some("Bad-Node")),
+        "expected structured proxy_quarantined warning for Bad-Node"
+    );
     handle.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
-#[ignore = "requires VELA_TEST_MIHOMO pointing to a real Mihomo executable"]
+#[ignore = "requires VELA_TEST_CONCORD pointing to a real Concord executable"]
 async fn editor_validates_reloads_and_retains_previous_configuration()
 -> Result<(), Box<dyn std::error::Error>> {
-    let executable =
-        PathBuf::from(std::env::var_os("VELA_TEST_MIHOMO").ok_or("set VELA_TEST_MIHOMO")?);
+    let executable = test_concord_executable()?;
     let directory = tempfile::tempdir()?;
     let root = directory.path().join("vela");
     let repo = ProfileRepository::open(root.clone())?;
@@ -281,11 +315,10 @@ async fn editor_validates_reloads_and_retains_previous_configuration()
 }
 
 #[tokio::test]
-#[ignore = "requires VELA_TEST_MIHOMO pointing to a real Mihomo executable"]
+#[ignore = "requires VELA_TEST_CONCORD pointing to a real Concord executable"]
 async fn queries_dns_and_flushes_caches_over_the_managed_controller()
 -> Result<(), Box<dyn std::error::Error>> {
-    let executable =
-        PathBuf::from(std::env::var_os("VELA_TEST_MIHOMO").ok_or("set VELA_TEST_MIHOMO")?);
+    let executable = test_concord_executable()?;
     let upstream = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
     let address = upstream.local_addr()?;
     let upstream_task = tokio::spawn(async move {
@@ -412,16 +445,16 @@ async fn queries_dns_and_flushes_caches_over_the_managed_controller()
 }
 
 #[tokio::test]
-#[ignore = "requires VELA_TEST_MIHOMO pointing to a real Mihomo executable"]
+#[ignore = "requires VELA_TEST_CONCORD pointing to a real Concord executable"]
 async fn previews_and_refreshes_rule_and_proxy_providers() -> Result<(), Box<dyn std::error::Error>>
 {
-    let executable =
-        PathBuf::from(std::env::var_os("VELA_TEST_MIHOMO").ok_or("set VELA_TEST_MIHOMO")?);
+    let executable = test_concord_executable()?;
     let directory = tempfile::tempdir()?;
     let root = directory.path().join("vela");
     let repo = ProfileRepository::open(root.clone())?;
     let nodes = "proxies:\n  - {name: Local A, type: http, server: 127.0.0.1, port: 1}\n";
     std::fs::write(root.join("nodes.yaml"), nodes)?;
+    std::fs::write(root.join("trusted.yaml"), "payload:\n  - '+.native.test'\n")?;
     let id = repo.import(
         "Provider fixture".into(),
         "builtin".into(),
@@ -429,9 +462,9 @@ async fn previews_and_refreshes_rule_and_proxy_providers() -> Result<(), Box<dyn
             yaml: r#"
 rule-providers:
   Trusted Domains:
-    type: inline
+    type: file
     behavior: domain
-    payload: ["+.native.test"]
+    path: ./trusted.yaml
 proxy-providers:
   Local Nodes:
     type: file
@@ -441,6 +474,7 @@ proxy-groups:
     type: select
     use: [Local Nodes]
 rules:
+  - DOMAIN-SUFFIX,inline.test,REJECT
   - RULE-SET,Trusted Domains,REJECT
   - MATCH,DIRECT
 "#
@@ -464,9 +498,15 @@ rules:
             .iter()
             .any(|provider| provider.name == "Trusted Domains" && provider.count == 1)
     );
-    let preview = handle.preview_rule("sub.native.test".into()).await?;
+    let preview = handle.preview_rule("sub.inline.test".into()).await?;
     assert!(preview.unresolved.is_none());
     assert!(preview.matched.is_some_and(|rule| rule.policy == "REJECT"));
+    let ruleset_preview = handle.preview_rule("sub.native.test".into()).await?;
+    assert!(
+        ruleset_preview
+            .unresolved
+            .is_some_and(|rule| rule.payload == "Trusted Domains" && rule.policy == "REJECT")
+    );
     let proxies = handle.providers(ProviderKind::Proxies, None).await?;
     assert!(
         proxies
@@ -490,11 +530,10 @@ rules:
 }
 
 #[tokio::test]
-#[ignore = "requires VELA_TEST_MIHOMO pointing to a real Mihomo executable"]
+#[ignore = "requires VELA_TEST_CONCORD pointing to a real Concord executable"]
 async fn sidecar_import_validate_reload_switch_and_forward()
 -> Result<(), Box<dyn std::error::Error>> {
-    let executable =
-        PathBuf::from(std::env::var_os("VELA_TEST_MIHOMO").ok_or("set VELA_TEST_MIHOMO")?);
+    let executable = test_concord_executable()?;
     let dir = tempfile::Builder::new()
         .prefix("vela-e2e-")
         .tempdir_in(std::env::temp_dir())?;
@@ -711,8 +750,7 @@ async fn authenticates_lan_sharing_and_closes_the_listener()
     if std::env::var_os("VELA_VERIFY_HOST_LAN").is_none() {
         return Ok(());
     }
-    let executable =
-        PathBuf::from(std::env::var_os("VELA_TEST_MIHOMO").ok_or("set VELA_TEST_MIHOMO")?);
+    let executable = test_concord_executable()?;
     let directory = tempfile::tempdir()?;
     let engine = RuntimeEngine::start_options(RuntimeOptions {
         core_path: Some(executable),
@@ -793,8 +831,7 @@ async fn restores_macos_proxy_after_runtime_is_dropped() -> Result<(), Box<dyn s
     if macos_proxy_enabled(&before) {
         return Err("macOS recovery acceptance requires a host with no enabled proxy".into());
     }
-    let executable =
-        PathBuf::from(std::env::var_os("VELA_TEST_MIHOMO").ok_or("set VELA_TEST_MIHOMO")?);
+    let executable = test_concord_executable()?;
     let directory = tempfile::tempdir()?;
     let root = directory.path().join("vela");
     let repo = ProfileRepository::open(root.clone())?;
@@ -997,11 +1034,10 @@ async fn verify_macos_system_proxy(
 }
 
 #[tokio::test]
-#[ignore = "requires VELA_TEST_MIHOMO pointing to a real Mihomo executable"]
+#[ignore = "requires VELA_TEST_CONCORD pointing to a real Concord executable"]
 async fn round_trips_profile_and_rule_exports_and_imports_against_real_mihomo()
 -> Result<(), Box<dyn std::error::Error>> {
-    let executable =
-        PathBuf::from(std::env::var_os("VELA_TEST_MIHOMO").ok_or("set VELA_TEST_MIHOMO")?);
+    let executable = test_concord_executable()?;
     let directory = tempfile::tempdir()?;
     let root = directory.path().join("vela");
     let repo = ProfileRepository::open(root.clone())?;

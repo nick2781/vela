@@ -49,6 +49,7 @@ use gpui_kit::{
         menu::{DropdownMenu, PopupMenuItem},
         notification::Notification,
         resizable::{h_resizable, resizable_panel},
+        switch::Switch,
     },
     prelude::FluentBuilder as _,
     *,
@@ -1201,6 +1202,7 @@ struct PageView {
     subscription: Option<SubscriptionDraft>,
     profile_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
     profile_input_locale: Option<Locale>,
+    module_input: Option<Entity<InputState>>,
     profile_rename: Option<(String, Entity<InputState>)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -1260,6 +1262,7 @@ impl PageView {
             subscription: None,
             profile_inputs: None,
             profile_input_locale: None,
+            module_input: None,
             profile_rename: None,
             _subscriptions: subscriptions,
         }
@@ -1400,6 +1403,85 @@ impl Render for PageView {
         }
         if state.busy {
             content = content.child(muted(t(locale, Text::Working), cx));
+        }
+        if !state.core_warnings.is_empty() {
+            let dismiss_stores = self.stores.clone();
+            let count = state.core_warnings.len();
+            let preview_lines: Vec<AnyElement> = state
+                .core_warnings
+                .iter()
+                .take(3)
+                .map(|w| {
+                    let label = if let Some(subj) = &w.subject_name {
+                        if w.message.starts_with(subj) {
+                            w.message.clone()
+                        } else {
+                            format!("{subj}: {}", w.message)
+                        }
+                    } else {
+                        w.message.clone()
+                    };
+                    div()
+                        .text_size(text::BADGE)
+                        .text_color(cx.theme().muted_foreground)
+                        .truncate()
+                        .child(label)
+                        .into_any_element()
+                })
+                .collect();
+            content = content.child(
+                row()
+                    .flex_none()
+                    .w_full()
+                    .items_start()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(cx.theme().warning.opacity(0.45))
+                    .bg(cx.theme().warning.opacity(0.10))
+                    .child(
+                        row()
+                            .flex_1()
+                            .min_w_0()
+                            .items_start()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::CircleAlert)
+                                    .small()
+                                    .mt(px(2.))
+                                    .text_color(cx.theme().warning),
+                            )
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(text::COMPACT)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(cx.theme().foreground)
+                                            .child(format!(
+                                                "{count} {}",
+                                                t(locale, Text::CoreWarningsTitle)
+                                            )),
+                                    )
+                                    .children(preview_lines),
+                            ),
+                    )
+                    .child(
+                        Button::new("dismiss-core-warnings")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::CircleX)
+                            .on_click(move |_, _, cx| {
+                                dismiss_stores.send(AppCommand::DismissCoreWarnings, cx)
+                            }),
+                    ),
+            );
         }
         if self.page == Page::Settings {
             content = content.overflow_y_scroll();
@@ -1803,6 +1885,206 @@ impl Render for PageView {
                     }
                     list = list.child(profile_card);
                 }
+
+                // Concord Native Modules section (.sgmodule / Loon / QX / Stash)
+                let mod_input = if let Some(input) = &self.module_input {
+                    input.clone()
+                } else {
+                    let input = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder(t(locale, Text::ModuleSourcePlaceholder))
+                    });
+                    self.module_input = Some(input.clone());
+                    input
+                };
+                let mod_import_stores = self.stores.clone();
+                let mod_file_stores = self.stores.clone();
+                let mod_input_val = mod_input.clone();
+                let have_mod_src = !mod_input.read(cx).value().trim().is_empty();
+                let mut modules_card = card(cx)
+                    .p_3()
+                    .gap_2()
+                    .child(
+                        row()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(text::COMPACT)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(t(locale, Text::RouteModules)),
+                            )
+                            .child(
+                                data_text(state.route_modules.len().to_string(), cx)
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded(radius::BADGE)
+                                    .bg(cx.theme().muted)
+                                    .text_size(text::BADGE)
+                                    .text_color(cx.theme().muted_foreground),
+                            ),
+                    )
+                    .child(muted(t(locale, Text::RouteModulesHint), cx).text_size(text::BADGE))
+                    .child(Input::new(&mod_input).small())
+                    .child(
+                        row()
+                            .gap_1p5()
+                            .child(
+                                Button::new("import-route-module")
+                                    .small()
+                                    .icon(IconName::Import)
+                                    .label(t(locale, Text::ImportModule))
+                                    .disabled(state.busy || !have_mod_src)
+                                    .on_click(move |_, _, cx| {
+                                        let src = mod_input_val.read(cx).value().trim().to_string();
+                                        if !src.is_empty() {
+                                            mod_import_stores.send(
+                                                AppCommand::ImportRouteModule {
+                                                    source: src,
+                                                    name: String::new(),
+                                                },
+                                                cx,
+                                            );
+                                        }
+                                    }),
+                            )
+                            .child(
+                                Button::new("browse-route-module")
+                                    .small()
+                                    .outline()
+                                    .icon(IconName::FolderOpen)
+                                    .label(t(locale, Text::ImportFile))
+                                    .disabled(state.busy)
+                                    .on_click(move |_, _, cx| {
+                                        let path = migration::choose_path(
+                                            false,
+                                            Text::BrowseFile,
+                                            locale,
+                                            cx,
+                                        );
+                                        let stores = mod_file_stores.clone();
+                                        cx.spawn(async move |cx| match path.await {
+                                            Ok(Some(path)) => {
+                                                let name = path
+                                                    .file_stem()
+                                                    .map(|n| n.to_string_lossy().into_owned())
+                                                    .unwrap_or_default();
+                                                cx.update(|cx| {
+                                                    stores.send(
+                                                        AppCommand::ImportRouteModule {
+                                                            source: path
+                                                                .to_string_lossy()
+                                                                .into_owned(),
+                                                            name,
+                                                        },
+                                                        cx,
+                                                    )
+                                                });
+                                            }
+                                            Ok(None) => {}
+                                            Err(error) => {
+                                                cx.update(|cx| stores.report_error(error, cx))
+                                            }
+                                        })
+                                        .detach();
+                                    }),
+                            ),
+                    );
+                if state.route_modules.is_empty() {
+                    modules_card = modules_card
+                        .child(muted(t(locale, Text::NoModules), cx).text_size(text::BADGE));
+                } else {
+                    for (midx, module) in state.route_modules.iter().enumerate() {
+                        let toggle_stores = self.stores.clone();
+                        let remove_stores = self.stores.clone();
+                        let toggle_id = module.id.clone();
+                        let remove_id = module.id.clone();
+                        let enabled = module.enabled;
+                        modules_card = modules_card.child(
+                            column()
+                                .w_full()
+                                .pt_2()
+                                .gap_1()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
+                                .child(
+                                    row()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_1p5()
+                                        .child(
+                                            row()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .child(
+                                                    div()
+                                                        .px_1()
+                                                        .py(px(0.5))
+                                                        .rounded(radius::BADGE)
+                                                        .bg(cx.theme().chart_1.opacity(0.16))
+                                                        .text_size(px(10.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(cx.theme().chart_1)
+                                                        .flex_none()
+                                                        .child(module.format.label()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_size(text::COMPACT)
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .child(module.name.clone()),
+                                                ),
+                                        )
+                                        .child(
+                                            Switch::new(("route-module-toggle", midx))
+                                                .small()
+                                                .checked(enabled)
+                                                .disabled(state.busy)
+                                                .on_click(move |checked, _, cx| {
+                                                    toggle_stores.send(
+                                                        AppCommand::ToggleRouteModule {
+                                                            id: toggle_id.clone(),
+                                                            enabled: *checked,
+                                                        },
+                                                        cx,
+                                                    );
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new(("route-module-remove", midx))
+                                                .xsmall()
+                                                .ghost()
+                                                .icon(IconName::Trash)
+                                                .disabled(state.busy)
+                                                .on_click(move |_, _, cx| {
+                                                    remove_stores.send(
+                                                        AppCommand::RemoveRouteModule {
+                                                            id: remove_id.clone(),
+                                                        },
+                                                        cx,
+                                                    );
+                                                }),
+                                        ),
+                                )
+                                .when(!module.description.is_empty(), |col| {
+                                    col.child(
+                                        muted(module.description.clone(), cx)
+                                            .text_size(text::BADGE)
+                                            .truncate(),
+                                    )
+                                }),
+                        );
+                    }
+                }
+                list = list.child(modules_card);
+
                 content = content.child(
                     column().gap_0().min_h_0().flex_1().child(
                         h_resizable("profiles-editor-layout")
@@ -2064,68 +2346,40 @@ impl Render for PageView {
 
 fn core_channels(stores: &AppStores, state: &SettingsSnapshot, locale: Locale, cx: &App) -> Div {
     let custom_core = stores.clone();
+    let reset_core = stores.clone();
     let custom_name = state
         .core_preference
         .custom
         .as_ref()
         .and_then(|path| path.file_name())
         .map(|name| name.to_string_lossy().into_owned());
+    let using_bundled = custom_name.is_none();
     column()
         .gap_1()
-        .children(
-            [
-                (CoreChannel::Release, Text::CoreRelease),
-                (CoreChannel::Alpha, Text::CoreAlpha),
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(index, (channel, label))| {
-                let download = stores.clone();
-                let activate = stores.clone();
-                let selected = state.core_preference.channel == channel && custom_name.is_none();
-                let downloaded = state.core_preference.installed(channel).is_some();
-                row()
-                    .flex_wrap()
-                    .gap_2()
-                    .min_h(px(34.))
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_sm()
-                            .child(t(locale, label)),
-                    )
-                    .child(
-                        Button::new(("download-core", index))
-                            .small()
-                            .ghost()
-                            .icon(IconName::Download)
-                            .label(t(locale, Text::DownloadCore))
-                            .disabled(state.busy)
-                            .on_click(move |_, _, cx| {
-                                download.send(AppCommand::DownloadCore(channel), cx)
-                            }),
-                    )
-                    .child(
-                        Button::new(("activate-core", index))
-                            .small()
-                            .label(t(
-                                locale,
-                                if downloaded {
-                                    Text::UseUpdatedCore
-                                } else {
-                                    Text::UseCore
-                                },
-                            ))
-                            .selected(selected)
-                            .disabled(state.busy)
-                            .on_click(move |_, _, cx| {
-                                activate.send(AppCommand::SelectCore(channel), cx)
-                            }),
-                    )
-            }),
+        .child(
+            row()
+                .flex_wrap()
+                .gap_2()
+                .min_h(px(34.))
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .flex_1()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_sm()
+                        .child(t(locale, Text::BundledCore)),
+                )
+                .child(
+                    Button::new("activate-bundled-core")
+                        .small()
+                        .label(t(locale, Text::UseCore))
+                        .selected(using_bundled)
+                        .disabled(state.busy || using_bundled)
+                        .on_click(move |_, _, cx| {
+                            reset_core.send(AppCommand::ResetBundledCore, cx)
+                        }),
+                ),
         )
         .child(
             row()

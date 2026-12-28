@@ -12,7 +12,7 @@ impl Destination {
         if let Ok(address) = input.parse() {
             return Ok(Self::Address(address));
         }
-        let host = vela_mihomo::query_name(input, DnsRecordType::A)
+        let host = vela_engine::query_name(input, DnsRecordType::A)
             .ok()
             .filter(|host| host != ".")
             .ok_or_else(|| VelaError::Configuration("enter a domain name or IP address".into()))?;

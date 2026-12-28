@@ -2,14 +2,14 @@ use super::{Live, disk};
 use serde_json::{Value, json};
 use std::path::Path;
 use vela_domain::{OutboundMode, ProxySnapshot, VelaError};
-use vela_mihomo::{ControllerEndpoint, MihomoClient};
+use vela_engine::{ControllerEndpoint, EngineClient};
 use vela_service::enhanced::{SESSION_FILE, Service, Session};
 
 pub(super) fn configuration(payload: &str, mode: OutboundMode) -> Result<Value, VelaError> {
     let mut config = vela_config::decode_yaml(payload)?;
-    let map = config
-        .as_object_mut()
-        .ok_or_else(|| VelaError::Configuration("Mihomo configuration must be a mapping".into()))?;
+    let map = config.as_object_mut().ok_or_else(|| {
+        VelaError::Configuration("Concord configuration must be a mapping".into())
+    })?;
     let tun = map.entry("tun").or_insert_with(|| json!({}));
     let tun = tun.as_object_mut().ok_or_else(|| {
         VelaError::Configuration("TUN Mode requires a TUN configuration mapping".into())
@@ -78,8 +78,17 @@ impl Live {
             configuration(&payload, mode)
         })
         .await?;
-        let mut session = Service::prepare(self.repo.root()).await?.session();
-        let client = MihomoClient::new(ControllerEndpoint::Unix(session.endpoint()), None)?;
+        let core_path = self
+            .core
+            .as_ref()
+            .map(|core| core.executable().to_path_buf());
+        let mut session = Service::prepare(self.repo.root(), core_path)
+            .await?
+            .session()?;
+        let client = EngineClient::new(
+            ControllerEndpoint::parse(&session.controller_url())?,
+            Some(session.secret()),
+        )?;
         let sidecar = self.core.as_mut().ok_or(VelaError::CommandUnavailable)?;
         let journal = self.repo.root().join(SESSION_FILE);
         let bytes = serde_json::to_vec(&session).map_err(|_| {
@@ -101,7 +110,7 @@ impl Live {
             self.wait_for_core().await?;
             if !self.settings.tun {
                 return Err(VelaError::Unavailable(
-                    "Mihomo did not enable its TUN interface".into(),
+                    "Concord did not enable its TUN interface".into(),
                 ));
             }
             self.restore_selectors(&selection).await
@@ -191,7 +200,8 @@ impl Live {
         selection: &ProxySnapshot,
     ) -> Result<(), VelaError> {
         let result = async {
-            self.core
+            let _ = self
+                .core
                 .as_mut()
                 .ok_or(VelaError::CommandUnavailable)?
                 .start()

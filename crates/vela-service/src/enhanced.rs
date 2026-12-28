@@ -1,36 +1,34 @@
-use clash_verge_service_ipc::{
-    self as ipc, CoreAvailability, CoreRequirement, OwnerCredentials, OwnerIdentity,
-    OwnerSessionProof, RemoteProvider, RuntimeAsset, RuntimeBundle, ServiceErrorCode,
-    StageRuntimeOutcome, StartClashRequest, management,
-};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
+use serde_json::Value;
 use std::{
     fs,
-    os::unix::fs::{MetadataExt as _, PermissionsExt as _},
+    io::{BufRead as _, BufReader, Write as _},
+    net::TcpListener,
+    os::unix::{fs::PermissionsExt as _, net::UnixStream},
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
 };
 use uuid::Uuid;
 use vela_domain::{EnhancedServiceInfo, EnhancedServiceState, VelaError};
+use vela_helper::{
+    HELPER_PLIST_PATH, HELPER_SOCKET_PATH, HELPER_VERSION, HelperRequest, HelperResponse,
+    file_sha256_hex,
+};
 
-const CORE_NAME: &str = "verge-mihomo";
 pub const SESSION_FILE: &str = "enhanced-session.json";
-const BUNDLED_SERVICE_VERSION: &str = ipc::VERSION;
 
 pub struct Service {
-    credentials: OwnerCredentials,
-    core: PathBuf,
+    home_dir: PathBuf,
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct Session {
-    credentials: OwnerCredentials,
+    home_dir: PathBuf,
     token: String,
+    controller_addr: String,
+    secret: String,
     generation: Option<u64>,
-    core: PathBuf,
 }
 
 fn service_error(message: &str) -> VelaError {
@@ -44,48 +42,107 @@ fn bundled_resource(name: &str) -> Option<PathBuf> {
 }
 
 pub fn available() -> bool {
-    ipc::is_ipc_path_exists() || bundled_resource("clash-verge-service-install").is_some()
-}
-
-fn launch_daemon_plist() -> PathBuf {
-    Path::new("/Library/LaunchDaemons").join(format!("{}.plist", ipc::MACOS_SERVICE_ID))
+    Path::new(HELPER_SOCKET_PATH).exists() || bundled_resource("vela-helper").is_some()
 }
 
 fn resolve_core_source(core_override: Option<&Path>) -> Option<PathBuf> {
     core_override
         .filter(|path| path.is_file())
         .map(Path::to_path_buf)
-        .or_else(|| bundled_resource("mihomo"))
-}
-
-fn file_sha256_hex(path: &Path) -> Option<String> {
-    let bytes = fs::read(path).ok()?;
-    let digest = Sha256::digest(&bytes);
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    Some(hex)
+        .or_else(|| bundled_resource("concord"))
 }
 
 fn shell_single_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-/// Inspects the installed Clash Verge privileged service, protocol compatibility,
-/// and whether the approved Mihomo core matches the active/bundled binary.
+fn pick_loopback_controller() -> Result<String, VelaError> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|_| service_error("Could not allocate a loopback controller port for TUN Mode"))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|_| service_error("Could not inspect loopback controller port"))?;
+    Ok(addr.to_string())
+}
+
+async fn send_helper(request: HelperRequest) -> Result<HelperResponse, VelaError> {
+    tokio::task::spawn_blocking(move || {
+        let mut stream = UnixStream::connect(HELPER_SOCKET_PATH)
+            .map_err(|_| service_error("Vela privileged helper is unavailable"))?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+        let mut payload = serde_json::to_vec(&request)
+            .map_err(|_| service_error("Could not encode helper request"))?;
+        payload.push(b'\n');
+        stream
+            .write_all(&payload)
+            .map_err(|_| service_error("Could not send request to Vela helper"))?;
+        let _ = stream.flush();
+
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader
+            .read_line(&mut line)
+            .map_err(|_| service_error("Vela helper did not respond"))?;
+        serde_json::from_str::<HelperResponse>(line.trim())
+            .map_err(|_| service_error("Vela helper returned an invalid response"))
+    })
+    .await
+    .map_err(|_| service_error("Vela helper task failed"))?
+}
+
+fn run_privileged_helper_action(args: &[String], prompt: &str) -> Result<(), VelaError> {
+    let helper = bundled_resource("vela-helper").ok_or_else(|| {
+        service_error("Install Vela.app in Applications to manage the privileged TUN helper")
+    })?;
+    let staging = tempfile::Builder::new()
+        .prefix("vela-helper-setup-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .map_err(|_| service_error("Could not stage the privileged TUN helper"))?;
+    let staged_bin = staging.path().join("vela-helper");
+    fs::copy(&helper, &staged_bin)
+        .map_err(|_| service_error("Could not prepare the privileged TUN helper"))?;
+    fs::set_permissions(&staged_bin, fs::Permissions::from_mode(0o755))
+        .map_err(|_| service_error("Could not prepare the privileged TUN helper"))?;
+
+    let mut cmd_parts = vec![shell_single_quote(&staged_bin.to_string_lossy())];
+    for arg in args {
+        cmd_parts.push(shell_single_quote(arg));
+    }
+    let command = format!("cd /; {}", cmd_parts.join(" "));
+    let output = Command::new("/usr/bin/osascript")
+        .args([
+            "-e",
+            "on run argv\ndo shell script (item 1 of argv) with administrator privileges with prompt (item 2 of argv)\nend run",
+            &command,
+            prompt,
+        ])
+        .output()
+        .map_err(|_| service_error("Could not launch the macOS authorization prompt"))?;
+    if !output.status.success() {
+        return Err(service_error(
+            "Privileged service action did not complete. Approve the macOS authorization prompt to continue.",
+        ));
+    }
+    Ok(())
+}
+
+/// Inspects the installed `dev.vela.helper` LaunchDaemon and whether its approved Concord binary
+/// matches the active/bundled Concord binary.
 pub async fn inspect(core_override: Option<PathBuf>) -> EnhancedServiceInfo {
-    let can_install = bundled_resource("clash-verge-service-install").is_some()
+    let can_install = bundled_resource("vela-helper").is_some()
         && resolve_core_source(core_override.as_deref()).is_some();
-    let can_uninstall = bundled_resource("clash-verge-service-uninstall").is_some();
-    let bundled_version = can_install.then(|| BUNDLED_SERVICE_VERSION.to_owned());
-    let plist_present = tokio::fs::try_exists(launch_daemon_plist())
+    let can_uninstall = bundled_resource("vela-helper").is_some();
+    let bundled_version = can_install.then(|| HELPER_VERSION.to_owned());
+    let plist_present = tokio::fs::try_exists(HELPER_PLIST_PATH)
         .await
         .unwrap_or(false);
-    let ipc_present = ipc::is_ipc_path_exists();
+    let sock_present = tokio::fs::try_exists(HELPER_SOCKET_PATH)
+        .await
+        .unwrap_or(false);
 
-    if !ipc_present && !plist_present {
+    if !plist_present && !sock_present {
         return EnhancedServiceInfo {
             state: if can_install {
                 EnhancedServiceState::NotInstalled
@@ -100,7 +157,7 @@ pub async fn inspect(core_override: Option<PathBuf>) -> EnhancedServiceInfo {
         };
     }
 
-    let Ok(version) = ipc::get_version().await else {
+    let Ok(status) = send_helper(HelperRequest::Status).await else {
         return EnhancedServiceInfo {
             state: EnhancedServiceState::Incompatible,
             installed_version: None,
@@ -110,27 +167,10 @@ pub async fn inspect(core_override: Option<PathBuf>) -> EnhancedServiceInfo {
             can_uninstall,
         };
     };
-
-    let Some(info) = version.data else {
+    if !status.ok {
         return EnhancedServiceInfo {
             state: EnhancedServiceState::Incompatible,
-            installed_version: None,
-            bundled_version,
-            core_outdated: false,
-            can_install,
-            can_uninstall,
-        };
-    };
-
-    let installed_version = Some(info.build_version.clone());
-    let supported = info.supports_client(
-        ipc::ProtocolVersion::current(),
-        ipc::MIN_REQUIRED_SERVICE_REVISION,
-    );
-    if !supported {
-        return EnhancedServiceInfo {
-            state: EnhancedServiceState::Incompatible,
-            installed_version,
+            installed_version: status.version,
             bundled_version,
             core_outdated: false,
             can_install,
@@ -139,7 +179,7 @@ pub async fn inspect(core_override: Option<PathBuf>) -> EnhancedServiceInfo {
     }
 
     let expected_sha256 = if let Some(core_path) = resolve_core_source(core_override.as_deref()) {
-        tokio::task::spawn_blocking(move || file_sha256_hex(&core_path))
+        tokio::task::spawn_blocking(move || file_sha256_hex(&core_path).ok())
             .await
             .ok()
             .flatten()
@@ -147,37 +187,12 @@ pub async fn inspect(core_override: Option<PathBuf>) -> EnhancedServiceInfo {
         None
     };
 
-    let requirements = [CoreRequirement {
-        name: CORE_NAME.into(),
-        sha256: expected_sha256,
-    }];
-    let Ok(installation) = ipc::inspect_installation(&requirements).await else {
-        return EnhancedServiceInfo {
-            state: EnhancedServiceState::Incompatible,
-            installed_version,
-            bundled_version,
-            core_outdated: false,
-            can_install,
-            can_uninstall,
-        };
+    let core_ready = match (&status.core_sha256, &expected_sha256) {
+        (Some(installed), Some(expected)) => installed.eq_ignore_ascii_case(expected),
+        (Some(_), None) => true,
+        (None, _) => false,
     };
-
-    if installation.core_busy {
-        return EnhancedServiceInfo {
-            state: EnhancedServiceState::Busy,
-            installed_version,
-            bundled_version,
-            core_outdated: false,
-            can_install,
-            can_uninstall,
-        };
-    }
-
-    let core_ready = installation
-        .cores
-        .iter()
-        .any(|core| core.name == CORE_NAME && core.availability == CoreAvailability::Ready);
-    let version_outdated = info.build_version != BUNDLED_SERVICE_VERSION;
+    let version_outdated = status.version.as_deref() != Some(HELPER_VERSION);
     let state = if version_outdated || !core_ready {
         EnhancedServiceState::NeedsUpdate
     } else {
@@ -186,7 +201,7 @@ pub async fn inspect(core_override: Option<PathBuf>) -> EnhancedServiceInfo {
 
     EnhancedServiceInfo {
         state,
-        installed_version,
+        installed_version: status.version,
         bundled_version,
         core_outdated: !core_ready,
         can_install,
@@ -194,86 +209,49 @@ pub async fn inspect(core_override: Option<PathBuf>) -> EnhancedServiceInfo {
     }
 }
 
-/// Reinstalls or updates the privileged service and approves the active/bundled Mihomo core.
-pub async fn reinstall(home: &Path, core_override: Option<PathBuf>) -> Result<(), VelaError> {
-    let home = tokio::fs::canonicalize(home)
-        .await
-        .map_err(|_| service_error("Vela’s data directory is unavailable"))?;
-    let metadata = tokio::fs::metadata(&home)
-        .await
-        .map_err(|_| service_error("Vela’s data directory is unavailable"))?;
-    let gid = metadata.gid();
+/// Installs or updates `dev.vela.helper` and approves the active/bundled Concord binary.
+pub async fn reinstall(_home: &Path, core_override: Option<PathBuf>) -> Result<(), VelaError> {
+    let core_path = resolve_core_source(core_override.as_deref()).ok_or_else(|| {
+        service_error("Install Vela.app in Applications to update the privileged TUN helper")
+    })?;
     tokio::task::spawn_blocking(move || {
-        let missing = || service_error("Install Vela.app in Applications to update the privileged service");
-        let installer = bundled_resource("clash-verge-service-install").ok_or_else(missing)?;
-        let path = resolve_core_source(core_override.as_deref()).ok_or_else(missing)?;
-        let core = management::CoreSource {
-            name: CORE_NAME.into(),
-            path,
-        };
-        management::install(
-            &installer,
-            &[core],
-            false,
-            Some(gid),
+        run_privileged_helper_action(
+            &[
+                "install".into(),
+                "--core".into(),
+                core_path.to_string_lossy().into_owned(),
+            ],
             "Allow Vela to install or update the privileged network service for TUN Mode.",
         )
-        .map_err(|_| {
-            service_error(
-                "Privileged service update did not complete. Approve the macOS authorization prompt to continue.",
-            )
-        })
     })
     .await
     .map_err(|_| service_error("Could not launch the privileged service installer"))??;
-    Ok(())
+
+    for _ in 0..25 {
+        if send_helper(HelperRequest::Status).await.is_ok_and(|r| r.ok) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(160)).await;
+    }
+    Err(service_error(
+        "The privileged TUN helper was installed but did not respond yet",
+    ))
 }
 
-/// Uninstalls the privileged LaunchDaemon, helper bundle, and approved core directory.
+/// Uninstalls the `dev.vela.helper` LaunchDaemon, helper binary, and approved core directory.
 pub async fn uninstall() -> Result<(), VelaError> {
     tokio::task::spawn_blocking(|| {
-        let uninstaller = bundled_resource("clash-verge-service-uninstall").ok_or_else(|| {
-            service_error("Install Vela.app in Applications to uninstall the privileged service")
-        })?;
-        let staging = tempfile::Builder::new()
-            .prefix("vela-service-uninstall-")
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir()
-            .map_err(|_| service_error("Could not stage the privileged service uninstaller"))?;
-        let staged_bin = staging.path().join("clash-verge-service-uninstall");
-        fs::copy(&uninstaller, &staged_bin)
-            .map_err(|_| service_error("Could not stage the privileged service uninstaller"))?;
-        fs::set_permissions(&staged_bin, fs::Permissions::from_mode(0o755))
-            .map_err(|_| service_error("Could not prepare the privileged service uninstaller"))?;
-
-        let command = format!(
-            "cd /; {}",
-            shell_single_quote(&staged_bin.to_string_lossy())
-        );
-        let prompt = "Allow Vela to uninstall the privileged network service.";
-        let output = Command::new("/usr/bin/osascript")
-            .args([
-                "-e",
-                "on run argv\ndo shell script (item 1 of argv) with administrator privileges with prompt (item 2 of argv)\nend run",
-                &command,
-                prompt,
-            ])
-            .output()
-            .map_err(|_| service_error("Could not launch the macOS authorization prompt"))?;
-        if !output.status.success() {
-            return Err(service_error(
-                "Privileged service removal did not complete. Approve the macOS authorization prompt to continue.",
-            ));
-        }
-        Ok::<_, VelaError>(())
+        run_privileged_helper_action(
+            &["uninstall".into()],
+            "Allow Vela to uninstall the privileged network service.",
+        )
     })
     .await
     .map_err(|_| service_error("Could not launch the privileged service uninstaller"))??;
 
-    if ipc::is_ipc_path_exists()
-        && tokio::fs::try_exists(launch_daemon_plist())
-            .await
-            .unwrap_or(false)
+    if tokio::fs::try_exists(HELPER_PLIST_PATH)
+        .await
+        .unwrap_or(false)
     {
         return Err(service_error(
             "The privileged service still appears installed after removal",
@@ -283,235 +261,113 @@ pub async fn uninstall() -> Result<(), VelaError> {
 }
 
 impl Service {
-    /// Obtain administrator approval while the ordinary sidecar remains alive.
-    pub async fn prepare(home: &Path) -> Result<Self, VelaError> {
-        let home = tokio::fs::canonicalize(home)
+    /// Ensures `dev.vela.helper` is installed and its approved Concord digest matches.
+    pub async fn prepare(home: &Path, core_override: Option<PathBuf>) -> Result<Self, VelaError> {
+        let home_dir = tokio::fs::canonicalize(home)
             .await
             .map_err(|_| service_error("Vela’s data directory is unavailable"))?;
-        let metadata = tokio::fs::metadata(&home)
-            .await
-            .map_err(|_| service_error("Vela’s data directory is unavailable"))?;
-        let credentials = OwnerCredentials {
-            identity: OwnerIdentity::Unix {
-                uid: metadata.uid(),
-                gid: metadata.gid(),
-            },
-            app_data_dir: home.to_string_lossy().into_owned(),
-            token: None,
-        };
-        let marker =
-            Path::new("/Library/LaunchDaemons").join(format!("{}.plist", ipc::MACOS_SERVICE_ID));
-        if !ipc::is_ipc_path_exists() && !tokio::fs::try_exists(marker).await.unwrap_or(true) {
-            let gid = metadata.gid();
-            tokio::task::spawn_blocking(move || {
-                let missing = || service_error("Install Vela.app in Applications to use TUN Mode");
-                let installer = bundled_resource("clash-verge-service-install").ok_or_else(missing)?;
-                let path = bundled_resource("mihomo").ok_or_else(missing)?;
-                let core = management::CoreSource { name: CORE_NAME.into(), path };
-                management::install(&installer, &[core], false, Some(gid),
-                    "Allow Vela to install the privileged network service for TUN Mode.")
-                    .map_err(|_| service_error("TUN Mode installation did not complete. Approve the macOS authorization prompt to continue."))
-            }).await.map_err(|_| service_error("Could not open the TUN Mode installer"))??;
+        let info = inspect(core_override.clone()).await;
+        if matches!(
+            info.state,
+            EnhancedServiceState::NotInstalled
+                | EnhancedServiceState::NeedsUpdate
+                | EnhancedServiceState::Incompatible
+        ) {
+            reinstall(&home_dir, core_override).await?;
         }
 
-        let requirements = [CoreRequirement {
-            name: CORE_NAME.into(),
-            sha256: None,
-        }];
-        let version = ipc::get_version()
-            .await
-            .map_err(|_| service_error("The privileged service is unavailable"))?;
-        if !version.data.is_some_and(|info| {
-            info.supports_client(
-                ipc::ProtocolVersion::current(),
-                ipc::MIN_REQUIRED_SERVICE_REVISION,
-            )
-        }) {
+        let status = send_helper(HelperRequest::Status).await?;
+        if !status.ok || status.core_sha256.is_none() {
             return Err(service_error(
-                "The installed Clash Verge Service must be compatible with protocol 2.8.2",
+                "Vela’s privileged TUN helper is not ready with an approved Concord core",
             ));
         }
-        let installation = ipc::inspect_installation(&requirements).await
-            .map_err(|_| service_error("The installed Clash Verge Service must be ready and compatible with protocol 2.8.2"))?;
-        if installation.core_busy {
-            return Err(service_error(
-                "Another app is using the privileged core. Stop it before enabling TUN Mode in Vela.",
-            ));
-        }
-        if !installation
-            .cores
-            .iter()
-            .any(|core| core.name == CORE_NAME && core.availability == CoreAvailability::Ready)
-        {
-            return Err(service_error(
-                "The installed privileged service has no approved stable Mihomo core",
-            ));
-        }
-        let paths = ipc::service_paths()
-            .map_err(|_| service_error("The privileged core directory is unavailable"))?;
-        Ok(Self {
-            credentials,
-            core: paths.core_dir().join(CORE_NAME),
-        })
+        Ok(Self { home_dir })
     }
 
-    pub fn session(self) -> Session {
-        Session {
-            credentials: self.credentials,
+    pub fn session(self) -> Result<Session, VelaError> {
+        Ok(Session {
+            home_dir: self.home_dir,
             token: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+            controller_addr: pick_loopback_controller()?,
+            secret: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
             generation: None,
-            core: self.core,
-        }
+        })
     }
 }
 
 impl Session {
+    pub fn controller_url(&self) -> String {
+        format!("http://{}", self.controller_addr)
+    }
+
+    pub fn secret(&self) -> &str {
+        &self.secret
+    }
+
     pub async fn start(&mut self, config: Value) -> Result<(), VelaError> {
-        let request = StartClashRequest {
-            runtime: bundle(&self.credentials, &self.core, config)?,
-            proposed_session_token: self.token.clone(),
-            macos_proxy: None,
-        };
-        let result = ipc::start_clash(&self.credentials, &request)
-            .await
-            .map_err(|_| service_error("Could not start the privileged Mihomo core"))?;
-        let started = result
-            .data
-            .filter(|_| result.code == 0)
-            .ok_or_else(|| service_error("The privileged service refused to start Mihomo"))?;
-        self.generation = Some(started.session.generation);
+        let config_yaml = serde_json::to_string(&config)
+            .map_err(|_| service_error("The TUN Mode configuration could not be encoded"))?;
+        let response = send_helper(HelperRequest::Start {
+            token: self.token.clone(),
+            home_dir: self.home_dir.to_string_lossy().into_owned(),
+            config_yaml,
+            controller_addr: self.controller_addr.clone(),
+            secret: self.secret.clone(),
+        })
+        .await?;
+        if !response.ok {
+            return Err(service_error(
+                response
+                    .error
+                    .as_deref()
+                    .unwrap_or("The privileged helper refused to start Concord"),
+            ));
+        }
+        self.generation = Some(response.generation);
         Ok(())
     }
 
-    pub fn endpoint(&self) -> PathBuf {
-        ipc::mihomo_ipc_path(&self.credentials.identity).into()
-    }
-
-    pub async fn stop(&self) -> Result<(), VelaError> {
-        let generation = if let Some(generation) = self.generation {
-            generation
-        } else {
-            // A launch interrupted before it returned may still have set a generation.
-            let response = ipc::get_status(&self.credentials)
-                .await
-                .map_err(|_| service_error("Could not recover the TUN Mode session"))?;
-            let status = response
-                .data
-                .filter(|_| response.code == 0)
-                .ok_or_else(|| service_error("Could not inspect the TUN Mode session"))?;
-            if !status.desired_core_should_be_running && !status.is_active {
-                return Ok(());
-            }
-            status
-                .active_generation
-                .unwrap_or(status.desired_generation)
-        };
-        let proof = OwnerSessionProof {
-            generation,
-            token: self.token.clone(),
-        };
-        let result = tokio::time::timeout(
-            Duration::from_secs(10),
-            ipc::stop_clash(&self.credentials, &proof),
-        )
-        .await
-        .map_err(|_| service_error("Stopping TUN Mode timed out"))?
-        .map_err(|_| service_error("The privileged service did not acknowledge shutdown"))?;
-        if result.code == 0
-            || [
-                ServiceErrorCode::NotActive as u16,
-                ServiceErrorCode::StaleOwnerSession as u16,
-            ]
-            .contains(&result.code)
-        {
-            Ok(())
-        } else {
-            Err(service_error(
-                "The privileged service could not stop the TUN Mode session",
-            ))
-        }
-    }
-
     pub async fn stage(&self, config: Value) -> Result<String, VelaError> {
-        let bundle = bundle(&self.credentials, &self.core, config)?;
         let generation = self
             .generation
             .ok_or_else(|| service_error("TUN Mode is not ready"))?;
-        let proof = OwnerSessionProof {
-            generation,
+        let config_yaml = serde_json::to_string(&config)
+            .map_err(|_| service_error("The TUN Mode configuration could not be encoded"))?;
+        let response = send_helper(HelperRequest::Stage {
             token: self.token.clone(),
-        };
-        let result = ipc::stage_runtime(&self.credentials, &proof, &bundle)
-            .await
-            .map_err(|_| service_error("Unable to stage changes in the privileged service"))?;
-        match result.data.filter(|_| result.code == 0) {
-            Some(StageRuntimeOutcome::Staged { config_path }) => Ok(config_path),
-            _ => Err(service_error(
-                "Apply this configuration with TUN Mode turned off",
-            )),
+            generation,
+            config_yaml,
+        })
+        .await?;
+        if response.ok
+            && let Some(path) = response.config_path
+        {
+            Ok(path)
+        } else {
+            Err(service_error(response.error.as_deref().unwrap_or(
+                "Unable to stage changes in the privileged helper",
+            )))
         }
     }
-}
 
-fn bundle(
-    credentials: &OwnerCredentials,
-    core: &Path,
-    mut config: Value,
-) -> Result<RuntimeBundle, VelaError> {
-    // The privileged service assigns its own owner-only controller socket.
-    for key in [
-        "external-controller",
-        "external-controller-tls",
-        "external-controller-unix",
-        "external-controller-pipe",
-        "external-ui",
-        "external-ui-url",
-    ] {
-        if let Some(map) = config.as_object_mut() {
-            map.remove(key);
+    pub async fn stop(&self) -> Result<(), VelaError> {
+        let response = send_helper(HelperRequest::Stop {
+            token: self.token.clone(),
+            generation: self.generation,
+        })
+        .await?;
+        if response.ok {
+            Ok(())
+        } else {
+            Err(service_error(
+                response
+                    .error
+                    .as_deref()
+                    .unwrap_or("The privileged helper could not stop TUN Mode"),
+            ))
         }
     }
-    let home = Path::new(&credentials.app_data_dir);
-    let mut assets = Vec::new();
-    let mut remote_providers = Vec::new();
-    for (key, prefix) in [("proxy-providers", "proxy"), ("rule-providers", "rule")] {
-        if let Some(providers) = config.get_mut(key).and_then(Value::as_object_mut) {
-            for (index, provider) in providers.values_mut().enumerate() {
-                let destination = format!("providers/{prefix}-{index}.yaml");
-                match provider["type"].as_str() {
-                    Some("http") => {
-                        let url = provider["url"]
-                            .as_str()
-                            .ok_or_else(|| service_error("A remote provider needs an HTTP(S) URL"))?
-                            .to_owned();
-                        remote_providers.push(RemoteProvider {
-                            destination: destination.clone(),
-                            url,
-                        });
-                        provider["path"] = json!(destination);
-                    }
-                    Some("file") => {
-                        let source = provider["path"]
-                            .as_str()
-                            .ok_or_else(|| service_error("A local provider needs a file path"))?;
-                        assets.push(RuntimeAsset {
-                            source: home.join(source).to_string_lossy().into_owned(),
-                            destination: destination.clone(),
-                        });
-                        provider["path"] = json!(destination);
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    Ok(RuntimeBundle {
-        yaml: serde_json::to_string(&config)
-            .map_err(|_| service_error("The TUN Mode configuration could not be encoded"))?,
-        assets,
-        remote_providers,
-        core_path: core.to_string_lossy().into_owned(),
-    })
 }
 
 #[cfg(test)]

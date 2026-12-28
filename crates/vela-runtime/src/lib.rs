@@ -25,7 +25,7 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use vela_domain::*;
-use vela_mihomo::MockSource;
+use vela_engine::MockSource;
 pub use vela_platform::process_icon_png;
 use vela_plugin::PluginRegistry;
 
@@ -1465,10 +1465,44 @@ async fn run_mock(
             ssid_redacted: false,
         },
         core_version: if stress {
-            "Vela Core · Mock stress".into()
+            "Concord 0.1.1 · Mock stress".into()
         } else {
-            "Vela Core · Mock".into()
+            "Concord 0.1.1 · Mock".into()
         },
+        core_warnings: if std::env::var("VELA_MOCK_CORE_WARN").as_deref() == Ok("1") {
+            vec![CoreWarning {
+                level: "warning".into(),
+                code: "proxy_quarantined".into(),
+                path: "proxies.Legacy-Broken-01".into(),
+                message: "Legacy-Broken-01: unsupported cipher option; node isolated while profile stays active".into(),
+                subject_name: Some("Legacy-Broken-01".into()),
+            }]
+        } else {
+            Vec::new()
+        },
+        route_modules: vec![
+            RouteModule {
+                id: "demo-surge-adblock".into(),
+                name: "Surge Ad-Filter".into(),
+                description: "Blocks common ad & telemetry domains via native .sgmodule rules"
+                    .into(),
+                format: RouteModuleFormat::Sgmodule,
+                source: Some("https://modules.example.test/ad-filter.sgmodule".into()),
+                file_name: "demo-surge-adblock.sgmodule".into(),
+                enabled: true,
+                updated_at: 1_798_400_000,
+            },
+            RouteModule {
+                id: "demo-loon-rewrite".into(),
+                name: "Loon URL Rewrite".into(),
+                description: "Redirects legacy mobile links to desktop URLs".into(),
+                format: RouteModuleFormat::Loon,
+                source: Some("https://modules.example.test/mobile-redirect.plugin".into()),
+                file_name: "demo-loon-rewrite.plugin".into(),
+                enabled: false,
+                updated_at: 1_798_390_000,
+            },
+        ],
         ..Default::default()
     };
     let mock_plugin_dir = std::env::temp_dir().join("vela-mock-plugins");
@@ -2350,17 +2384,40 @@ rules:
                         settings.enhanced_service.installed_version = None;
                         settings.enhanced_service.core_outdated = false;
                     }
-                    AppCommand::DownloadCore(channel) => {
-                        settings.core_preference.remember(channel, "mock".into());
-                    }
                     AppCommand::UseCustomCore(path) => settings.core_preference.custom = Some(path),
-                    AppCommand::SelectCore(channel) => {
-                        settings.core_preference.channel = channel;
+                    AppCommand::ResetBundledCore => {
                         settings.core_preference.custom = None;
-                        settings.core_version = match channel {
-                            CoreChannel::Release => "Mihomo · Mock".into(),
-                            CoreChannel::Alpha => "Mihomo Alpha · Mock".into(),
+                        settings.core_version = "Concord 0.1.1 · Mock".into();
+                    }
+                    AppCommand::ImportRouteModule { source, name } => {
+                        let format = RouteModuleFormat::detect(&source, &source);
+                        let label = if name.trim().is_empty() {
+                            format!("{} Module", format.label())
+                        } else {
+                            name.trim().to_owned()
                         };
+                        let id = format!("mock-mod-{}", settings.route_modules.len() + 1);
+                        settings.route_modules.push(RouteModule {
+                            id: id.clone(),
+                            name: label,
+                            description: "Imported module (demo)".into(),
+                            format,
+                            source: Some(source),
+                            file_name: format!("{id}.{}", format.extension()),
+                            enabled: true,
+                            updated_at: 1_798_430_000,
+                        });
+                    }
+                    AppCommand::ToggleRouteModule { id, enabled } => {
+                        if let Some(m) = settings.route_modules.iter_mut().find(|m| m.id == id) {
+                            m.enabled = enabled;
+                        }
+                    }
+                    AppCommand::RemoveRouteModule { id } => {
+                        settings.route_modules.retain(|m| m.id != id);
+                    }
+                    AppCommand::DismissCoreWarnings => {
+                        settings.core_warnings.clear();
                     }
                     AppCommand::SetLoginItem(enabled) => {
                         settings.login_item = if enabled { LoginItemStatus::Enabled } else { LoginItemStatus::Disabled };

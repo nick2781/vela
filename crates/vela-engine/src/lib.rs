@@ -1,4 +1,4 @@
-//! Mihomo transports and deterministic offline source.
+//! Concord/Clash controller transports and deterministic offline source.
 mod client;
 mod dns;
 pub mod mock_server;

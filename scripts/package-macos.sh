@@ -43,11 +43,13 @@ build_icns "assets/macos/vela-app-dark.png" "$app/Contents/Resources/VelaDark.ic
 build_icns "assets/macos/vela-dashboard.png" "$dash_app/Contents/Resources/VelaDashboard.icns" "VelaDashboard"
 build_icns "assets/macos/vela-dashboard-dark.png" "$dash_app/Contents/Resources/VelaDashboardDark.icns" "VelaDashboardDark"
 
-python3 scripts/prepare-mihomo.py "$core" "$app/Contents/Resources"
-python3 scripts/prepare-macos-service.py "$arch" "$app/Contents/Resources"
+python3 scripts/prepare-concord.py "$core" "$app/Contents/Resources"
 if [[ "$arch" == "$(uname -m)" ]]; then
-    "$app/Contents/Resources/mihomo" -v
+    "$app/Contents/Resources/concord" --version
 fi
+
+MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release -p vela-helper --bin vela-helper --target "$target"
+install -m 755 "${CARGO_TARGET_DIR:-target}/$target/release/vela-helper" "$app/Contents/Resources/vela-helper"
 
 MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release -p vela-app --lib --target "$target"
 dylib_src="${CARGO_TARGET_DIR:-target}/$target/release/libvela_desktop.dylib"
@@ -141,10 +143,8 @@ cli_built="${CARGO_TARGET_DIR:-target}/$target/release/vela-cli"
 identity="${VELA_CODESIGN_IDENTITY:--}"
 codesign --force --sign "$identity" "$dylib_dst"
 codesign --force --sign "$identity" "$app/Contents/MacOS/vela-cli"
-codesign --force --sign "$identity" "$app/Contents/Resources/mihomo"
-codesign --force --sign "$identity" "$app/Contents/Resources/clash-verge-service"
-codesign --force --sign "$identity" "$app/Contents/Resources/clash-verge-service-install"
-codesign --force --sign "$identity" "$app/Contents/Resources/clash-verge-service-uninstall"
+codesign --force --sign "$identity" "$app/Contents/Resources/concord"
+codesign --force --sign "$identity" "$app/Contents/Resources/vela-helper"
 codesign --force --sign "$identity" "$dash_app/Contents/MacOS/vela-dashboard"
 codesign --force --sign "$identity" "$dash_app"
 codesign --force --sign "$identity" "$app"

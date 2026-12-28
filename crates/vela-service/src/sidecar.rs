@@ -1,45 +1,37 @@
-use crate::CoreChannel;
+use serde::Deserialize;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, Instant},
 };
 use tokio::process::{Child, Command};
-use vela_domain::VelaError;
+use vela_domain::{CoreWarning, VelaError};
 
-pub fn resolve_core(root: &Path, channel: CoreChannel, custom: Option<&Path>) -> PathBuf {
+const CORE_BINARY: &str = if cfg!(windows) {
+    "concord.exe"
+} else {
+    "concord"
+};
+
+/// Resolves the Concord executable: custom override first, then bundled `Vela.app/Contents/Resources/concord`,
+/// then `<VELA_HOME>/bin/concord` for local development builds.
+pub fn resolve_core(root: &Path, custom: Option<&Path>) -> PathBuf {
     if let Some(custom) = custom {
         return custom.into();
     }
-    let name = match channel {
-        CoreChannel::Release => "mihomo",
-        CoreChannel::Alpha => "mihomo-alpha",
-    };
-    let filename = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.into()
-    };
-    let installed = root.join("bin").join(&filename);
-    if installed.is_file() || channel == CoreChannel::Alpha {
-        return installed;
+    if let Ok(executable) = std::env::current_exe()
+        && let Some(directory) = executable.parent()
+    {
+        let bundled = if cfg!(target_os = "macos") {
+            directory.join("../Resources").join(CORE_BINARY)
+        } else {
+            directory.join(CORE_BINARY)
+        };
+        if bundled.is_file() {
+            return bundled;
+        }
     }
-    let Some(executable) = std::env::current_exe().ok() else {
-        return installed;
-    };
-    let Some(directory) = executable.parent() else {
-        return installed;
-    };
-    let bundled = if cfg!(target_os = "macos") {
-        directory.join("../Resources").join(filename)
-    } else {
-        directory.join(filename)
-    };
-    if bundled.is_file() {
-        bundled
-    } else {
-        installed
-    }
+    root.join("bin").join(CORE_BINARY)
 }
 
 fn core_command(executable: &Path) -> Command {
@@ -54,33 +46,72 @@ pub async fn core_version(executable: &Path) -> Result<String, VelaError> {
     let result = tokio::time::timeout(
         Duration::from_secs(5),
         core_command(executable)
-            .arg("-v")
+            .arg("--version")
+            .stdin(Stdio::null())
             .kill_on_drop(true)
             .output(),
     )
     .await
-    .map_err(|_| VelaError::Unavailable("core version probe timed out".into()))?
-    .map_err(|_| VelaError::Unavailable("Mihomo executable is unavailable".into()))?;
+    .map_err(|_| VelaError::Unavailable("Concord version probe timed out".into()))?
+    .map_err(|_| VelaError::Unavailable("Concord executable is unavailable".into()))?;
     if !result.status.success() {
-        return Err(VelaError::Unavailable("core version probe failed".into()));
+        return Err(VelaError::Unavailable(
+            "Concord version probe failed".into(),
+        ));
     }
-    Ok(String::from_utf8_lossy(&result.stdout)
+    let raw = String::from_utf8_lossy(&result.stdout)
         .lines()
         .next()
         .unwrap_or_default()
+        .trim()
         .chars()
-        .take(200)
-        .collect())
+        .take(180)
+        .collect::<String>();
+    if raw.is_empty() {
+        Ok("Concord".into())
+    } else if raw.to_ascii_lowercase().contains("concord") {
+        Ok(raw)
+    } else {
+        Ok(format!("Concord {raw}"))
+    }
 }
 
-pub async fn validate(executable: &Path, root: &Path, candidate: &Path) -> Result<(), VelaError> {
+#[derive(Deserialize)]
+struct ConcordCheckOutput {
+    #[serde(default)]
+    warnings: Vec<ConcordWarningDto>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ConcordWarningDto {
+    #[serde(default)]
+    level: String,
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    subject: Option<ConcordSubjectDto>,
+}
+
+#[derive(Deserialize)]
+struct ConcordSubjectDto {
+    #[serde(default)]
+    name: String,
+}
+
+/// Validates a candidate profile via `concord -t -c <candidate>` and returns any non-fatal
+/// structured warnings (such as quarantined broken proxy nodes).
+pub async fn validate(executable: &Path, candidate: &Path) -> Result<Vec<CoreWarning>, VelaError> {
     let output = tokio::time::timeout(
         Duration::from_secs(15),
         core_command(executable)
             .arg("-t")
-            .arg("-d")
-            .arg(root)
-            .arg("-f")
+            .arg("-c")
             .arg(candidate)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -89,17 +120,46 @@ pub async fn validate(executable: &Path, root: &Path, candidate: &Path) -> Resul
             .output(),
     )
     .await
-    .map_err(|_| VelaError::Configuration("Mihomo validation timed out".into()))?
-    .map_err(|_| VelaError::Unavailable("cannot run Mihomo validation".into()))?;
+    .map_err(|_| VelaError::Configuration("Concord validation timed out".into()))?
+    .map_err(|_| VelaError::Unavailable("Cannot run Concord validation".into()))?;
+
+    let stdout_str = String::from_utf8_lossy(&output.stdout);
+    let parsed = serde_json::from_str::<ConcordCheckOutput>(stdout_str.trim()).ok();
+
     if output.status.success() {
-        Ok(())
+        let warnings = parsed
+            .map(|out| {
+                out.warnings
+                    .into_iter()
+                    .filter(|w| w.level.eq_ignore_ascii_case("warning") || w.level.is_empty())
+                    .map(|w| CoreWarning {
+                        level: if w.level.is_empty() {
+                            "warning".into()
+                        } else {
+                            w.level
+                        },
+                        code: w.code,
+                        path: w.path,
+                        message: w.message,
+                        subject_name: w
+                            .subject
+                            .map(|s| s.name)
+                            .filter(|name| !name.trim().is_empty()),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(warnings)
     } else {
-        let detail = extract_validation_reason(&output.stderr, &output.stdout);
+        let detail = parsed
+            .and_then(|out| out.error)
+            .filter(|err| !err.trim().is_empty())
+            .or_else(|| extract_validation_reason(&output.stderr, &output.stdout));
         Err(VelaError::Configuration(match detail {
             Some(reason) => {
-                format!("Mihomo rejected the candidate ({reason}); running configuration retained")
+                format!("Concord rejected the candidate ({reason}); running configuration retained")
             }
-            None => "Mihomo rejected the candidate; running configuration retained".into(),
+            None => "Concord rejected the candidate; running configuration retained".into(),
         }))
     }
 }
@@ -116,9 +176,8 @@ fn extract_validation_reason(stderr: &[u8], stdout: &[u8]) -> Option<String> {
         .map(str::trim)
         .find(|line| {
             !line.is_empty()
-                && (line.contains("level=error")
-                    || line.contains("level=fatal")
-                    || line.contains("test failed")
+                && (line.contains("[ERROR]")
+                    || line.contains("level=error")
                     || line.contains("error:"))
         })
         .or_else(|| {
@@ -128,11 +187,7 @@ fn extract_validation_reason(stderr: &[u8], stdout: &[u8]) -> Option<String> {
                 .map(str::trim)
                 .find(|l| !l.is_empty())
         })?;
-    let cleaned = line
-        .split_once("msg=\"")
-        .and_then(|(_, rest)| rest.rsplit_once('"').map(|(msg, _)| msg))
-        .unwrap_or(line)
-        .trim();
+    let cleaned = line.trim();
     if cleaned.is_empty() {
         None
     } else {
@@ -164,9 +219,11 @@ impl Sidecar {
             retry_after: Instant::now(),
         }
     }
+
     pub fn executable(&self) -> &Path {
         &self.executable
     }
+
     pub fn is_running(&mut self) -> Result<bool, VelaError> {
         match &mut self.child {
             Some(child) => child
@@ -176,19 +233,22 @@ impl Sidecar {
             None => Ok(false),
         }
     }
-    pub async fn start(&mut self) -> Result<(), VelaError> {
+
+    pub async fn start(&mut self) -> Result<Vec<CoreWarning>, VelaError> {
         if self.is_running()? {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        validate(&self.executable, &self.root, &self.config).await?;
+        let warnings = validate(&self.executable, &self.config).await?;
         self.spawn()?;
         self.wanted = true;
         self.retries = 0;
-        Ok(())
+        Ok(warnings)
     }
+
     fn spawn(&mut self) -> Result<(), VelaError> {
         let mut command = core_command(&self.executable);
         command
+            .arg("run")
             .arg("-d")
             .arg(&self.root)
             .arg("-f")
@@ -200,11 +260,12 @@ impl Sidecar {
         self.child = Some(
             command
                 .spawn()
-                .map_err(|_| VelaError::Unavailable("cannot start Mihomo sidecar".into()))?,
+                .map_err(|_| VelaError::Unavailable("Cannot start Concord sidecar".into()))?,
         );
         self.started = Instant::now();
         Ok(())
     }
+
     /// Called on Tokio's maintenance tick, with bounded exponential crash restarts.
     pub async fn supervise(&mut self) -> Result<(), VelaError> {
         if !self.wanted {
@@ -234,12 +295,13 @@ impl Sidecar {
         if self.retries >= 5 {
             self.wanted = false;
             return Err(VelaError::Unavailable(
-                "Mihomo repeatedly crashed; automatic restart stopped".into(),
+                "Concord repeatedly crashed; automatic restart stopped".into(),
             ));
         }
         self.retries += 1;
         self.spawn()
     }
+
     pub async fn stop(&mut self) -> Result<(), VelaError> {
         self.wanted = false;
         if let Some(mut child) = self.child.take()
@@ -260,27 +322,40 @@ impl Sidecar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn release_alpha_and_custom_paths_stay_separate() {
-        let root = Path::new("vela");
-        assert_ne!(
-            resolve_core(root, CoreChannel::Release, None),
-            resolve_core(root, CoreChannel::Alpha, None)
-        );
+    fn resolves_custom_and_fallback_concord_paths() {
+        let root = Path::new("/tmp/vela-test");
         assert_eq!(
-            resolve_core(root, CoreChannel::Release, Some(Path::new("custom"))),
-            Path::new("custom")
+            resolve_core(root, Some(Path::new("/opt/concord"))),
+            Path::new("/opt/concord")
         );
+        assert_eq!(resolve_core(root, None), root.join("bin").join(CORE_BINARY));
     }
-    #[cfg(unix)]
+
+    #[test]
+    fn parses_concord_structured_warnings_json() -> Result<(), Box<dyn std::error::Error>> {
+        let json = r#"{"warnings":[{"level":"warning","code":"proxy_quarantined","path":"proxies.BAD","message":"BAD: unknown proxy type","subject":{"kind":"node","name":"BAD"}}]}"#;
+        let parsed: ConcordCheckOutput = serde_json::from_str(json)?;
+        assert_eq!(parsed.warnings.len(), 1);
+        assert_eq!(parsed.warnings[0].code, "proxy_quarantined");
+        assert_eq!(
+            parsed.warnings[0].subject.as_ref().map(|s| s.name.as_str()),
+            Some("BAD")
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn failed_validation_does_not_spawn() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
-        let candidate = dir.path().join("config.yaml");
-        let mut sidecar = Sidecar::new("/usr/bin/false".into(), dir.path().into(), candidate);
+        let mut sidecar = Sidecar::new(
+            dir.path().join("missing-concord"),
+            dir.path().to_path_buf(),
+            dir.path().join("runtime-config.yaml"),
+        );
         assert!(sidecar.start().await.is_err());
-        assert!(sidecar.child.is_none());
-        assert!(!sidecar.wanted);
+        assert!(!sidecar.is_running()?);
         Ok(())
     }
 }

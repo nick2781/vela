@@ -2,6 +2,21 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [2.0.0] - 2026-12-28
+### Breaking Changes
+- **Switched Routing Core to Bundled Pure-Rust `concord` (`v0.1.1+3`)**:
+  - Replaced Go-based `mihomo` with the pure-Rust **`concord`** core bundled directly inside `Vela.app/Contents/Resources/concord` (SHA-256 verified at packaging time with GPL-3.0 license & source notices).
+  - Removed the built-in online core downloader (`MetaCubeX/mihomo` Release/Alpha channels). Developers testing local Concord builds can still select a custom executable in **Settings → Core** and reset to the bundled binary with one click.
+  - Replaced third-party `clash-verge-service` binaries and `clash_verge_service_ipc` with Vela's own zero-`unsafe` pure-Rust macOS privileged TUN LaunchDaemon (`crates/vela-helper`), which verifies the Concord binary SHA-256 before launch and automatically cleans up any legacy Clash Verge LaunchDaemon on install.
+  - Preserved `clash://` (alongside `vela://` and `gale://`) in `CFBundleURLSchemes` so external one-click subscription links continue launching Vela seamlessly.
+
+### Added
+- **Structured Bad-Node Isolation Warnings**: Parses `concord -t -c` JSON warnings (`CoreWarning`) so a single invalid or unsupported node is quarantined without rejecting the entire profile, surfaced via a dismissible amber banner across pages.
+- **Native Route Module Manager (`Profiles → Modules`)**: Import (via URL or local file), toggle live, and delete **Surge `.sgmodule`**, **Loon `.plugin`**, **Quantumult X**, and **Stash `.stoverride`** modules injected directly through Concord's native `mitm.modules` loader with hot reload.
+
+### Changed
+- **Internal Engine Decoupling**: Renamed `crates/vela-mihomo` → `crates/vela-engine` (`EngineClient`, `MockEngineServer`), switched controller transport to ephemeral loopback TCP + per-session random secret, and automatically enabled `dns.use-hosts: true` when Local Hosts entries are present so local overrides work out of the box with Concord.
+
 ## [1.6.0] - 2026-12-28
 ### Added
 - **Live Panoramic World Map & Multi-Hop Routing Topology (`Overview`)**:

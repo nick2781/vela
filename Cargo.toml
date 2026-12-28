@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "1.6.0"
+version = "2.0.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "GPL-3.0-or-later"
@@ -12,7 +12,8 @@ repository = "https://github.com/nick2781/vela"
 [workspace.dependencies]
 vela-domain = { path = "crates/vela-domain" }
 vela-plugin = { path = "crates/vela-plugin" }
-vela-mihomo = { path = "crates/vela-mihomo" }
+vela-engine = { path = "crates/vela-engine" }
+vela-helper = { path = "crates/vela-helper" }
 vela-service = { path = "crates/vela-service" }
 vela-config = { path = "crates/vela-config" }
 vela-platform = { path = "crates/vela-platform" }

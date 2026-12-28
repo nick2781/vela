@@ -87,13 +87,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> TransportIo for T {}
 type Io = Pin<Box<dyn TransportIo>>;
 
 #[derive(Clone)]
-pub struct MihomoClient {
+pub struct EngineClient {
     pub endpoint: ControllerEndpoint,
     http: reqwest::Client,
     authorization: Option<HeaderValue>,
 }
 
-impl MihomoClient {
+impl EngineClient {
     pub fn new(endpoint: ControllerEndpoint, secret: Option<&str>) -> Result<Self, VelaError> {
         let authorization = secret
             .filter(|s| !s.is_empty())

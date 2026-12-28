@@ -130,7 +130,7 @@ fn parse_dns_log_line(message: &str) -> Option<ParsedDnsLine> {
     } else if cached {
         "Cache".into()
     } else {
-        "Mihomo DNS".into()
+        "Concord DNS".into()
     };
     let elapsed_ms = right
         .split(|c: char| !c.is_ascii_alphanumeric())

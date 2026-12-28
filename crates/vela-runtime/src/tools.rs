@@ -6,7 +6,7 @@ use vela_domain::{DnsAnswer, DnsRecordType, DnsResponse, LogFilter, LogSnapshot,
 const MAX_IMPORT_BYTES: usize = 4 * 1024 * 1024;
 
 pub(super) fn mock_query(name: &str, kind: DnsRecordType) -> Result<DnsResponse, VelaError> {
-    let name = vela_mihomo::query_name(name, kind)?;
+    let name = vela_engine::query_name(name, kind)?;
     let data = match kind {
         DnsRecordType::A => "192.0.2.42",
         DnsRecordType::Aaaa => "2001:db8::42",

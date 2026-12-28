@@ -281,6 +281,10 @@ pub struct SettingsSnapshot {
     pub active_automation_rule: Option<String>,
     pub login_item: LoginItemStatus,
     pub plugins: PluginRegistrySnapshot,
+    /// Structured non-fatal warnings reported by `concord -t` (e.g. quarantined bad nodes).
+    pub core_warnings: Vec<CoreWarning>,
+    /// Installed Surge / Loon / QX / Stash modules injected into Concord's `mitm.modules`.
+    pub route_modules: Vec<RouteModule>,
     /// An error code or diagnostic; presentation is localized by the UI.
     pub error: Option<String>,
 }
@@ -318,6 +322,8 @@ impl Default for SettingsSnapshot {
             active_automation_rule: None,
             login_item: LoginItemStatus::Unavailable,
             plugins: PluginRegistrySnapshot::default(),
+            core_warnings: Vec::new(),
+            route_modules: Vec::new(),
             error: None,
         }
     }
@@ -498,9 +504,12 @@ pub enum AppCommand {
     RemoveProfile { id: String },
     StartCore,
     StopCore,
-    SelectCore(CoreChannel),
-    DownloadCore(CoreChannel),
     UseCustomCore(std::path::PathBuf),
+    ResetBundledCore,
+    ImportRouteModule { source: String, name: String },
+    ToggleRouteModule { id: String, enabled: bool },
+    RemoveRouteModule { id: String },
+    DismissCoreWarnings,
     OpenDataDirectory,
     SetLanSharing(bool),
     Disconnect { id: String },

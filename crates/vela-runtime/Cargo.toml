@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 vela-domain.workspace = true
 vela-plugin.workspace = true
-vela-mihomo.workspace = true
+vela-engine.workspace = true
 vela-service.workspace = true
 vela-config.workspace = true
 vela-platform.workspace = true

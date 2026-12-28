@@ -91,6 +91,14 @@ pub fn compose_documents(
     }) {
         Ok(hosts) if hosts.as_object().is_some_and(|hosts| !hosts.is_empty()) => {
             merge(&mut value, json!({"hosts": hosts}));
+            // Concord requires `dns.use-hosts: true` to consult `hosts:` mappings.
+            let explicit_use_hosts = value
+                .get("dns")
+                .and_then(|dns| dns.get("use-hosts"))
+                .and_then(Value::as_bool);
+            if explicit_use_hosts.is_none() {
+                merge(&mut value, json!({"dns": {"use-hosts": true}}));
+            }
         }
         Ok(_) => {}
         Err((message, position)) => {

@@ -5,13 +5,13 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 use vela_domain::{
     CorePreference, DashboardPlacement, DesktopPreferences, NetworkAutomationSettings, Profile,
     ProfileDocument, ProfileDocuments, ProfileEdit, ProfileSnapshot, ProfileWorkspace,
-    ProxyBypassSettings, SubscriptionUsage, VelaError,
+    ProxyBypassSettings, RouteModule, RouteModuleFormat, SubscriptionUsage, VelaError,
 };
 
 mod verge;
@@ -378,33 +378,138 @@ impl ProfileRepository {
         write_atomic(&self.root.join("core.json"), &data)
     }
 
-    pub fn cached_core(&self, digest: &str) -> Option<PathBuf> {
-        (digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .then(|| self.root.join("bin").join(format!("mihomo-{digest}")))
+    pub fn route_modules(&self) -> Vec<RouteModule> {
+        fs::read(self.root.join("route-modules.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Vec<RouteModule>>(&bytes).ok())
+            .unwrap_or_default()
     }
 
-    #[cfg(target_os = "macos")]
-    pub fn cache_core(&self, digest: &str, binary: &[u8]) -> Result<PathBuf, VelaError> {
-        use std::os::unix::fs::PermissionsExt as _;
-        let path = self
-            .cached_core(digest)
-            .ok_or_else(|| invalid("invalid core checksum"))?;
-        ensure_destination(&path)?;
-        let parent = path
-            .parent()
-            .ok_or_else(|| invalid("missing core directory"))?;
-        fs::create_dir_all(parent).map_err(io)?;
-        let mut file = tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempfile_in(parent)
-            .map_err(io)?;
-        file.write_all(binary).map_err(io)?;
-        file.as_file().sync_all().map_err(io)?;
-        file.persist(&path).map_err(|error| io(error.error))?;
-        fs::File::open(parent)
-            .and_then(|dir| dir.sync_all())
-            .map_err(io)?;
-        Ok(path)
+    fn save_route_modules(&self, modules: &[RouteModule]) -> Result<(), VelaError> {
+        let data = serde_json::to_vec_pretty(modules)
+            .map_err(|_| invalid("cannot serialize route modules"))?;
+        write_atomic(&self.root.join("route-modules.json"), &data)
+    }
+
+    /// Imports a Surge `.sgmodule`, Loon `.plugin`, Quantumult X, or Stash module into
+    /// `<VELA_HOME>/mitm/` and registers it for automatic Concord injection.
+    pub fn import_route_module(
+        &self,
+        name: String,
+        source: Option<String>,
+        content: String,
+    ) -> Result<RouteModule, VelaError> {
+        if content.trim().is_empty() {
+            return Err(invalid("module content is empty"));
+        }
+        let mut parsed_name = String::new();
+        let mut parsed_desc = String::new();
+        for line in content.lines().take(32) {
+            let trimmed = line.trim();
+            if let Some(val) = trimmed.strip_prefix("#!name=") {
+                parsed_name = val.trim().to_owned();
+            } else if let Some(val) = trimmed.strip_prefix("#!desc=") {
+                parsed_desc = val.trim().to_owned();
+            }
+        }
+        let format = RouteModuleFormat::detect(source.as_deref().unwrap_or(&name), &content);
+        let id = Uuid::new_v4().to_string();
+        let file_name = format!("{id}.{}", format.extension());
+        let mitm_dir = self.root.join("mitm");
+        ensure_destination(&mitm_dir)?;
+        fs::create_dir_all(&mitm_dir).map_err(io)?;
+        write_atomic(&mitm_dir.join(&file_name), content.as_bytes())?;
+
+        let final_name = if !name.trim().is_empty() {
+            name.trim().to_owned()
+        } else if !parsed_name.is_empty() {
+            parsed_name
+        } else {
+            format!("{} Module", format.label())
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let module = RouteModule {
+            id,
+            name: final_name,
+            description: parsed_desc,
+            format,
+            source,
+            file_name,
+            enabled: true,
+            updated_at: now,
+        };
+        let mut modules = self.route_modules();
+        modules.push(module.clone());
+        self.save_route_modules(&modules)?;
+        Ok(module)
+    }
+
+    pub fn toggle_route_module(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<Vec<RouteModule>, VelaError> {
+        let mut modules = self.route_modules();
+        let entry = modules
+            .iter_mut()
+            .find(|m| m.id == id)
+            .ok_or_else(|| invalid("unknown route module"))?;
+        entry.enabled = enabled;
+        self.save_route_modules(&modules)?;
+        Ok(modules)
+    }
+
+    pub fn remove_route_module(&self, id: &str) -> Result<Vec<RouteModule>, VelaError> {
+        let mut modules = self.route_modules();
+        let Some(pos) = modules.iter().position(|m| m.id == id) else {
+            return Err(invalid("unknown route module"));
+        };
+        let removed = modules.remove(pos);
+        let file_path = self.root.join("mitm").join(&removed.file_name);
+        if file_path.is_file() {
+            let _ = fs::remove_file(file_path);
+        }
+        self.save_route_modules(&modules)?;
+        Ok(modules)
+    }
+
+    fn inject_route_modules(&self, mut value: Value) -> Value {
+        let enabled: Vec<RouteModule> = self
+            .route_modules()
+            .into_iter()
+            .filter(|m| m.enabled && self.root.join("mitm").join(&m.file_name).is_file())
+            .collect();
+        if enabled.is_empty() {
+            return value;
+        }
+        let Some(root) = value.as_object_mut() else {
+            return value;
+        };
+        let mitm = root.entry("mitm").or_insert_with(|| serde_json::json!({}));
+        if let Some(mitm_map) = mitm.as_object_mut() {
+            mitm_map.insert("enable".into(), Value::Bool(true));
+            let list = mitm_map
+                .entry("modules")
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Some(arr) = list.as_array_mut() {
+                for module in enabled {
+                    let already = arr.iter().any(|item| {
+                        item.get("name").and_then(Value::as_str) == Some(module.name.as_str())
+                    });
+                    if !already {
+                        arr.push(serde_json::json!({
+                            "name": module.name,
+                            "path": module.file_name,
+                            "enabled": true,
+                        }));
+                    }
+                }
+            }
+        }
+        value
     }
     pub fn proxy_journal(&self) -> Result<Option<Vec<u8>>, VelaError> {
         match fs::read(self.root.join("proxy-ownership.json")) {
@@ -579,18 +684,14 @@ impl ProfileRepository {
     pub fn effective(&self, id: &str, injections: Value) -> Result<String, VelaError> {
         let name = self.profile_name(id)?;
         let documents = self.documents(id, None)?;
-        encode_yaml(&compose_documents(
-            &name,
-            &documents,
-            injections,
-            &mut Vec::new(),
-        )?)
+        let composed = compose_documents(&name, &documents, injections, &mut Vec::new())?;
+        encode_yaml(&self.inject_route_modules(composed))
     }
     pub fn export_effective(&self, id: &str) -> Result<String, VelaError> {
         let name = self.profile_name(id)?;
         let documents = self.documents(id, None)?;
         let value = compose_documents(&name, &documents, serde_json::json!({}), &mut Vec::new())?;
-        crate::effective_preview(value)
+        crate::effective_preview(self.inject_route_modules(value))
     }
     pub fn effective_without_profile_overrides(
         &self,
@@ -601,12 +702,8 @@ impl ProfileRepository {
         let mut documents = self.documents(id, None)?;
         documents.profile_merge.clear();
         documents.profile_script.clear();
-        encode_yaml(&compose_documents(
-            &name,
-            &documents,
-            injections,
-            &mut Vec::new(),
-        )?)
+        let composed = compose_documents(&name, &documents, injections, &mut Vec::new())?;
+        encode_yaml(&self.inject_route_modules(composed))
     }
     pub fn reset_profile_overrides(&self, id: &str) -> Result<(), VelaError> {
         self.profile_name(id)?;
@@ -626,12 +723,8 @@ impl ProfileRepository {
     ) -> Result<String, VelaError> {
         let name = self.profile_name(id)?;
         let documents = self.documents(id, Some(base))?;
-        encode_yaml(&compose_documents(
-            &name,
-            &documents,
-            injections,
-            &mut Vec::new(),
-        )?)
+        let composed = compose_documents(&name, &documents, injections, &mut Vec::new())?;
+        encode_yaml(&self.inject_route_modules(composed))
     }
     fn profile_name(&self, id: &str) -> Result<String, VelaError> {
         self.index()?
@@ -939,6 +1032,53 @@ mod tests {
         fs::write(backup, serde_json::to_vec(&index)?)?;
         assert!(repository.recover_index().is_err());
         assert_eq!(fs::read(&path)?, b"incomplete json");
+        Ok(())
+    }
+
+    #[test]
+    fn route_modules_import_toggle_inject_and_remove() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let repository = ProfileRepository::open(dir.path().join("vela"))?;
+        let id = repository.import(
+            "Base".into(),
+            "builtin".into(),
+            DownloadedProfile {
+                yaml: DIRECT_PROFILE.into(),
+                subscription: None,
+            },
+        )?;
+        repository.select(&id)?;
+        let module = repository.import_route_module(
+            String::new(),
+            Some("https://example.com/adblock.sgmodule".into()),
+            "#!name=AdGuard Rules\n#!desc=Blocks ads via Surge module\n\n[Rule]\nDOMAIN-SUFFIX,ads.test,REJECT\n".into(),
+        )?;
+        assert_eq!(module.name, "AdGuard Rules");
+        assert_eq!(module.description, "Blocks ads via Surge module");
+        assert_eq!(module.format, vela_domain::RouteModuleFormat::Sgmodule);
+        assert!(module.enabled);
+        let stored_path = repository.root.join("mitm").join(&module.file_name);
+        assert!(stored_path.is_file());
+
+        let effective = repository.effective(&id, json!({}))?;
+        let decoded = crate::decode_yaml(&effective)?;
+        assert_eq!(decoded["mitm"]["enable"], json!(true));
+        let modules = decoded["mitm"]["modules"]
+            .as_array()
+            .ok_or("missing mitm.modules")?;
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0]["name"], json!("AdGuard Rules"));
+        assert_eq!(modules[0]["enabled"], json!(true));
+
+        let updated = repository.toggle_route_module(&module.id, false)?;
+        assert!(!updated[0].enabled);
+        let effective_off = repository.effective(&id, json!({}))?;
+        let decoded_off = crate::decode_yaml(&effective_off)?;
+        assert!(decoded_off.get("mitm").is_none());
+
+        let remaining = repository.remove_route_module(&module.id)?;
+        assert!(remaining.is_empty());
+        assert!(!stored_path.exists());
         Ok(())
     }
 }

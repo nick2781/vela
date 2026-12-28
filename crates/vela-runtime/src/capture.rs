@@ -3312,7 +3312,7 @@ fn parse_lsof_client_process(output: &str) -> Option<String> {
             continue;
         }
         let lower = name.to_ascii_lowercase();
-        if lower == "vela" || lower == "vela-cli" || lower == "mihomo" {
+        if lower == "vela" || lower == "vela-cli" || lower == "concord" || lower == "mihomo" {
             continue;
         }
         return Some(name);

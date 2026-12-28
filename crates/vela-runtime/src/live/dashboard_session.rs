@@ -11,7 +11,7 @@ use std::{
 use tokio::sync::mpsc;
 use vela_config::{ProfileRepository, data_directory, write_atomic};
 use vela_domain::*;
-use vela_mihomo::{ControllerEndpoint, MihomoClient, StreamKind};
+use vela_engine::{ControllerEndpoint, EngineClient, StreamKind};
 
 const SESSION_FILE: &str = "dashboard-session.json";
 const FOCUS_FILE: &str = "dashboard-focus.txt";
@@ -197,12 +197,12 @@ pub(crate) async fn run_dashboard_client(
     let aggregator = tokio::spawn(aggregate(events, tx.clone(), initial_secret, None));
 
     let mut active_key: Option<(String, String)> = None;
-    let mut client: Option<MihomoClient> = None;
+    let mut client: Option<EngineClient> = None;
     let mut streams: Vec<tokio::task::JoinHandle<()>> = Vec::new();
 
     let attach_session = |session: Option<DashboardSession>,
                           active_key: &mut Option<(String, String)>,
-                          client: &mut Option<MihomoClient>,
+                          client: &mut Option<EngineClient>,
                           streams: &mut Vec<tokio::task::JoinHandle<()>>,
                           settings: &mut SettingsSnapshot| {
         match session {
@@ -215,7 +215,7 @@ pub(crate) async fn run_dashboard_client(
                         task.abort();
                     }
                     if let Ok(endpoint) = ControllerEndpoint::parse(&session.endpoint)
-                        && let Ok(next_client) = MihomoClient::new(
+                        && let Ok(next_client) = EngineClient::new(
                             endpoint,
                             (!session.secret.is_empty()).then_some(session.secret.as_str()),
                         )

@@ -39,10 +39,10 @@ struct Cli {
     /// Launch only the standalone Vela Dashboard companion app.
     #[arg(long, hide = true)]
     dashboard: bool,
-    /// External Mihomo controller (Phase 1 transport).
+    /// External Concord controller URL.
     #[arg(long)]
     controller: Option<String>,
-    /// Start and own this Mihomo executable, in Vela's isolated directory.
+    /// Start and own this Concord executable, in Vela's isolated directory.
     #[arg(long, conflicts_with_all = ["controller", "mock"])]
     core: Option<std::path::PathBuf>,
     /// Use the Alpha core path for the managed backend.

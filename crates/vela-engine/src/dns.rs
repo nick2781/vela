@@ -1,9 +1,9 @@
-use crate::MihomoClient;
+use crate::EngineClient;
 use hyper::Method;
 use std::net::IpAddr;
 use vela_domain::{DnsRecordType, DnsResponse, ResolverCache, VelaError};
 
-impl MihomoClient {
+impl EngineClient {
     pub async fn query_dns(
         &self,
         name: &str,
