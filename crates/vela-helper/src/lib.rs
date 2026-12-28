@@ -5,7 +5,17 @@ use sha2::{Digest as _, Sha256};
 use std::{fs, net::SocketAddr, path::Path};
 
 pub const HELPER_ID: &str = "dev.vela.helper";
-pub const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Independent IPC & daemon protocol version. Bump ONLY when `vela-helper` behavior or IPC changes
+/// incompatibly — not on normal Vela app releases — so routine app updates never re-prompt for
+/// macOS administrator privileges unless the helper protocol or bundled Concord binary changes.
+pub const HELPER_PROTOCOL_VERSION: &str = "1";
+pub const HELPER_VERSION: &str = HELPER_PROTOCOL_VERSION;
+
+/// Returns whether an already-installed `dev.vela.helper` version is compatible with the current
+/// protocol. Versions `2.0.0` and `2.0.1` shipped protocol `1` prior to version decoupling.
+pub fn is_compatible_helper_version(installed: Option<&str>) -> bool {
+    matches!(installed, Some(HELPER_PROTOCOL_VERSION | "2.0.0" | "2.0.1"))
+}
 pub const HELPER_SOCKET_PATH: &str = "/var/run/vela-helper.sock";
 pub const HELPER_BIN_PATH: &str = "/Library/PrivilegedHelperTools/dev.vela.helper";
 pub const HELPER_PLIST_PATH: &str = "/Library/LaunchDaemons/dev.vela.helper.plist";
@@ -129,5 +139,15 @@ mod tests {
         assert!(validate_session_token("0123456789abcdef0123456789abcdef").is_ok());
         assert!(validate_session_token("short").is_err());
         assert!(validate_session_token("contains spaces and $bad chars!!").is_err());
+    }
+
+    #[test]
+    fn accepts_current_protocol_and_legacy_2_0_helper_versions() {
+        assert!(is_compatible_helper_version(Some(HELPER_PROTOCOL_VERSION)));
+        assert!(is_compatible_helper_version(Some("2.0.0")));
+        assert!(is_compatible_helper_version(Some("2.0.1")));
+        assert!(!is_compatible_helper_version(None));
+        assert!(!is_compatible_helper_version(Some("0")));
+        assert!(!is_compatible_helper_version(Some("99")));
     }
 }

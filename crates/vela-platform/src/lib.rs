@@ -15,6 +15,9 @@ mod macos_application;
 #[allow(unsafe_code)]
 mod macos_icons;
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos_notifications;
+#[cfg(target_os = "macos")]
 pub use login_item::{login_item_status, open_login_items_settings, set_login_item};
 #[cfg(target_os = "macos")]
 pub use macos_application::{
@@ -66,25 +69,10 @@ pub fn has_ipv6_connectivity() -> bool {
 
 /// Posts a native desktop notification banner without blocking the caller.
 ///
-/// Uses `/usr/bin/osascript` with explicit `argv` parameter passing on macOS so it works reliably
-/// both inside signed/ad-hoc `.app` bundles and standalone development binaries with zero unsafe FFI.
+/// Uses `UNUserNotificationCenter` inside bundled `Vela.app` so macOS displays Vela's app icon,
+/// falling back to `/usr/bin/osascript` for unbundled development binaries.
 #[cfg(target_os = "macos")]
-pub fn send_system_notification(title: &str, subtitle: &str, body: &str) {
-    let title = title.to_owned();
-    let subtitle = subtitle.to_owned();
-    let body = body.to_owned();
-    let _ = std::thread::Builder::new()
-        .name("vela-os-notify".into())
-        .spawn(move || {
-            let script = "on run argv\ndisplay notification (item 3 of argv) with title (item 1 of argv) subtitle (item 2 of argv)\nend run";
-            let _ = std::process::Command::new("/usr/bin/osascript")
-                .args(["-e", script, "--", &title, &subtitle, &body])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        });
-}
+pub use macos_notifications::send_system_notification;
 
 #[cfg(not(target_os = "macos"))]
 pub fn send_system_notification(_: &str, _: &str, _: &str) {}

@@ -192,7 +192,7 @@ pub async fn inspect(core_override: Option<PathBuf>) -> EnhancedServiceInfo {
         (Some(_), None) => true,
         (None, _) => false,
     };
-    let version_outdated = status.version.as_deref() != Some(HELPER_VERSION);
+    let version_outdated = !vela_helper::is_compatible_helper_version(status.version.as_deref());
     let state = if version_outdated || !core_ready {
         EnhancedServiceState::NeedsUpdate
     } else {

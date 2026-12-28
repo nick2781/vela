@@ -2,6 +2,11 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [2.0.2] - 2026-12-28
+### Fixed
+- **No More Password Prompts on Routine App Updates for TUN Mode**: Decoupled `dev.vela.helper` from the app's release version into an independent `HELPER_PROTOCOL_VERSION` (`"1"`, backward-compatible with already-installed `2.0.0` / `2.0.1` helpers), so upgrading Vela no longer prompts for macOS administrator privileges unless the helper protocol or bundled `concord` binary actually changes.
+- **Native macOS Notification Banners with Vela App Icon**: Replaced `/usr/bin/osascript` notifications in bundled `Vela.app` with native `UserNotifications.framework` (`UNUserNotificationCenter`) so update notifications show Vela's own app icon instead of the Script Editor scroll icon.
+
 ## [2.0.1] - 2026-12-28
 ### Changed
 - **Quieter Profile Compatibility Warnings**: Benign legacy Clash/Mihomo key notices (`unsupported_key` / `unknown_key`, such as `tun.dns-mode`) are now logged cleanly instead of triggering the top amber warning banner on every startup, reserving the banner for actionable issues such as quarantined broken proxy nodes (`proxy_quarantined`).
