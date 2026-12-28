@@ -2,6 +2,11 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [2.0.1] - 2026-12-28
+### Changed
+- **Quieter Profile Compatibility Warnings**: Benign legacy Clash/Mihomo key notices (`unsupported_key` / `unknown_key`, such as `tun.dns-mode`) are now logged cleanly instead of triggering the top amber warning banner on every startup, reserving the banner for actionable issues such as quarantined broken proxy nodes (`proxy_quarantined`).
+- **Clearer Warning Context**: Warning banner entries now fall back to the config field `path` prefix when `subject_name` is absent so every surfaced warning identifies its exact source.
+
 ## [2.0.0] - 2026-12-28
 ### Breaking Changes
 - **Switched Routing Core to Bundled Pure-Rust `concord` (`v0.1.1+3`)**:

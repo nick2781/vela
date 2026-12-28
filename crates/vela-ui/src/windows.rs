@@ -1412,11 +1412,17 @@ impl Render for PageView {
                 .iter()
                 .take(3)
                 .map(|w| {
-                    let label = if let Some(subj) = &w.subject_name {
-                        if w.message.starts_with(subj) {
+                    let prefix = w
+                        .subject_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| (!w.path.trim().is_empty()).then_some(w.path.trim()));
+                    let label = if let Some(prefix) = prefix {
+                        if w.message.starts_with(prefix) {
                             w.message.clone()
                         } else {
-                            format!("{subj}: {}", w.message)
+                            format!("{prefix}: {}", w.message)
                         }
                     } else {
                         w.message.clone()

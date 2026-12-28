@@ -8263,7 +8263,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vela-app"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -8282,7 +8282,7 @@ dependencies = [
 
 [[package]]
 name = "vela-cli"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -8299,7 +8299,7 @@ dependencies = [
 
 [[package]]
 name = "vela-config"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "boa_engine",
  "reqwest",
@@ -8314,7 +8314,7 @@ dependencies = [
 
 [[package]]
 name = "vela-domain"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "base64 0.22.1",
  "hex",
@@ -8327,7 +8327,7 @@ dependencies = [
 
 [[package]]
 name = "vela-engine"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "axum",
  "bytes",
@@ -8348,7 +8348,7 @@ dependencies = [
 
 [[package]]
 name = "vela-helper"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -8358,7 +8358,7 @@ dependencies = [
 
 [[package]]
 name = "vela-platform"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "block2 0.6.2",
  "image",
@@ -8374,7 +8374,7 @@ dependencies = [
 
 [[package]]
 name = "vela-plugin"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -8393,7 +8393,7 @@ dependencies = [
 
 [[package]]
 name = "vela-runtime"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -8432,13 +8432,14 @@ dependencies = [
 
 [[package]]
 name = "vela-service"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tracing",
  "uuid",
  "vela-domain",
  "vela-helper",
@@ -8446,7 +8447,7 @@ dependencies = [
 
 [[package]]
 name = "vela-ui"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "gpui-kit",
  "vela-domain",

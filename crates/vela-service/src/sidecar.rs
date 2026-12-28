@@ -127,28 +127,7 @@ pub async fn validate(executable: &Path, candidate: &Path) -> Result<Vec<CoreWar
     let parsed = serde_json::from_str::<ConcordCheckOutput>(stdout_str.trim()).ok();
 
     if output.status.success() {
-        let warnings = parsed
-            .map(|out| {
-                out.warnings
-                    .into_iter()
-                    .filter(|w| w.level.eq_ignore_ascii_case("warning") || w.level.is_empty())
-                    .map(|w| CoreWarning {
-                        level: if w.level.is_empty() {
-                            "warning".into()
-                        } else {
-                            w.level
-                        },
-                        code: w.code,
-                        path: w.path,
-                        message: w.message,
-                        subject_name: w
-                            .subject
-                            .map(|s| s.name)
-                            .filter(|name| !name.trim().is_empty()),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let warnings = parsed.map(extract_actionable_warnings).unwrap_or_default();
         Ok(warnings)
     } else {
         let detail = parsed
@@ -162,6 +141,40 @@ pub async fn validate(executable: &Path, candidate: &Path) -> Result<Vec<CoreWar
             None => "Concord rejected the candidate; running configuration retained".into(),
         }))
     }
+}
+
+fn extract_actionable_warnings(out: ConcordCheckOutput) -> Vec<CoreWarning> {
+    out.warnings
+        .into_iter()
+        .filter_map(|w| {
+            let is_warning = w.level.eq_ignore_ascii_case("warning") || w.level.is_empty();
+            let is_compat_key = matches!(w.code.as_str(), "unsupported_key" | "unknown_key");
+            if !is_warning || is_compat_key {
+                tracing::info!(
+                    level = %w.level,
+                    code = %w.code,
+                    path = %w.path,
+                    message = %w.message,
+                    "ignoring non-fatal Concord compatibility notice"
+                );
+                return None;
+            }
+            Some(CoreWarning {
+                level: if w.level.is_empty() {
+                    "warning".into()
+                } else {
+                    w.level
+                },
+                code: w.code,
+                path: w.path,
+                message: w.message,
+                subject_name: w
+                    .subject
+                    .map(|s| s.name)
+                    .filter(|name| !name.trim().is_empty()),
+            })
+        })
+        .collect()
 }
 
 fn extract_validation_reason(stderr: &[u8], stdout: &[u8]) -> Option<String> {
@@ -335,14 +348,16 @@ mod tests {
 
     #[test]
     fn parses_concord_structured_warnings_json() -> Result<(), Box<dyn std::error::Error>> {
-        let json = r#"{"warnings":[{"level":"warning","code":"proxy_quarantined","path":"proxies.BAD","message":"BAD: unknown proxy type","subject":{"kind":"node","name":"BAD"}}]}"#;
+        let json = r#"{"warnings":[
+            {"level":"warning","code":"unsupported_key","path":"tun.dns-mode","message":"key is not supported by this core and is ignored, so the TUN takes over the system's DNS all the same"},
+            {"level":"info","code":"unknown_key","path":"tun.auto-dns","message":"unknown key"},
+            {"level":"warning","code":"proxy_quarantined","path":"proxies.BAD","message":"BAD: unknown proxy type","subject":{"kind":"node","name":"BAD"}}
+        ]}"#;
         let parsed: ConcordCheckOutput = serde_json::from_str(json)?;
-        assert_eq!(parsed.warnings.len(), 1);
-        assert_eq!(parsed.warnings[0].code, "proxy_quarantined");
-        assert_eq!(
-            parsed.warnings[0].subject.as_ref().map(|s| s.name.as_str()),
-            Some("BAD")
-        );
+        let actionable = extract_actionable_warnings(parsed);
+        assert_eq!(actionable.len(), 1);
+        assert_eq!(actionable[0].code, "proxy_quarantined");
+        assert_eq!(actionable[0].subject_name.as_deref(), Some("BAD"));
         Ok(())
     }
 

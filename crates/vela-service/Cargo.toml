@@ -14,6 +14,7 @@ vela-domain.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tracing.workspace = true
 sha2 = "0.10"
 
 [target.'cfg(target_os = "macos")'.dependencies]
