@@ -34,7 +34,7 @@ pub use palette::install_shortcuts;
 use crate::{
     i18n::{Locale, Text, t},
     stores::AppStores,
-    tokens::{height, radius, text},
+    tokens::{height, radius, text, typography},
 };
 use appearance::{
     DragBar, control, process_icon, segment_control, segment_group, segment_tab, sidebar_control,
@@ -290,7 +290,14 @@ fn mode_short_label(mode: OutboundMode) -> Text {
     }
 }
 
-fn toolbar_pill(id: &'static str, enabled: bool, disabled: bool, cx: &App) -> Button {
+fn toolbar_pill(
+    id: &'static str,
+    enabled: bool,
+    disabled: bool,
+    locale: Locale,
+    cx: &App,
+) -> Button {
+    let typo = typography(locale);
     let theme = cx.theme();
     let tokens = &theme.tokens;
     let (base, hover, pressed, border, foreground) = if enabled {
@@ -311,10 +318,10 @@ fn toolbar_pill(id: &'static str, enabled: bool, disabled: bool, cx: &App) -> Bu
         )
     };
     let mut btn = Button::new(id)
-        .small()
-        .h(px(28.))
+        .xsmall()
+        .h(height::TOOLBAR_PILL)
         .px_2p5()
-        .text_size(text::CAPTION)
+        .text_size(typo.caption)
         .font_weight(FontWeight::MEDIUM)
         .rounded(radius::CONTROL)
         .custom(
@@ -349,8 +356,10 @@ fn status_pill(
     label: &'static str,
     enabled: bool,
     disabled: bool,
+    locale: Locale,
     cx: &App,
 ) -> Button {
+    let typo = typography(locale);
     let theme = cx.theme();
     let dot_color = if enabled {
         theme.success
@@ -362,7 +371,7 @@ fn status_pill(
     } else {
         dot_color
     };
-    toolbar_pill(id, enabled, disabled, cx)
+    toolbar_pill(id, enabled, disabled, locale, cx)
         .accessibility_label(label)
         .toggled(enabled)
         .child(
@@ -373,7 +382,7 @@ fn status_pill(
                 .when(enabled, |d| d.bg(dot_color))
                 .when(!enabled, |d| d.border_1().border_color(dot_color)),
         )
-        .child(label)
+        .child(div().text_size(typo.caption).child(label))
 }
 
 fn bytes(value: u64) -> String {
@@ -697,12 +706,13 @@ impl Render for MainWindow {
                     )
                 }
             } else {
+                let typo = typography(locale);
                 sidebar.child(
                     div()
                         .px_3()
                         .pt(px(if first { 2. } else { 8. }))
                         .pb(px(2.))
-                        .text_size(text::CAPTION)
+                        .text_size(typo.badge)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(cx.theme().muted_foreground.opacity(0.8))
                         .child(t(locale, section).to_uppercase()),
@@ -710,6 +720,7 @@ impl Render for MainWindow {
             }
         };
 
+        let typo = typography(locale);
         let mut dashboard = Button::new("dashboard")
             .custom(sidebar_control(cx, false))
             .h(if self.collapsed {
@@ -718,7 +729,7 @@ impl Render for MainWindow {
                 height::NAV_ITEM
             })
             .rounded(radius::PANEL)
-            .text_size(text::BODY)
+            .text_size(typo.body)
             .w_full()
             .tooltip(t(locale, Text::Dashboard))
             .on_click(|_, _, cx| open_dashboard(cx));
@@ -728,8 +739,16 @@ impl Render for MainWindow {
                 .child(Icon::new(IconName::Gauge).size(px(20.)));
         } else {
             dashboard = dashboard
+                .accessibility_label(t(locale, Text::Dashboard))
                 .icon(IconName::Gauge)
-                .label(t(locale, Text::Dashboard))
+                .child(
+                    div()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .text_size(typo.body)
+                        .child(t(locale, Text::Dashboard)),
+                )
                 .child(div().flex_1())
                 .child(
                     div()
@@ -794,7 +813,7 @@ impl Render for MainWindow {
                 })
                 .w_full()
                 .rounded(radius::PANEL)
-                .text_size(text::BODY)
+                .text_size(typo.body)
                 .selected(selected)
                 .tooltip(tooltip_text);
             if self.collapsed {
@@ -807,8 +826,16 @@ impl Render for MainWindow {
                 );
             } else {
                 button = button
+                    .accessibility_label(t(locale, page.label()))
                     .icon(page.icon())
-                    .label(t(locale, page.label()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(typo.body)
+                            .child(t(locale, page.label())),
+                    )
                     .child(div().flex_1())
                     .font_weight(if selected {
                         FontWeight::SEMIBOLD
@@ -981,6 +1008,7 @@ impl Header {
 impl Render for Header {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.stores.locale(cx);
+        let typo = typography(locale);
         let settings = self.stores.settings.read(cx).snapshot.clone();
         let profiles = self.stores.profiles.read(cx).0.clone();
         let profile = profiles
@@ -991,16 +1019,17 @@ impl Render for Header {
             .unwrap_or_else(|| t(locale, Text::NoProfile).into());
         let profile_stores = self.stores.clone();
         let profile_menu = Button::new("profile-switcher")
-            .small()
+            .xsmall()
             .ghost()
-            .h(px(28.))
+            .h(height::TOOLBAR_PILL)
+            .px_2()
             .rounded(radius::CONTROL)
-            .text_size(text::CAPTION)
+            .text_size(typo.caption)
             .font_weight(FontWeight::MEDIUM)
             .max_w(px(200.))
             .overflow_hidden()
             .icon(IconName::FileSliders)
-            .label(profile)
+            .child(div().text_size(typo.caption).truncate().child(profile))
             .child(Icon::new(IconName::ChevronDown).xsmall())
             .disabled(settings.busy || profiles.profiles.is_empty())
             .dropdown_menu(move |menu, _, _| {
@@ -1021,79 +1050,56 @@ impl Render for Header {
         let current_mode = settings.mode;
         let mode_disabled = !settings.connected || settings.busy;
         let theme = cx.theme();
-        let mut mode_switcher = row()
-            .h(px(28.))
-            .p(px(2.))
-            .gap(px(2.))
-            .rounded(radius::PANEL)
-            .bg(theme.tab_bar_segmented)
-            .border_1()
-            .border_color(theme.border);
-        for (index, mode) in [
-            OutboundMode::Rule,
-            OutboundMode::Global,
-            OutboundMode::Direct,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let selected = mode == current_mode;
-            let dot_color = match mode {
-                OutboundMode::Rule => theme.chart_1,
-                OutboundMode::Global => theme.chart_2,
-                OutboundMode::Direct => theme.chart_3,
-            };
-            let stores = self.stores.clone();
-            let variant = ButtonCustomVariant::new(cx)
-                .color(if selected {
-                    theme.group_box
-                } else {
-                    theme.transparent
-                })
-                .foreground(if selected {
-                    theme.foreground
-                } else {
-                    theme.muted_foreground
-                })
-                .hover_foreground(theme.foreground)
-                .hover(if selected {
-                    theme.group_box
-                } else {
-                    theme.list_hover
-                })
-                .active(theme.group_box);
-            mode_switcher = mode_switcher.child(
-                Button::new(("outbound-mode-seg", index))
-                    .small()
-                    .h(px(22.))
-                    .px_2()
-                    .rounded(radius::CONTROL)
-                    .text_size(text::CAPTION)
-                    .font_weight(if selected {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .custom(variant)
-                    .selected(selected)
-                    .disabled(mode_disabled)
-                    .when(selected, |btn| {
-                        btn.shadow_xs().child(
-                            div()
-                                .size(px(5.5))
-                                .rounded_full()
-                                .bg(if mode_disabled {
-                                    dot_color.opacity(0.55)
-                                } else {
-                                    dot_color
-                                })
-                                .flex_none(),
+        let active_dot_color = match current_mode {
+            OutboundMode::Rule => theme.chart_1,
+            OutboundMode::Global => theme.chart_4,
+            OutboundMode::Direct => theme.success,
+        };
+        let mode_stores = self.stores.clone();
+        let mode_switcher =
+            toolbar_pill("outbound-mode-switcher", false, mode_disabled, locale, cx)
+                .accessibility_label(t(locale, mode_short_label(current_mode)))
+                .child(
+                    div()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(if mode_disabled {
+                            active_dot_color.opacity(0.45)
+                        } else {
+                            active_dot_color
+                        })
+                        .flex_none(),
+                )
+                .child(
+                    div()
+                        .text_size(typo.caption)
+                        .child(t(locale, mode_short_label(current_mode))),
+                )
+                .child(
+                    Icon::new(IconName::ChevronDown)
+                        .xsmall()
+                        .text_color(theme.muted_foreground),
+                )
+                .dropdown_menu(move |menu, _, _| {
+                    [
+                        OutboundMode::Rule,
+                        OutboundMode::Global,
+                        OutboundMode::Direct,
+                    ]
+                    .into_iter()
+                    .fold(menu, |menu, mode| {
+                        let stores = mode_stores.clone();
+                        let selected = mode == current_mode;
+                        menu.item(
+                            PopupMenuItem::new(t(locale, mode_short_label(mode)))
+                                .checked(selected)
+                                .disabled(selected)
+                                .on_click(move |_, _, cx| {
+                                    stores.send(AppCommand::SetMode(mode), cx)
+                                }),
                         )
                     })
-                    .child(t(locale, mode_short_label(mode)))
-                    .on_click(move |_, _, cx| stores.send(AppCommand::SetMode(mode), cx)),
-            );
-        }
+                });
         let system_proxy = settings.system_proxy;
         let sysproxy_disabled = settings.busy || (!settings.connected && !system_proxy);
         let tun = settings.tun;
@@ -1155,6 +1161,7 @@ impl Render for Header {
                     t(locale, Text::SystemProxy),
                     system_proxy,
                     sysproxy_disabled,
+                    locale,
                     cx,
                 )
                 .on_click(move |_, _, cx| {
@@ -1162,8 +1169,15 @@ impl Render for Header {
                 }),
             )
             .child(
-                status_pill("tun", t(locale, Text::Tun), tun, !can_toggle_tun, cx)
-                    .on_click(move |_, _, cx| tun_stores.send(AppCommand::SetTun(!tun), cx)),
+                status_pill(
+                    "tun",
+                    t(locale, Text::Tun),
+                    tun,
+                    !can_toggle_tun,
+                    locale,
+                    cx,
+                )
+                .on_click(move |_, _, cx| tun_stores.send(AppCommand::SetTun(!tun), cx)),
             )
             .child(
                 status_pill(
@@ -1171,6 +1185,7 @@ impl Render for Header {
                     t(locale, Text::CaptureProxy),
                     capture_enabled,
                     false,
+                    locale,
                     cx,
                 )
                 .on_click(move |_, _, cx| {
@@ -1394,7 +1409,7 @@ impl Render for PageView {
                     )
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(crate::tokens::text::BODY)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(cx.theme().foreground)
                             .child(t(locale, Text::Waiting)),
@@ -1431,7 +1446,7 @@ impl Render for PageView {
                         .text_size(text::BADGE)
                         .text_color(cx.theme().muted_foreground)
                         .truncate()
-                        .child(label)
+                        .child(div().text_size(text::BADGE).child(label))
                         .into_any_element()
                 })
                 .collect();
@@ -1642,7 +1657,7 @@ impl Render for PageView {
                                 .child(
                                     Button::new(("profile-edit", index))
                                         .ghost()
-                                        .text_size(px(15.))
+                                        .text_size(crate::tokens::text::SECTION)
                                         .font_weight(FontWeight::MEDIUM)
                                         .overflow_hidden()
                                         .icon(IconName::FileText)
@@ -1695,13 +1710,16 @@ impl Render for PageView {
                         );
                     profile_card = profile_card.child(
                         muted(profile.source.clone(), cx)
-                            .text_size(px(13.5))
+                            .text_size(crate::tokens::text::COMPACT)
                             .truncate(),
                     );
                     if let Some(usage) = &profile.subscription {
                         profile_card = profile_card.child(
                             row()
-                                .child(muted(t(locale, Text::Usage), cx).text_size(px(13.5)))
+                                .child(
+                                    muted(t(locale, Text::Usage), cx)
+                                        .text_size(crate::tokens::text::COMPACT),
+                                )
                                 .child(
                                     data_text(
                                         format!(
@@ -1711,7 +1729,7 @@ impl Render for PageView {
                                         ),
                                         cx,
                                     )
-                                    .text_size(px(14.)),
+                                    .text_size(crate::tokens::text::BODY),
                                 ),
                         );
                     }
@@ -2032,7 +2050,7 @@ impl Render for PageView {
                                                         .py(px(0.5))
                                                         .rounded(radius::BADGE)
                                                         .bg(cx.theme().chart_1.opacity(0.16))
-                                                        .text_size(px(10.5))
+                                                        .text_size(crate::tokens::text::MICRO)
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(cx.theme().chart_1)
                                                         .flex_none()
@@ -2272,7 +2290,7 @@ impl Render for PageView {
                                     )
                                     .child(
                                         data_text(state.core_version.clone(), cx)
-                                            .text_sm()
+                                            .text_size(crate::tokens::text::BODY)
                                             .text_color(cx.theme().muted_foreground),
                                     ),
                             )
@@ -2373,7 +2391,7 @@ fn core_channels(stores: &AppStores, state: &SettingsSnapshot, locale: Locale, c
                     div()
                         .flex_1()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_sm()
+                        .text_size(crate::tokens::text::BODY)
                         .child(t(locale, Text::BundledCore)),
                 )
                 .child(
@@ -2397,12 +2415,14 @@ fn core_channels(stores: &AppStores, state: &SettingsSnapshot, locale: Locale, c
                 .child(
                     div()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_sm()
+                        .text_size(crate::tokens::text::BODY)
                         .child(t(locale, Text::CustomCore)),
                 )
-                .child(div().flex_1().min_w_0().children(
-                    custom_name.map(|name| data_text(name, cx).text_size(px(13.)).truncate()),
-                ))
+                .child(div().flex_1().min_w_0().children(custom_name.map(|name| {
+                    data_text(name, cx)
+                        .text_size(crate::tokens::text::COMPACT)
+                        .truncate()
+                })))
                 .child(
                     Button::new("choose-core-executable")
                         .small()

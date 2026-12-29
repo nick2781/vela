@@ -325,7 +325,7 @@ impl RequestsView {
                     },
                     cx,
                 )
-                .text_size(px(13.5))
+                .text_size(crate::tokens::text::COMPACT)
                 .text_color(cx.theme().muted_foreground),
             )
             .child(
@@ -697,7 +697,7 @@ impl Columns {
         .border_b_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().list_head)
-        .text_size(px(13.5))
+        .text_size(crate::tokens::text::COMPACT)
         .text_color(cx.theme().muted_foreground)
         .font_weight(FontWeight::MEDIUM)
     }
@@ -760,7 +760,7 @@ impl Columns {
         .relative()
         .h(px(38.))
         .flex_none()
-        .text_size(px(14.5))
+        .text_size(crate::tokens::text::BODY)
         .bg(background)
         .when(selected, |row| {
             row.child(
@@ -804,11 +804,15 @@ fn detail(label: Text, value: String, locale: Locale, cx: &App) -> Div {
         .overflow_hidden()
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(crate::tokens::text::COMPACT)
                 .text_color(cx.theme().muted_foreground)
                 .child(t(locale, label)),
         )
-        .child(text.text_size(px(14.5)).min_w_0().overflow_hidden())
+        .child(
+            text.text_size(crate::tokens::text::BODY)
+                .min_w_0()
+                .overflow_hidden(),
+        )
 }
 
 fn inspector(
@@ -830,7 +834,7 @@ fn inspector(
         .border_color(cx.theme().border)
         .child(
             div()
-                .text_size(px(14.))
+                .text_size(crate::tokens::text::BODY)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(t(locale, Text::Inspector)),
         )
@@ -945,7 +949,7 @@ fn inspector(
             .flex_none()
             .child(
                 data_text(address, cx)
-                    .text_size(px(15.))
+                    .text_size(crate::tokens::text::SECTION)
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate(),
             )
@@ -954,7 +958,7 @@ fn inspector(
                     .gap_2()
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(crate::tokens::text::COMPACT)
                             .font_weight(FontWeight::MEDIUM)
                             .rounded(px(5.))
                             .px_2()
@@ -978,7 +982,7 @@ fn inspector(
                         } else {
                             format!("{protocol} · {transport}")
                         };
-                        muted(label, cx).text_size(px(13.))
+                        muted(label, cx).text_size(crate::tokens::text::COMPACT)
                     }),
             )
             .child(
@@ -1013,7 +1017,7 @@ fn inspector(
             .when(dashboard, |content| {
                 let mut content = content.child(div().h(px(1.)).bg(cx.theme().border)).child(
                     div()
-                        .text_size(px(14.))
+                        .text_size(crate::tokens::text::BODY)
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(t(locale, Text::SocketDetails)),
                 );

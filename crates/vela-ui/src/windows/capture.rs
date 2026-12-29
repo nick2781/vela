@@ -4513,7 +4513,7 @@ impl CaptureView {
                                                             .gap_1p5()
                                                             .child(
                                                                 data_text(lan_host_display, cx)
-                                                                    .text_size(px(14.))
+                                                                    .text_size(crate::tokens::text::BODY)
                                                                     .font_weight(
                                                                         FontWeight::SEMIBOLD,
                                                                     ),
@@ -4589,7 +4589,7 @@ impl CaptureView {
                                                             .gap_1p5()
                                                             .child(
                                                                 data_text(proxy_url_display, cx)
-                                                                    .text_size(px(13.5))
+                                                                    .text_size(crate::tokens::text::COMPACT)
                                                                     .font_weight(
                                                                         FontWeight::MEDIUM,
                                                                     ),
@@ -4634,7 +4634,7 @@ impl CaptureView {
                                                     .gap_1p5()
                                                     .child(
                                                         data_text(ca_url, cx)
-                                                            .text_size(px(13.5))
+                                                            .text_size(crate::tokens::text::COMPACT)
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .truncate(),
                                                     )
@@ -4741,7 +4741,7 @@ impl CaptureView {
                     .gap_1p5()
                     .rounded(px(6.))
                     .bg(theme.muted)
-                    .child(data_text(host.clone(), cx).text_size(px(13.)))
+                    .child(data_text(host.clone(), cx).text_size(crate::tokens::text::COMPACT))
                     .child(
                         Button::new(("rm-mitm-host", idx))
                             .xsmall()
@@ -4764,7 +4764,7 @@ impl CaptureView {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(15.))
+                    .text_size(crate::tokens::text::SECTION)
                     .child(t(locale, Text::MitmAllowlist)),
             )
             .child(muted(t(locale, Text::MitmAllowlistHint), cx))
@@ -5156,7 +5156,7 @@ impl CaptureView {
                                     ),
                                     cx,
                                 )
-                                .text_size(px(13.5))
+                                .text_size(crate::tokens::text::COMPACT)
                                 .font_weight(FontWeight::MEDIUM)
                                 .truncate(),
                             )
@@ -5347,7 +5347,7 @@ impl CaptureView {
                     })
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .text_size(crate::tokens::text::BODY)
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t(locale, label)),
                     )
@@ -5375,7 +5375,7 @@ impl CaptureView {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(15.))
+                            .text_size(crate::tokens::text::SECTION)
                             .child(t(locale, Text::ThrottleProfile)),
                     )
                     .child(muted(t(locale, Text::ThrottleHint), cx))

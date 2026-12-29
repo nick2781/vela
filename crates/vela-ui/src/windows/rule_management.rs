@@ -236,7 +236,7 @@ impl RulesView {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(15.))
+                    .text_size(crate::tokens::text::SECTION)
                     .child(t(locale, Text::RuleTester)),
             )
             .child(
@@ -301,7 +301,7 @@ fn result_line(label: Text, rule: &Rule, locale: Locale, cx: &App) -> Div {
             row()
                 .flex_wrap()
                 .min_w_0()
-                .text_size(px(14.5))
+                .text_size(crate::tokens::text::BODY)
                 .child(
                     div()
                         .text_color(cx.theme().accent_foreground)
@@ -325,7 +325,7 @@ impl Render for RulesView {
             tabs = tabs.child(
                 Button::new(("rules-tab", i))
                     .small()
-                    .text_size(px(14.))
+                    .text_size(crate::tokens::text::BODY)
                     .label(t(locale, label))
                     .selected(selected)
                     .custom(control(cx, selected, cx.theme().accent_foreground))
@@ -615,9 +615,14 @@ impl Render for RulesView {
                     .bg(tone.opacity(0.10))
                     .border_1()
                     .border_color(tone.opacity(0.24))
-                    .child(div().text_sm().text_color(tone).child(match result {
-                        Ok(message) | Err(message) => message.clone(),
-                    }))
+                    .child(
+                        div()
+                            .text_size(crate::tokens::text::BODY)
+                            .text_color(tone)
+                            .child(match result {
+                                Ok(message) | Err(message) => message.clone(),
+                            }),
+                    )
                     .child(
                         Button::new("dismiss-rule-status")
                             .xsmall()
@@ -653,7 +658,11 @@ fn rule_row(kind: String, target: String, policy: String, header: bool, cx: &App
         .h(px(38.))
         .w_full()
         .px_3()
-        .text_size(px(if header { 13.5 } else { 14.5 }))
+        .text_size(if header {
+            crate::tokens::text::CAPTION
+        } else {
+            crate::tokens::text::BODY
+        })
         .flex_none()
         .child(
             div()
@@ -835,7 +844,7 @@ impl Render for ProvidersView {
                                             ),
                                             cx,
                                         )
-                                        .text_size(px(13.))
+                                        .text_size(crate::tokens::text::COMPACT)
                                         .text_color(cx.theme().muted_foreground)
                                         .truncate(),
                                     );
@@ -904,6 +913,6 @@ fn provider_row() -> Div {
         .h(px(52.))
         .w_full()
         .px_3()
-        .text_size(px(14.5))
+        .text_size(crate::tokens::text::BODY)
         .flex_none()
 }

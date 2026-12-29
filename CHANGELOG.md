@@ -2,6 +2,13 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [2.1.0] - 2026-12-29
+### Changed
+- **Unified Bilingual Typography Token System**: Replaced all 137 stray hardcoded font sizes across `vela-ui` with canonical `tokens::text` & locale-calibrated `tokens::typography(locale)` scales (`SF Pro` vs `PingFang SC` `-0.5px` optical balance, keeping CJK badges `≥ 11.5px`), and fixed `gpui-kit::Button` internal `button_text_size` overrides so top-right toolbar buttons (`11.5px` ZH / `12px` EN) stay visibly refined and smaller than sidebar navigation (`13px` ZH / `13.5px` EN). Locked with an automated boundary check in `scripts/check-boundaries.py`.
+- **Titlebar Vertical Dropdown Mode Switcher & Top-Right Map Color Key**: Converted the top titlebar outbound mode control (`Rule` / `Global` / `Direct`) into a compact dropdown button that opens a vertical selector menu, and moved the Overview map's role color legend (`Direct`, `Rule Exit`, `Relay`) to a vertical card in the top-right corner of the map.
+- **Arc-Avoiding IP & Region Labels**: Upgraded map pill placement to test every Bezier route arc segment with exact slab intersection (`RectF::intersects_segment`) across 24 radial compass candidates, preventing IP/city labels from ever obscuring curved routing arcs (with clean hairline leaders when stepping clear of dense paths).
+- **Overview Visual Polish**: Enhanced the `DIRECT` origin anchor ring, improved Light-mode continent dot contrast, centered role badge typography inside map pills, aligned legend columns & right-aligned connection counts, and localized throughput `下载` / `上传` labels in Chinese.
+
 ## [2.0.5] - 2026-12-29
 ### Changed
 - **True `DIRECT` Origin Probing**: In `Rule` and `Direct` modes, Vela now probes the domestic `DIRECT` origin first (falling back to `ipwho.is` / `ipapi.co` overseas) so users behind corporate overseas gateways see their real physical `DIRECT` origin instead of collapsing onto an overseas gateway coordinate. `Global` mode honestly renders only the single `GLOBAL` exit without fabricating a `Direct → Rules` split comparison.

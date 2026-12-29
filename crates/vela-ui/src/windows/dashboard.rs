@@ -392,7 +392,7 @@ impl DashboardWindow {
             .bg(cx.theme().group_box)
             .child(
                 rank_row(cx)
-                    .text_size(px(13.5))
+                    .text_size(crate::tokens::text::COMPACT)
                     .font_weight(FontWeight::MEDIUM)
                     .bg(cx.theme().list_head)
                     .text_color(cx.theme().muted_foreground)
@@ -440,7 +440,7 @@ impl DashboardWindow {
                                 cx.theme().list_even
                             };
                             rank_row(cx)
-                                .text_size(px(14.5))
+                                .text_size(crate::tokens::text::BODY)
                                 .bg(bg)
                                 .hover(|r| r.bg(cx.theme().list_hover))
                                 .child(
@@ -524,7 +524,7 @@ impl Render for DashboardStatus {
             .flex_1()
             .min_w_0()
             .gap_3()
-            .text_size(px(13.))
+            .text_size(crate::tokens::text::COMPACT)
             .text_color(theme.muted_foreground)
             .child(div().flex_1())
             .child(status_dot(state.connected, cx))
@@ -625,7 +625,7 @@ impl Render for DashboardWindow {
                             .h(px(30.))
                             .px_2p5()
                             .rounded(px(6.))
-                            .text_size(px(14.))
+                            .text_size(crate::tokens::text::BODY)
                             .font_weight(if selected {
                                 FontWeight::SEMIBOLD
                             } else {

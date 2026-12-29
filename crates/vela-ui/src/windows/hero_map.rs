@@ -1,6 +1,6 @@
 use crate::{
     i18n::{Locale, Text, t},
-    tokens::text,
+    tokens::typography,
 };
 use gpui_kit::{component::ActiveTheme, *};
 use std::{
@@ -672,6 +672,49 @@ impl RectF {
             || self.y1 + pad <= other.y0
             || other.y1 + pad <= self.y0)
     }
+
+    /// Exact Liang-Barsky slab test for whether line segment `a..b` touches this rectangle
+    /// inflated by `pad`, preventing map labels from covering curved routing arcs.
+    fn intersects_segment(self, a: (f32, f32), b: (f32, f32), pad: f32) -> bool {
+        let min_x = self.x0 - pad;
+        let max_x = self.x1 + pad;
+        let min_y = self.y0 - pad;
+        let max_y = self.y1 + pad;
+        let dx = b.0 - a.0;
+        let dy = b.1 - a.1;
+        let mut t0 = 0.0_f32;
+        let mut t1 = 1.0_f32;
+        for (p, q) in [
+            (-dx, a.0 - min_x),
+            (dx, max_x - a.0),
+            (-dy, a.1 - min_y),
+            (dy, max_y - a.1),
+        ] {
+            if p.abs() < 1e-6 {
+                if q < 0.0 {
+                    return false;
+                }
+            } else {
+                let r = q / p;
+                if p < 0.0 {
+                    if r > t1 {
+                        return false;
+                    }
+                    t0 = t0.max(r);
+                } else {
+                    if r < t0 {
+                        return false;
+                    }
+                    t1 = t1.min(r);
+                }
+            }
+        }
+        t0 <= t1
+    }
+
+    fn nearest_point(self, pt: (f32, f32)) -> (f32, f32) {
+        (pt.0.clamp(self.x0, self.x1), pt.1.clamp(self.y0, self.y1))
+    }
 }
 
 fn quad_bezier_points(p0: (f32, f32), p1: (f32, f32), steps: usize) -> Vec<(f32, f32)> {
@@ -887,8 +930,9 @@ pub(super) fn render_world_map_canvas(
     let theme = cx.theme();
     let dark = theme.mode.is_dark();
     let is_zh = matches!(locale, Locale::ZhCn);
+    let typo = typography(locale);
     let base_dot_color = theme.foreground;
-    let base_alpha = if dark { 0.24_f32 } else { 0.23_f32 };
+    let base_alpha = if dark { 0.24_f32 } else { 0.28_f32 };
     let origin_color = if active {
         theme.success
     } else {
@@ -900,9 +944,9 @@ pub(super) fn render_world_map_canvas(
         theme.group_box
     };
     let label_bg = if dark {
-        theme.background.opacity(0.90)
+        theme.background.opacity(0.93)
     } else {
-        theme.group_box.opacity(0.96)
+        theme.group_box.opacity(0.97)
     };
     let label_fg = theme.foreground;
     let route_colors: Vec<Hsla> = (0..4).map(|i| route_accent(i, active, cx)).collect();
@@ -1214,6 +1258,7 @@ pub(super) fn render_world_map_canvas(
             }
             let dash_phase = elapsed_secs * 0.55;
             let mut drawn_transit_legs: HashSet<(String, String)> = HashSet::new();
+            let mut arc_segments: Vec<((f32, f32), (f32, f32))> = Vec::new();
             for (route_idx, route) in topology.routes.iter().enumerate() {
                 let color = route_colors[route.color_idx.min(route_colors.len() - 1)];
                 let mut prev_id: Option<String> = origin_pt.map(|_| "__ORIGIN__".to_owned());
@@ -1234,6 +1279,9 @@ pub(super) fn render_world_map_canvas(
                         let dist = (next_pt.0 - p_pt.0).hypot(next_pt.1 - p_pt.1);
                         if dist >= 6.0 {
                             let pts = quad_bezier_points(p_pt, next_pt, 28);
+                            for seg in pts.windows(2) {
+                                arc_segments.push((seg[0], seg[1]));
+                            }
                             if idx < last_idx {
                                 if drawn_transit_legs.insert((p_id.clone(), hop.ip.clone())) {
                                     paint_dashed_arc(
@@ -1339,27 +1387,35 @@ pub(super) fn render_world_map_canvas(
                         .corner_radii(Corners::all(px(core_r))),
                     );
                 } else {
-                    let ring_r = 5.5_f32;
-                    window.paint_quad(
-                        fill(
-                            Bounds {
-                                origin: point(px(opt.0 - ring_r), px(opt.1 - ring_r)),
-                                size: size(px(ring_r * 2.0), px(ring_r * 2.0)),
-                            },
-                            origin_color.opacity(if dark { 0.22 } else { 0.18 }),
-                        )
-                        .corner_radii(Corners::all(px(ring_r))),
+                    paint_circle_ring(
+                        window,
+                        opt.0,
+                        opt.1,
+                        7.5,
+                        1.15,
+                        origin_color.opacity(if dark { 0.52 } else { 0.44 }),
                     );
-                    let dot_r = 2.8_f32;
+                    let dot_r = 3.4_f32;
                     window.paint_quad(
                         fill(
                             Bounds {
                                 origin: point(px(opt.0 - dot_r), px(opt.1 - dot_r)),
                                 size: size(px(dot_r * 2.0), px(dot_r * 2.0)),
                             },
-                            origin_color.opacity(0.92),
+                            origin_color.opacity(0.95),
                         )
                         .corner_radii(Corners::all(px(dot_r))),
+                    );
+                    let core_r = 1.4_f32;
+                    window.paint_quad(
+                        fill(
+                            Bounds {
+                                origin: point(px(opt.0 - core_r), px(opt.1 - core_r)),
+                                size: size(px(core_r * 2.0), px(core_r * 2.0)),
+                            },
+                            hsla(0., 0., 1., 0.96),
+                        )
+                        .corner_radii(Corners::all(px(core_r))),
                     );
                 }
             }
@@ -1487,45 +1543,46 @@ pub(super) fn render_world_map_canvas(
                     y1: oy + h,
                 });
             }
-            // Reserve top-left color role key zone when active.
+            // Reserve top-right vertical role color legend zone.
             occupied.push(RectF {
-                x0: ox,
+                x0: ox + w - 122.0,
                 y0: oy,
-                x1: ox + 265.0,
-                y1: oy + 42.0,
+                x1: ox + w,
+                y1: oy + 96.0,
             });
-            // Reserve top-right demo notice pill zone.
+            // Reserve top-left demo notice pill zone when mock is active.
             if is_mock {
                 occupied.push(RectF {
-                    x0: ox + w - 220.0,
+                    x0: ox,
                     y0: oy,
-                    x1: ox + w,
+                    x1: ox + 220.0,
                     y1: oy + 42.0,
                 });
             }
+            let mut anchor_dots: Vec<RectF> = Vec::new();
             if let Some(opt) = origin_pt {
-                occupied.push(RectF {
-                    x0: opt.0 - 9.0,
-                    y0: opt.1 - 9.0,
-                    x1: opt.0 + 9.0,
-                    y1: opt.1 + 9.0,
+                anchor_dots.push(RectF {
+                    x0: opt.0 - 11.0,
+                    y0: opt.1 - 11.0,
+                    x1: opt.0 + 11.0,
+                    y1: opt.1 + 11.0,
                 });
             }
             if !topology.is_direct_only && !exits.is_empty() {
                 for exit in &exits {
-                    occupied.push(RectF {
-                        x0: exit.pt.0 - 9.0,
-                        y0: exit.pt.1 - 9.0,
-                        x1: exit.pt.0 + 9.0,
-                        y1: exit.pt.1 + 9.0,
+                    anchor_dots.push(RectF {
+                        x0: exit.pt.0 - 11.0,
+                        y0: exit.pt.1 - 11.0,
+                        x1: exit.pt.0 + 11.0,
+                        y1: exit.pt.1 + 11.0,
                     });
                 }
                 for transit in &transits {
-                    occupied.push(RectF {
-                        x0: transit.pt.0 - 8.0,
-                        y0: transit.pt.1 - 8.0,
-                        x1: transit.pt.0 + 8.0,
-                        y1: transit.pt.1 + 8.0,
+                    anchor_dots.push(RectF {
+                        x0: transit.pt.0 - 9.0,
+                        y0: transit.pt.1 - 9.0,
+                        x1: transit.pt.0 + 9.0,
+                        y1: transit.pt.1 + 9.0,
                     });
                 }
             }
@@ -1542,11 +1599,7 @@ pub(super) fn render_world_map_canvas(
                 } else {
                     FontWeight::MEDIUM
                 };
-                let font_size = if is_transit {
-                    text::BADGE
-                } else {
-                    text::CAPTION
-                };
+                let font_size = if is_transit { typo.badge } else { typo.caption };
                 let line_h = if is_transit { px(13.0) } else { px(15.0) };
                 let shaped_label = window.text_system().shape_line(
                     SharedString::from(label.to_owned()),
@@ -1566,7 +1619,7 @@ pub(super) fn render_world_map_canvas(
                     bfont.weight = FontWeight::BOLD;
                     window.text_system().shape_line(
                         SharedString::from(badge.to_owned()),
-                        px(9.5),
+                        typo.micro,
                         &[TextRun {
                             len: badge.len(),
                             font: bfont,
@@ -1589,55 +1642,92 @@ pub(super) fn render_world_map_canvas(
                 let pill_w = badge_w + text_w + pill_px * 2.0;
                 let pill_h = line_h.as_f32() + pill_py * 2.0;
 
-                let gap = if is_primary { 21.0 } else { 15.0 };
-                let candidates = [
-                    (anchor.0 - pill_w * 0.5, anchor.1 + gap),          // Below
-                    (anchor.0 + gap, anchor.1 - pill_h * 0.5),          // Right
-                    (anchor.0 - pill_w - gap, anchor.1 - pill_h * 0.5), // Left
-                    (anchor.0 - pill_w * 0.5, anchor.1 - pill_h - gap), // Above
-                    (anchor.0 + 13.0, anchor.1 + 13.0),                 // Below-Right
-                    (anchor.0 - pill_w - 13.0, anchor.1 + 13.0),        // Below-Left
-                    (anchor.0 + 13.0, anchor.1 - pill_h - 13.0),        // Above-Right
-                    (anchor.0 - pill_w - 13.0, anchor.1 - pill_h - 13.0), // Above-Left
-                ];
-
+                // Evaluate 24 compass candidates across 3 radial tiers, penalizing any overlap
+                // with existing pills/HUDs, anchor dots, AND every Bezier route arc segment so
+                // IP/region pills never obscure routing lines.
                 let min_x = ox + 12.0;
                 let max_x = (ox + w - 12.0 - pill_w).max(min_x);
                 let min_y = oy + 10.0;
                 let max_y = (oy + h - 12.0 - pill_h).max(min_y);
 
-                let mut chosen: Option<RectF> = None;
-                for (cx_pos, cy_pos) in candidates {
-                    let x0 = cx_pos.clamp(min_x, max_x);
-                    let y0 = cy_pos.clamp(min_y, max_y);
-                    let rect = RectF {
-                        x0,
-                        y0,
-                        x1: x0 + pill_w,
-                        y1: y0 + pill_h,
-                    };
-                    if !occupied.iter().any(|o| rect.intersects(*o, 5.0)) {
-                        chosen = Some(rect);
-                        break;
-                    }
-                }
-                let Some(rect) = chosen.or_else(|| {
-                    if is_transit {
-                        None
-                    } else {
-                        let x0 = (anchor.0 - pill_w * 0.5).clamp(min_x, max_x);
-                        let y0 = (anchor.1 + gap).clamp(min_y, max_y);
-                        Some(RectF {
+                let base_gap = if is_primary { 20.0_f32 } else { 15.0_f32 };
+                let tiers = [base_gap, base_gap + 14.0, base_gap + 30.0];
+                let mut best: Option<(f32, RectF)> = None;
+                for (tier_idx, g) in tiers.iter().copied().enumerate() {
+                    let diag = g * 0.78;
+                    let candidates = [
+                        (anchor.0 - pill_w * 0.5, anchor.1 + g),              // S
+                        (anchor.0 + g, anchor.1 - pill_h * 0.5),              // E
+                        (anchor.0 - pill_w - g, anchor.1 - pill_h * 0.5),     // W
+                        (anchor.0 - pill_w * 0.5, anchor.1 - pill_h - g),     // N
+                        (anchor.0 + diag, anchor.1 + diag),                   // SE
+                        (anchor.0 - pill_w - diag, anchor.1 + diag),          // SW
+                        (anchor.0 + diag, anchor.1 - pill_h - diag),          // NE
+                        (anchor.0 - pill_w - diag, anchor.1 - pill_h - diag), // NW
+                    ];
+                    for (dir_idx, (cx_pos, cy_pos)) in candidates.into_iter().enumerate() {
+                        let x0 = cx_pos.clamp(min_x, max_x);
+                        let y0 = cy_pos.clamp(min_y, max_y);
+                        let rect = RectF {
                             x0,
                             y0,
                             x1: x0 + pill_w,
                             y1: y0 + pill_h,
-                        })
+                        };
+                        let mut score = (tier_idx as f32) * 18.0 + (dir_idx as f32) * 1.5;
+                        // Penalize clamping shift so pills stay faithful to their anchor.
+                        score += ((x0 - cx_pos).abs() + (y0 - cy_pos).abs()) * 4.0;
+                        // Hard penalty for overlapping HUD panels or other pills.
+                        for o in &occupied {
+                            if rect.intersects(*o, 5.0) {
+                                score += 10_000.0;
+                            }
+                        }
+                        // Strong penalty for covering any beacon/origin/transit dot.
+                        for dot in &anchor_dots {
+                            if rect.intersects(*dot, 3.0) {
+                                score += 3_500.0;
+                            }
+                        }
+                        // Strong penalty for crossing or touching ANY Bezier route arc segment.
+                        let mut arc_hits = 0_u32;
+                        for &(sa, sb) in &arc_segments {
+                            if rect.intersects_segment(sa, sb, 6.0) {
+                                arc_hits += 1;
+                            }
+                        }
+                        score += (arc_hits as f32) * 2_200.0;
+
+                        if best.is_none_or(|(best_score, _)| score < best_score) {
+                            best = Some((score, rect));
+                        }
                     }
-                }) else {
+                }
+                let Some((best_score, rect)) = best else {
                     return;
                 };
+                if is_transit && best_score >= 10_000.0 {
+                    return;
+                }
                 occupied.push(rect);
+
+                // If the pill stepped out to avoid an arc, connect it to its anchor with a crisp
+                // hairline leader so the visual association stays unmistakable.
+                let nearest = rect.nearest_point(anchor);
+                let gap_dist = (nearest.0 - anchor.0).hypot(nearest.1 - anchor.1);
+                if gap_dist > 22.0 {
+                    let dx = nearest.0 - anchor.0;
+                    let dy = nearest.1 - anchor.1;
+                    let start_inset = 7.5_f32.min(gap_dist * 0.4);
+                    let sx = anchor.0 + dx / gap_dist * start_inset;
+                    let sy = anchor.1 + dy / gap_dist * start_inset;
+                    let mut leader = PathBuilder::stroke(px(1.0));
+                    leader.move_to(point(px(sx), px(sy)));
+                    leader.line_to(point(px(nearest.0), px(nearest.1)));
+                    if let Ok(path) = leader.build() {
+                        window.paint_path(path, accent.opacity(if dark { 0.42 } else { 0.36 }));
+                    }
+                }
 
                 let pill_bounds = Bounds {
                     origin: point(px(rect.x0), px(rect.y0)),
@@ -1657,7 +1747,7 @@ pub(super) fn render_world_map_canvas(
                 );
                 if let Some(badge) = shaped_badge {
                     let bx = rect.x0 + pill_px;
-                    let bh = 13.5_f32;
+                    let bh = 14.5_f32;
                     let by = rect.y0 + (pill_h - bh) * 0.5;
                     let bw = badge.width.as_f32() + badge_pad_x * 2.0;
                     window.paint_quad(
@@ -1671,8 +1761,8 @@ pub(super) fn render_world_map_canvas(
                         .corner_radii(Corners::all(px(3.5))),
                     );
                     let _ = badge.paint(
-                        point(px(bx + badge_pad_x), px(by + 1.0)),
-                        px(11.5),
+                        point(px(bx + badge_pad_x), px(by + 1.85)),
+                        px(11.0),
                         TextAlign::Left,
                         None,
                         window,
@@ -2214,5 +2304,25 @@ mod tests {
         let (u_us, v_us) = project_natural_earth(-118.2, 35.0);
         assert!((0.12..0.24).contains(&u_us));
         assert!((0.25..0.38).contains(&v_us));
+    }
+
+    #[::core::prelude::v1::test]
+    fn rect_segment_intersection_detects_crossings_and_clearance() {
+        let rect = RectF {
+            x0: 100.0,
+            y0: 100.0,
+            x1: 200.0,
+            y1: 124.0,
+        };
+        // Diagonal segment slicing right through the pill.
+        assert!(rect.intersects_segment((80.0, 90.0), (220.0, 140.0), 0.0));
+        // Parallel segment grazing within 6px clearance pad.
+        assert!(rect.intersects_segment((90.0, 96.0), (210.0, 96.0), 6.0));
+        assert!(!rect.intersects_segment((90.0, 96.0), (210.0, 96.0), 2.0));
+        // Distant segment completely clear of the pill.
+        assert!(!rect.intersects_segment((10.0, 10.0), (60.0, 40.0), 6.0));
+        // Nearest point clamping for leader lines.
+        assert_eq!(rect.nearest_point((150.0, 80.0)), (150.0, 100.0));
+        assert_eq!(rect.nearest_point((80.0, 110.0)), (100.0, 110.0));
     }
 }

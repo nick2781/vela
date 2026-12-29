@@ -274,7 +274,7 @@ impl Render for Logs {
                 data_text(count.to_string(), cx)
                     .flex_none()
                     .whitespace_nowrap()
-                    .text_size(px(12.5))
+                    .text_size(crate::tokens::text::CAPTION)
                     .text_color(cx.theme().muted_foreground),
             )
             .child(
@@ -329,7 +329,7 @@ impl Render for Logs {
                 div()
                     .px_3()
                     .pb_2()
-                    .text_sm()
+                    .text_size(crate::tokens::text::BODY)
                     .text_color(if result.is_ok() {
                         cx.theme().success
                     } else {
@@ -353,7 +353,7 @@ impl Render for Logs {
                 .border_color(cx.theme().border)
                 .bg(cx.theme().list_head)
                 .font_weight(FontWeight::MEDIUM)
-                .text_size(px(13.5))
+                .text_size(crate::tokens::text::COMPACT)
                 .text_color(cx.theme().muted_foreground)
                 .child(
                     div()
@@ -394,7 +394,7 @@ impl Render for Logs {
                             .w_full()
                             .h(px(36.))
                             .px_3()
-                            .text_size(px(14.))
+                            .text_size(crate::tokens::text::BODY)
                             .bg(if index.is_multiple_of(2) {
                                 cx.theme().colors.list
                             } else {
@@ -520,7 +520,7 @@ fn dns_result(answer: &DnsResponse, locale: Locale, cx: &App) -> AnyElement {
     };
     let mut result = column().gap_1().id("dns-response").test_support().child(
         data_text(status, cx)
-            .text_size(px(13.))
+            .text_size(crate::tokens::text::COMPACT)
             .text_color(if answer.status == 0 {
                 cx.theme().success
             } else {
@@ -538,7 +538,7 @@ fn dns_result(answer: &DnsResponse, locale: Locale, cx: &App) -> AnyElement {
             .px_3()
             .h(px(33.))
             .flex_none()
-            .text_size(px(13.))
+            .text_size(crate::tokens::text::COMPACT)
             .child(r_type.w(px(68.)).flex_none().whitespace_nowrap())
             .child(ttl.w(px(60.)).text_right().flex_none().whitespace_nowrap())
             .child(name.min_w_0().flex_1().truncate())
@@ -581,8 +581,10 @@ fn dns_result(answer: &DnsResponse, locale: Locale, cx: &App) -> AnyElement {
         );
     }
     if answer.answers.len() > 64 {
-        result = result
-            .child(data_text(format!("64 / {}", answer.answers.len()), cx).text_size(px(12.5)));
+        result = result.child(
+            data_text(format!("64 / {}", answer.answers.len()), cx)
+                .text_size(crate::tokens::text::CAPTION),
+        );
     }
     result.into_any_element()
 }
@@ -652,13 +654,15 @@ impl Render for DnsTools {
                     ),
             );
         if let Some((name, kind, answer)) = &self.answer {
-            lookup = lookup
-                .child(data_text(format!("{name} · {}", kind.name()), cx).text_size(px(13.5)));
+            lookup = lookup.child(
+                data_text(format!("{name} · {}", kind.name()), cx)
+                    .text_size(crate::tokens::text::COMPACT),
+            );
             lookup = match answer {
                 Ok(answer) => lookup.child(dns_result(answer, locale, cx)),
                 Err(error) => lookup.child(
                     div()
-                        .text_size(px(13.5))
+                        .text_size(crate::tokens::text::COMPACT)
                         .text_color(cx.theme().danger)
                         .child(if matches!(error, VelaError::Controller { status: 500 }) {
                             t(locale, Text::DnsResolverUnavailable).to_owned()
@@ -710,7 +714,7 @@ impl Render for DnsTools {
                     muted(t(locale, Text::FakeIpUnavailable), cx)
                 }
                 Err(error) => div()
-                    .text_sm()
+                    .text_size(crate::tokens::text::BODY)
                     .text_color(cx.theme().danger)
                     .child(error.to_string()),
             };
@@ -756,7 +760,7 @@ impl Render for DnsTools {
                         .gap_2()
                         .rounded(px(6.))
                         .bg(cx.theme().muted)
-                        .text_size(px(12.5))
+                        .text_size(crate::tokens::text::CAPTION)
                         .child(
                             data_text(event.timestamp.clone(), cx)
                                 .w(px(72.))

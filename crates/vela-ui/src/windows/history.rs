@@ -100,7 +100,7 @@ impl Render for HistoryView {
                                 .w(px(96.))
                                 .flex_none()
                                 .whitespace_nowrap()
-                                .text_size(px(13.))
+                                .text_size(crate::tokens::text::COMPACT)
                                 .text_color(theme.muted_foreground),
                         )
                         .child(
@@ -127,7 +127,7 @@ impl Render for HistoryView {
                                 .text_right()
                                 .flex_none()
                                 .whitespace_nowrap()
-                                .text_size(px(13.5))
+                                .text_size(crate::tokens::text::COMPACT)
                                 .font_weight(FontWeight::MEDIUM),
                         ),
                 );
@@ -148,7 +148,7 @@ impl Render for HistoryView {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(15.))
+                                    .text_size(crate::tokens::text::SECTION)
                                     .child(t(locale, Text::DailyBreakdown)),
                             )
                             .child(
@@ -163,7 +163,7 @@ impl Render for HistoryView {
                                     ),
                                     cx,
                                 )
-                                .text_size(px(13.))
+                                .text_size(crate::tokens::text::COMPACT)
                                 .text_color(theme.muted_foreground)
                                 .whitespace_nowrap(),
                             ),
@@ -219,7 +219,7 @@ impl Render for HistoryView {
                                             .child(
                                                 div()
                                                     .truncate()
-                                                    .text_size(px(13.5))
+                                                    .text_size(crate::tokens::text::COMPACT)
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .child(entry.name.clone()),
                                             ),
@@ -228,7 +228,7 @@ impl Render for HistoryView {
                                         data_text(bytes(entry.total()), cx)
                                             .flex_none()
                                             .whitespace_nowrap()
-                                            .text_size(px(13.))
+                                            .text_size(crate::tokens::text::COMPACT)
                                             .text_color(theme.muted_foreground),
                                     ),
                             )
@@ -258,7 +258,7 @@ impl Render for HistoryView {
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(15.))
+                        .text_size(crate::tokens::text::SECTION)
                         .child(title.to_owned()),
                 )
                 .child(list)
@@ -300,7 +300,7 @@ impl Render for HistoryView {
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_size(px(14.))
+                                        .text_size(crate::tokens::text::BODY)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .truncate()
                                         .child(node.name.clone()),
@@ -309,14 +309,14 @@ impl Render for HistoryView {
                                     data_text(format!("{}%", node.success_pct), cx)
                                         .flex_none()
                                         .whitespace_nowrap()
-                                        .text_size(px(12.5))
+                                        .text_size(crate::tokens::text::CAPTION)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pct_color),
                                 ),
                         )
                         .child(
                             data_text(format!("avg {avg_label} · jitter {jitter_label}"), cx)
-                                .text_size(px(12.5))
+                                .text_size(crate::tokens::text::CAPTION)
                                 .text_color(theme.muted_foreground)
                                 .truncate(),
                         ),
@@ -330,7 +330,7 @@ impl Render for HistoryView {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(15.))
+                    .text_size(crate::tokens::text::SECTION)
                     .child(t(locale, Text::NodeStabilityTitle)),
             )
             .child(stability_grid);

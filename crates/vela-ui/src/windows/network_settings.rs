@@ -272,7 +272,11 @@ impl Render for NetworkSettingsView {
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .pt_1()
-                    .child(div().text_sm().child(t(locale, Text::UseDefaultBypass)))
+                    .child(
+                        div()
+                            .text_size(crate::tokens::text::BODY)
+                            .child(t(locale, Text::UseDefaultBypass)),
+                    )
                     .child({
                         let stores = self.stores.clone();
                         let current = state.proxy_bypass.clone();
@@ -458,7 +462,7 @@ impl Render for NetworkSettingsView {
                             .child(muted(t(locale, Text::CurrentNetwork), cx))
                             .child(
                                 data_text(current_summary, cx)
-                                    .text_sm()
+                                    .text_size(crate::tokens::text::BODY)
                                     .font_weight(FontWeight::MEDIUM),
                             )
                             .when_some(state.active_automation_rule.as_ref(), |r, active| {
@@ -498,7 +502,10 @@ impl Render for NetworkSettingsView {
                     }),
             )
             .when(state.network_env.ssid_redacted, |panel| {
-                panel.child(muted(t(locale, Text::SsidRedactedHint), cx).text_size(px(12.5)))
+                panel.child(
+                    muted(t(locale, Text::SsidRedactedHint), cx)
+                        .text_size(crate::tokens::text::CAPTION),
+                )
             })
             .child(
                 column()
@@ -527,9 +534,15 @@ impl Render for NetworkSettingsView {
                         row()
                             .flex_wrap()
                             .gap_2p5()
-                            .child(muted(t(locale, Text::OutboundMode), cx).text_size(px(12.5)))
+                            .child(
+                                muted(t(locale, Text::OutboundMode), cx)
+                                    .text_size(crate::tokens::text::CAPTION),
+                            )
                             .child(mode_buttons)
-                            .child(muted(t(locale, Text::SystemProxy), cx).text_size(px(12.5)))
+                            .child(
+                                muted(t(locale, Text::SystemProxy), cx)
+                                    .text_size(crate::tokens::text::CAPTION),
+                            )
                             .child(proxy_buttons)
                             .child(div().flex_1())
                             .child(
@@ -609,7 +622,7 @@ impl Render for NetworkSettingsView {
                         )
                         .child(
                             data_text(rule.pattern.clone(), cx)
-                                .text_sm()
+                                .text_size(crate::tokens::text::BODY)
                                 .font_weight(FontWeight::MEDIUM)
                                 .min_w_0()
                                 .truncate(),

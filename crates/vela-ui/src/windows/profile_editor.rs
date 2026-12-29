@@ -544,7 +544,7 @@ impl ProfileEditorView {
             if let Some(error) = &self.error {
                 entries = entries.child(
                     div()
-                        .text_sm()
+                        .text_size(crate::tokens::text::BODY)
                         .text_color(cx.theme().danger)
                         .child(error.clone()),
                 );
@@ -588,7 +588,7 @@ impl ProfileEditorView {
                             .into_any_element()
                     } else {
                         div()
-                            .text_size(px(13.))
+                            .text_size(crate::tokens::text::COMPACT)
                             .text_color(color)
                             .child(message)
                             .into_any_element()
@@ -670,7 +670,7 @@ impl Render for ProfileEditorView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(15.))
+                    .text_size(crate::tokens::text::SECTION)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(workspace.name.clone()),
             );
@@ -681,7 +681,7 @@ impl Render for ProfileEditorView {
                     .min_w_0()
                     .whitespace_nowrap()
                     .truncate()
-                    .text_size(px(13.))
+                    .text_size(crate::tokens::text::COMPACT)
                     .text_color(cx.theme().muted_foreground)
                     .child(t(locale, notice)),
             );
@@ -779,7 +779,7 @@ impl Render for ProfileEditorView {
             tabs = tabs.child(
                 Button::new(("profile-editor-tab", index))
                     .small()
-                    .text_size(px(13.5))
+                    .text_size(crate::tokens::text::COMPACT)
                     .label(label)
                     .selected(selected)
                     .custom(control(cx, selected, cx.theme().accent_foreground))
@@ -800,7 +800,7 @@ impl Render for ProfileEditorView {
                 scopes = scopes.child(
                     Button::new(id)
                         .small()
-                        .text_size(px(13.))
+                        .text_size(crate::tokens::text::COMPACT)
                         .label(t(locale, label))
                         .selected(selected)
                         .custom(control(cx, selected, cx.theme().accent_foreground))

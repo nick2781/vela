@@ -130,7 +130,7 @@ impl EgressView {
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(15.))
+                        .text_size(crate::tokens::text::SECTION)
                         .truncate()
                         .child(t(locale, Text::Egress)),
                 )
@@ -203,7 +203,10 @@ impl EgressView {
             }
             Some(Err(error)) => panel = panel.child(error_text(error.to_string(), cx)),
             None if !pending => {
-                panel = panel.child(muted(t(locale, Text::RunCheckPrompt), cx).text_size(px(13.)));
+                panel = panel.child(
+                    muted(t(locale, Text::RunCheckPrompt), cx)
+                        .text_size(crate::tokens::text::COMPACT),
+                );
             }
             None => {}
         }
@@ -373,7 +376,7 @@ impl EgressView {
                             } else {
                                 0.12
                             }))
-                            .text_size(px(12.5))
+                            .text_size(crate::tokens::text::CAPTION)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.success)
                             .whitespace_nowrap()
@@ -390,7 +393,7 @@ impl EgressView {
                                 .py_1()
                                 .rounded(px(6.))
                                 .bg(theme.muted)
-                                .text_size(px(12.5))
+                                .text_size(crate::tokens::text::CAPTION)
                                 .text_color(latency_color(ms, cx))
                                 .whitespace_nowrap(),
                         )
@@ -448,7 +451,7 @@ impl EgressView {
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(15.))
+                                .text_size(crate::tokens::text::SECTION)
                                 .child(t(locale, Text::Egress)),
                         )
                         .child(muted(t(locale, Text::RunCheckPrompt), cx)),
@@ -464,7 +467,7 @@ impl EgressView {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(15.))
+                    .text_size(crate::tokens::text::SECTION)
                     .child(t(locale, Text::CustomEndpointProbe)),
             )
             .child(
@@ -554,13 +557,16 @@ impl EgressView {
                                 .child(
                                     div()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(15.))
+                                        .text_size(crate::tokens::text::SECTION)
                                         .child(t(locale, Text::ServiceAccessMatrix)),
                                 )
                                 .child(filter_tabs),
                         )
                         .child(cards)
-                        .child(muted(t(locale, Text::EgressHint), cx).text_size(px(12.5))),
+                        .child(
+                            muted(t(locale, Text::EgressHint), cx)
+                                .text_size(crate::tokens::text::CAPTION),
+                        ),
                 )
             }
             _ => None,
@@ -641,7 +647,7 @@ fn exit_card(
         .gap_2()
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(crate::tokens::text::COMPACT)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.muted_foreground)
                 .whitespace_nowrap()
@@ -677,7 +683,7 @@ fn exit_card(
                                 .min_w_0()
                                 .child(
                                     data_text(ip, cx)
-                                        .text_size(px(20.))
+                                        .text_size(crate::tokens::text::PAGE_TITLE)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .truncate(),
                                 )
@@ -698,7 +704,7 @@ fn exit_card(
                             data_text(format!("{} ms", address.elapsed_ms), cx)
                                 .flex_none()
                                 .whitespace_nowrap()
-                                .text_size(px(12.5))
+                                .text_size(crate::tokens::text::CAPTION)
                                 .text_color(latency_color(address.elapsed_ms, cx)),
                         ),
                 )
@@ -732,7 +738,7 @@ fn probe_comparison(probe: &EndpointProbeReport, locale: Locale, cx: &App) -> Di
         .gap_2()
         .child(
             data_text(probe.target.clone(), cx)
-                .text_size(px(12.5))
+                .text_size(crate::tokens::text::CAPTION)
                 .text_color(cx.theme().muted_foreground)
                 .truncate(),
         )
@@ -778,7 +784,7 @@ fn probe_leg_tile(label: &str, leg: &EndpointProbeLeg, locale: Locale, cx: &App)
                 .gap_2()
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(crate::tokens::text::COMPACT)
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(label.to_owned()),
                 )
@@ -786,7 +792,7 @@ fn probe_leg_tile(label: &str, leg: &EndpointProbeLeg, locale: Locale, cx: &App)
                     data_text(format!("{} ms", leg.elapsed_ms), cx)
                         .flex_none()
                         .whitespace_nowrap()
-                        .text_size(px(13.))
+                        .text_size(crate::tokens::text::COMPACT)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(latency),
                 ),
@@ -803,7 +809,7 @@ fn probe_leg_tile(label: &str, leg: &EndpointProbeLeg, locale: Locale, cx: &App)
                 )
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(crate::tokens::text::COMPACT)
                         .text_color(status_color)
                         .whitespace_nowrap()
                         .child(t(locale, status_label)),
@@ -813,7 +819,7 @@ fn probe_leg_tile(label: &str, leg: &EndpointProbeLeg, locale: Locale, cx: &App)
                         data_text(format!("HTTP {code}"), cx)
                             .flex_none()
                             .whitespace_nowrap()
-                            .text_size(px(12.5))
+                            .text_size(crate::tokens::text::CAPTION)
                             .text_color(theme.muted_foreground),
                     )
                 }),
@@ -857,7 +863,7 @@ fn service_tile(check: &ServiceCheck, locale: Locale, cx: &App) -> Div {
                         .child(div().size(px(7.)).rounded_full().bg(color).flex_none())
                         .child(
                             div()
-                                .text_size(px(14.))
+                                .text_size(crate::tokens::text::BODY)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .truncate()
                                 .child(check.service),
@@ -872,7 +878,7 @@ fn service_tile(check: &ServiceCheck, locale: Locale, cx: &App) -> Div {
                     )
                     .flex_none()
                     .whitespace_nowrap()
-                    .text_size(px(12.5))
+                    .text_size(crate::tokens::text::CAPTION)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(lat_color),
                 ),
@@ -886,7 +892,7 @@ fn service_tile(check: &ServiceCheck, locale: Locale, cx: &App) -> Div {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12.5))
+                        .text_size(crate::tokens::text::CAPTION)
                         .text_color(color)
                         .child(t(locale, label)),
                 )
@@ -956,7 +962,7 @@ fn compact_report_result(report: &EgressReport, locale: Locale, cx: &App) -> Div
                                     .min_w_0()
                                     .child(
                                         data_text(ip, cx)
-                                            .text_size(px(15.5))
+                                            .text_size(crate::tokens::text::SECTION)
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .truncate(),
                                     )
@@ -977,7 +983,7 @@ fn compact_report_result(report: &EgressReport, locale: Locale, cx: &App) -> Div
                     )
                     .child(
                         data_text(subtitle, cx)
-                            .text_size(px(12.5))
+                            .text_size(crate::tokens::text::CAPTION)
                             .text_color(theme.muted_foreground)
                             .truncate(),
                     ),
@@ -1019,7 +1025,7 @@ fn compact_report_result(report: &EgressReport, locale: Locale, cx: &App) -> Div
                 .child(div().size(px(6.)).rounded_full().bg(color).flex_none())
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(crate::tokens::text::CAPTION)
                         .font_weight(FontWeight::MEDIUM)
                         .child(check.service),
                 )
@@ -1041,14 +1047,14 @@ fn compact_report_result(report: &EgressReport, locale: Locale, cx: &App) -> Div
                 .justify_between()
                 .child(
                     data_text(summary_text, cx)
-                        .text_size(px(12.5))
+                        .text_size(crate::tokens::text::CAPTION)
                         .text_color(theme.muted_foreground),
                 )
                 .child(
                     Button::new("egress-open-full-report")
                         .xsmall()
                         .ghost()
-                        .text_size(px(12.5))
+                        .text_size(crate::tokens::text::CAPTION)
                         .label(t(locale, Text::FullReport))
                         .child(Icon::new(IconName::ArrowUpRight).xsmall())
                         .on_click(|_, window, cx| {
@@ -1108,7 +1114,7 @@ fn lan_details(proxy: &LanProxy, locale: Locale, cx: &App) -> Div {
                                 .truncate(),
                         ),
                 )
-                .child(muted(t(locale, Text::LanHint), cx).text_size(px(12.5)))
+                .child(muted(t(locale, Text::LanHint), cx).text_size(crate::tokens::text::CAPTION))
                 .child(
                     row().child(
                         Button::new("copy-lan-url")
@@ -1139,7 +1145,7 @@ fn fact(label: &str, value: String, cx: &App) -> Div {
                 },
                 cx,
             )
-            .text_size(px(13.5))
+            .text_size(crate::tokens::text::COMPACT)
             .truncate(),
         )
 }

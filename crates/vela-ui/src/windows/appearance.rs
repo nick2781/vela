@@ -522,7 +522,7 @@ pub(super) fn service_controls(
                         .gap_2()
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(crate::tokens::text::BODY)
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(t(locale, Text::PrivilegedService)),
                         )

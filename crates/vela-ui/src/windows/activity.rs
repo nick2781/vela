@@ -8,7 +8,10 @@ use super::{
     palette::NavigatePage,
     rate, row, t,
 };
-use crate::{stores::AppStores, tokens::text};
+use crate::{
+    stores::AppStores,
+    tokens::{TypeScale, typography},
+};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -74,6 +77,7 @@ fn format_duration_hms(elapsed: Duration) -> String {
     format!("{hours:02}:{mins:02}:{secs:02}")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_jump_tile(
     id: &'static str,
     icon: IconName,
@@ -81,6 +85,7 @@ fn render_jump_tile(
     title: &'static str,
     subtitle: String,
     target: Page,
+    typo: TypeScale,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -130,7 +135,7 @@ fn render_jump_tile(
                         .gap(px(1.))
                         .child(
                             div()
-                                .text_size(text::COMPACT)
+                                .text_size(typo.compact)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.foreground)
                                 .whitespace_nowrap()
@@ -138,7 +143,7 @@ fn render_jump_tile(
                         )
                         .child(
                             div()
-                                .text_size(text::BADGE)
+                                .text_size(typo.badge)
                                 .text_color(theme.muted_foreground)
                                 .truncate()
                                 .child(subtitle),
@@ -148,7 +153,7 @@ fn render_jump_tile(
         .child(
             div()
                 .flex_none()
-                .text_size(text::COMPACT)
+                .text_size(typo.compact)
                 .text_color(theme.muted_foreground.opacity(0.75))
                 .child("›"),
         )
@@ -158,6 +163,7 @@ fn render_jump_tile(
 impl Render for ActivityView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.stores.locale(cx);
+        let typo = typography(locale);
         let is_zh = matches!(locale, crate::i18n::Locale::ZhCn);
         let theme = cx.theme();
         let dark = theme.mode.is_dark();
@@ -282,7 +288,7 @@ impl Render for ActivityView {
             )
             .child(
                 div()
-                    .text_size(text::COMPACT)
+                    .text_size(typo.compact)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
                     .whitespace_nowrap()
@@ -290,7 +296,7 @@ impl Render for ActivityView {
             )
             .child(
                 data_text(uptime_text, cx)
-                    .text_size(text::COMPACT)
+                    .text_size(typo.compact)
                     .text_color(theme.muted_foreground)
                     .whitespace_nowrap(),
             )
@@ -301,7 +307,7 @@ impl Render for ActivityView {
                     .cursor_pointer()
                     .px_1()
                     .rounded(px(4.))
-                    .text_size(text::COMPACT)
+                    .text_size(typo.compact)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if protected {
                         theme.muted_foreground
@@ -357,11 +363,10 @@ impl Render for ActivityView {
                                 .child(div().size(px(6.)).flex_none().rounded_full().bg(accent))
                                 .child(
                                     div()
-                                        .text_size(text::BADGE)
+                                        .text_size(typo.badge)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.foreground)
-                                        .min_w(px(72.))
-                                        .max_w(px(136.))
+                                        .w(px(88.))
                                         .flex_none()
                                         .truncate()
                                         .child(route.policy.clone()),
@@ -369,19 +374,25 @@ impl Render for ActivityView {
                                 .child(
                                     div()
                                         .flex_1()
-                                        .text_size(text::BADGE)
+                                        .text_size(typo.badge)
                                         .text_color(theme.muted_foreground)
                                         .whitespace_nowrap()
                                         .child(path_text),
                                 )
                                 .when(route.connections > 0, |r| {
                                     r.child(
-                                        data_text(route.connections.to_string(), cx)
-                                            .ml_2()
+                                        div()
+                                            .ml_2p5()
+                                            .min_w(px(16.))
+                                            .flex()
+                                            .justify_end()
                                             .flex_none()
-                                            .text_size(text::BADGE)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(accent),
+                                            .child(
+                                                data_text(route.connections.to_string(), cx)
+                                                    .text_size(typo.badge)
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(accent),
+                                            ),
                                     )
                                 }),
                         )
@@ -404,109 +415,89 @@ impl Render for ActivityView {
                 .border_1()
                 .border_color(theme.border.opacity(if dark { 0.70 } else { 0.85 }))
                 .shadow_xs()
-                .child(column().gap(px(2.)).children(legend_rows))
+                .child(column().gap(px(3.)).children(legend_rows))
         });
 
+        // Top-right vertical role color legend (only shown while active/protected).
         let role_color_key = protected.then(|| {
-            let direct_dot = div()
-                .size(px(6.5))
-                .flex_none()
-                .rounded_full()
-                .bg(theme.success);
-            let rule_dot = div()
-                .size(px(6.5))
-                .flex_none()
-                .rounded_full()
-                .bg(theme.chart_1);
-            let relay_ring = div()
-                .size(px(7.5))
-                .flex_none()
-                .rounded_full()
-                .border_1()
-                .border_color(theme.chart_4);
-            let mut key_row = row().items_center().gap_3();
+            let marker_slot = |marker: Div| {
+                div()
+                    .w(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_none()
+                    .child(marker)
+            };
+            let direct_dot = marker_slot(div().size(px(6.5)).rounded_full().bg(theme.success));
+            let rule_dot = marker_slot(div().size(px(6.5)).rounded_full().bg(theme.chart_1));
+            let relay_ring = marker_slot(
+                div()
+                    .size(px(7.5))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.chart_4),
+            );
+            let key_item = |marker: Div, text: &'static str| {
+                row().h(px(19.)).items_center().gap_2().child(marker).child(
+                    div()
+                        .text_size(typo.badge)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.muted_foreground)
+                        .whitespace_nowrap()
+                        .child(text),
+                )
+            };
+            let mut key_col = column().gap(px(3.));
             match settings.mode {
                 vela_domain::OutboundMode::Direct => {
-                    key_row = key_row.child(
-                        row().items_center().gap_1p5().child(direct_dot).child(
-                            div()
-                                .text_size(text::BADGE)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.foreground)
-                                .whitespace_nowrap()
-                                .child(if is_zh {
-                                    "直连 · 全部流量直连"
-                                } else {
-                                    "Direct · All traffic direct"
-                                }),
-                        ),
-                    );
+                    key_col = key_col.child(key_item(
+                        direct_dot,
+                        if is_zh { "全部直连" } else { "All Direct" },
+                    ));
                 }
                 vela_domain::OutboundMode::Global => {
-                    key_row = key_row.child(
-                        row().items_center().gap_1p5().child(rule_dot).child(
-                            div()
-                                .text_size(text::BADGE)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.foreground)
-                                .whitespace_nowrap()
-                                .child(if is_zh {
-                                    "全局出口 · 不区分直连与规则"
-                                } else {
-                                    "Global · Single exit (no Direct/Rule split)"
-                                }),
-                        ),
-                    );
+                    key_col = key_col.child(key_item(
+                        rule_dot,
+                        if is_zh {
+                            "全局单出口"
+                        } else {
+                            "Global Exit"
+                        },
+                    ));
                 }
                 vela_domain::OutboundMode::Rule => {
-                    key_row = key_row
-                        .child(
-                            row().items_center().gap_1p5().child(direct_dot).child(
-                                div()
-                                    .text_size(text::BADGE)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.muted_foreground)
-                                    .whitespace_nowrap()
-                                    .child(if is_zh { "直连起点" } else { "Direct" }),
-                            ),
-                        )
-                        .child(
-                            row().items_center().gap_1p5().child(rule_dot).child(
-                                div()
-                                    .text_size(text::BADGE)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.muted_foreground)
-                                    .whitespace_nowrap()
-                                    .child(if is_zh { "规则出口" } else { "Rule Exit" }),
-                            ),
-                        )
-                        .child(
-                            row().items_center().gap_1p5().child(relay_ring).child(
-                                div()
-                                    .text_size(text::BADGE)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.muted_foreground)
-                                    .whitespace_nowrap()
-                                    .child(if is_zh { "链式中转" } else { "Relay" }),
-                            ),
-                        );
+                    key_col = key_col
+                        .child(key_item(
+                            direct_dot,
+                            if is_zh { "直连起点" } else { "Direct" },
+                        ))
+                        .child(key_item(
+                            rule_dot,
+                            if is_zh { "规则出口" } else { "Rule Exit" },
+                        ))
+                        .child(key_item(
+                            relay_ring,
+                            if is_zh { "链式中转" } else { "Relay" },
+                        ));
                 }
             }
             div()
                 .absolute()
-                .left_3()
+                .right_3()
                 .top_3()
                 .px_2p5()
-                .py(px(3.))
-                .rounded_full()
+                .py_1p5()
+                .rounded(px(9.))
                 .bg(if dark {
-                    theme.background.opacity(0.78)
+                    theme.background.opacity(0.84)
                 } else {
-                    theme.group_box.opacity(0.92)
+                    theme.group_box.opacity(0.95)
                 })
                 .border_1()
-                .border_color(theme.border.opacity(if dark { 0.70 } else { 0.85 }))
-                .child(key_row)
+                .border_color(theme.border.opacity(if dark { 0.72 } else { 0.88 }))
+                .shadow_xs()
+                .child(key_col)
         });
 
         let hero_stage = div()
@@ -534,7 +525,7 @@ impl Render for ActivityView {
                     div()
                         .absolute()
                         .top_3()
-                        .right_3()
+                        .left_3()
                         .px_2p5()
                         .py(px(2.))
                         .rounded_full()
@@ -545,7 +536,7 @@ impl Render for ActivityView {
                         })
                         .border_1()
                         .border_color(theme.border.opacity(0.75))
-                        .text_size(text::BADGE)
+                        .text_size(typo.badge)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted_foreground)
                         .child(t(locale, Text::DemoNotice)),
@@ -607,17 +598,21 @@ impl Render for ActivityView {
                                             .gap_1()
                                             .child(
                                                 div()
-                                                    .text_size(text::BADGE)
+                                                    .text_size(typo.badge)
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(theme.chart_1)
                                                     .child("↓"),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(text::BADGE)
+                                                    .text_size(typo.badge)
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(theme.chart_1)
-                                                    .child("DOWNLOAD"),
+                                                    .child(if is_zh {
+                                                        "下载"
+                                                    } else {
+                                                        "DOWNLOAD"
+                                                    }),
                                             ),
                                     )
                                     .child(
@@ -626,13 +621,13 @@ impl Render for ActivityView {
                                             .gap_1()
                                             .child(
                                                 data_text(down_num.to_owned(), cx)
-                                                    .text_size(px(17.))
+                                                    .text_size(typo.kpi)
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(theme.foreground),
                                             )
                                             .child(
                                                 data_text(down_unit.to_owned(), cx)
-                                                    .text_size(text::CAPTION)
+                                                    .text_size(typo.caption)
                                                     .text_color(theme.muted_foreground),
                                             ),
                                     ),
@@ -647,17 +642,17 @@ impl Render for ActivityView {
                                             .gap_1()
                                             .child(
                                                 div()
-                                                    .text_size(text::BADGE)
+                                                    .text_size(typo.badge)
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(theme.chart_2)
                                                     .child("↑"),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(text::BADGE)
+                                                    .text_size(typo.badge)
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(theme.chart_2)
-                                                    .child("UPLOAD"),
+                                                    .child(if is_zh { "上传" } else { "UPLOAD" }),
                                             ),
                                     )
                                     .child(
@@ -666,13 +661,13 @@ impl Render for ActivityView {
                                             .gap_1()
                                             .child(
                                                 data_text(up_num.to_owned(), cx)
-                                                    .text_size(px(17.))
+                                                    .text_size(typo.kpi)
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(theme.foreground),
                                             )
                                             .child(
                                                 data_text(up_unit.to_owned(), cx)
-                                                    .text_size(text::CAPTION)
+                                                    .text_size(typo.caption)
                                                     .text_color(theme.muted_foreground),
                                             ),
                                     ),
@@ -704,7 +699,7 @@ impl Render for ActivityView {
                                     .gap(px(1.))
                                     .child(
                                         div()
-                                            .text_size(text::BADGE)
+                                            .text_size(typo.badge)
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.muted_foreground.opacity(0.88))
                                             .whitespace_nowrap()
@@ -716,18 +711,18 @@ impl Render for ActivityView {
                                             .gap_1()
                                             .child(
                                                 data_text(today_num.to_owned(), cx)
-                                                    .text_size(px(17.))
+                                                    .text_size(typo.kpi)
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(theme.foreground),
                                             )
                                             .child(
                                                 data_text(today_unit.to_owned(), cx)
-                                                    .text_size(text::CAPTION)
+                                                    .text_size(typo.caption)
                                                     .text_color(theme.muted_foreground),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(text::CAPTION)
+                                                    .text_size(typo.caption)
                                                     .text_color(theme.muted_foreground.opacity(0.8))
                                                     .child("›"),
                                             ),
@@ -819,6 +814,7 @@ impl Render for ActivityView {
                     t(locale, Text::Policy),
                     policy_sub,
                     Page::Policy,
+                    typo,
                     cx,
                 ))
                 .child(render_jump_tile(
@@ -828,6 +824,7 @@ impl Render for ActivityView {
                     t(locale, Text::Requests),
                     conn_sub,
                     Page::Requests,
+                    typo,
                     cx,
                 ))
                 .child(render_jump_tile(
@@ -837,6 +834,7 @@ impl Render for ActivityView {
                     t(locale, Text::Connectivity),
                     probe_sub,
                     Page::Connectivity,
+                    typo,
                     cx,
                 ))
                 .child(render_jump_tile(
@@ -846,6 +844,7 @@ impl Render for ActivityView {
                     t(locale, Text::Profiles),
                     profile_sub,
                     Page::Profiles,
+                    typo,
                     cx,
                 ))
         });
@@ -866,7 +865,7 @@ impl Render for ActivityView {
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(15.))
+                                .text_size(typo.section)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(t(locale, Text::OnboardingTitle)),
                         )

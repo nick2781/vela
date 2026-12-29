@@ -109,7 +109,7 @@ pub(super) fn facets(
                 .justify_center()
                 .overflow_hidden()
                 .cursor_pointer()
-                .text_size(px(12.5))
+                .text_size(crate::tokens::text::CAPTION)
                 .font_weight(if selected {
                     FontWeight::SEMIBOLD
                 } else {
@@ -189,7 +189,7 @@ pub(super) fn facets(
             .px_2()
             .pt_2()
             .pb_0p5()
-            .text_size(px(12.5))
+            .text_size(crate::tokens::text::CAPTION)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(cx.theme().muted_foreground)
             .child(title.to_owned())
@@ -298,7 +298,7 @@ fn facet_button(
         .w_full()
         .rounded(px(7.))
         .overflow_hidden()
-        .text_size(px(13.5))
+        .text_size(crate::tokens::text::COMPACT)
         .accessibility_label(label.clone())
         .tooltip(label.clone())
         .custom(super::sidebar_control(cx, selected))
@@ -334,7 +334,7 @@ fn facet_button(
                 .flex_none()
                 .text_right()
                 .whitespace_nowrap()
-                .text_size(px(12.5))
+                .text_size(crate::tokens::text::CAPTION)
                 .text_color(cx.theme().muted_foreground),
         )
 }
@@ -449,7 +449,7 @@ impl DetailedColumns {
             .flex_none()
             .px_4()
             .gap_2()
-            .text_size(px(13.))
+            .text_size(crate::tokens::text::COMPACT)
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().list_head)
@@ -553,7 +553,7 @@ impl DetailedColumns {
             .flex_none()
             .px_2()
             .gap_2()
-            .text_size(px(13.5))
+            .text_size(crate::tokens::text::COMPACT)
             .rounded(px(6.))
             .bg(row_bg)
             .hover(move |row| if selected { row } else { row.bg(hover_bg) })

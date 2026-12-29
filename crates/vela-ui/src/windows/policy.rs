@@ -94,7 +94,7 @@ impl PolicyView {
             .child(
                 Button::new(SharedString::from(format!("policy-group-{}", group.name)))
                     .ghost()
-                    .text_size(px(15.))
+                    .text_size(crate::tokens::text::SECTION)
                     .font_weight(FontWeight::SEMIBOLD)
                     .icon(if collapsed {
                         IconName::ChevronRight
@@ -111,7 +111,7 @@ impl PolicyView {
             )
             .child(
                 muted(group.kind.clone(), cx)
-                    .text_size(px(13.))
+                    .text_size(crate::tokens::text::COMPACT)
                     .flex_none()
                     .whitespace_nowrap(),
             )
@@ -121,7 +121,7 @@ impl PolicyView {
                     .min_w_0()
                     .max_w(px(300.))
                     .truncate()
-                    .text_size(px(14.))
+                    .text_size(crate::tokens::text::BODY)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(cx.theme().accent_foreground)
                     .child(chain),
@@ -157,7 +157,7 @@ impl Render for PolicyView {
             tabs = tabs.child(
                 Button::new(("policy-tab", index))
                     .small()
-                    .text_size(px(14.))
+                    .text_size(crate::tokens::text::BODY)
                     .label(t(locale, label))
                     .selected(selected)
                     .custom(control(cx, selected, cx.theme().accent_foreground))
@@ -436,7 +436,7 @@ fn node_card(
                 .child(
                     Button::new(SharedString::from(format!("policy-node-{key}")))
                         .ghost()
-                        .text_size(px(14.5))
+                        .text_size(crate::tokens::text::BODY)
                         .font_weight(FontWeight::MEDIUM)
                         .w_full()
                         .overflow_hidden()
@@ -447,7 +447,12 @@ fn node_card(
                         .on_click(move |_, _, cx| select_stores.send(choose.clone(), cx)),
                 )
                 .when(!compact, |body| {
-                    body.child(muted(subtitle, cx).text_size(px(13.)).px_2().truncate())
+                    body.child(
+                        muted(subtitle, cx)
+                            .text_size(crate::tokens::text::COMPACT)
+                            .px_2()
+                            .truncate(),
+                    )
                 }),
         )
         .child(
@@ -460,7 +465,7 @@ fn node_card(
                 .bg(delay_style.opacity(0.13))
                 .text_right()
                 .whitespace_nowrap()
-                .text_size(px(13.5))
+                .text_size(crate::tokens::text::COMPACT)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(delay_style),
         )

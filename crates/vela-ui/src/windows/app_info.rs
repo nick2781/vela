@@ -71,13 +71,13 @@ pub fn open_about(window: &mut Window, cx: &mut App) {
                         .gap_1()
                         .child(
                             div()
-                                .text_size(px(20.))
+                                .text_size(crate::tokens::text::PAGE_TITLE)
                                 .font_weight(FontWeight::BOLD)
                                 .child("Vela"),
                         )
                         .child(
                             data_text(version_label(locale), cx)
-                                .text_sm()
+                                .text_size(crate::tokens::text::BODY)
                                 .text_color(cx.theme().muted_foreground),
                         )
                         .child(
@@ -180,7 +180,11 @@ pub fn open_shortcuts(window: &mut Window, cx: &mut App) {
                         .when(idx < last, |r| {
                             r.border_b_1().border_color(theme.border.opacity(0.5))
                         })
-                        .child(div().text_size(px(13.5)).child((*label).to_owned()))
+                        .child(
+                            div()
+                                .text_size(crate::tokens::text::COMPACT)
+                                .child((*label).to_owned()),
+                        )
                         .child(
                             data_text((*keys).to_owned(), cx)
                                 .px_2()
@@ -1047,7 +1051,7 @@ impl Render for ReleaseStatus {
                             .flex_wrap()
                             .child(
                                 div()
-                                    .text_size(px(16.))
+                                    .text_size(crate::tokens::text::SECTION)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(release.as_ref().map_or_else(
                                         || t(locale, status).to_owned(),
@@ -1059,7 +1063,7 @@ impl Render for ReleaseStatus {
                                     format!("{} → {}", env!("CARGO_PKG_VERSION"), info.version),
                                     cx,
                                 )
-                                .text_size(px(12.5))
+                                .text_size(crate::tokens::text::CAPTION)
                                 .px_2()
                                 .py_0p5()
                                 .rounded(px(6.))
@@ -1080,7 +1084,7 @@ impl Render for ReleaseStatus {
                                     },
                                     cx,
                                 )
-                                .text_size(px(13.5))
+                                .text_size(crate::tokens::text::COMPACT)
                                 .text_color(if state.is_ready() {
                                     theme.success
                                 } else {
@@ -1090,7 +1094,7 @@ impl Render for ReleaseStatus {
                             .children(release.as_ref().and_then(|info| {
                                 info.published_at.as_ref().map(|date| {
                                     data_text(format!("· {date}"), cx)
-                                        .text_size(px(13.))
+                                        .text_size(crate::tokens::text::COMPACT)
                                         .text_color(theme.muted_foreground)
                                 })
                             })),
@@ -1145,7 +1149,7 @@ impl Render for ReleaseStatus {
                     .border_1()
                     .border_color(theme.danger.opacity(0.45))
                     .bg(theme.danger.opacity(0.1))
-                    .text_size(px(13.5))
+                    .text_size(crate::tokens::text::COMPACT)
                     .text_color(theme.danger)
                     .child(message.clone()),
             ),
@@ -1410,14 +1414,14 @@ fn render_progress(
                 .gap_2()
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(crate::tokens::text::COMPACT)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.foreground)
                         .child(label.to_owned()),
                 )
                 .children((!stats.is_empty()).then(|| {
                     data_text(stats, cx)
-                        .text_size(px(12.5))
+                        .text_size(crate::tokens::text::CAPTION)
                         .text_color(theme.muted_foreground)
                 })),
         )
@@ -1452,7 +1456,7 @@ fn render_notes_markdown(notes: &str, cx: &App) -> Div {
                 blocks = blocks.child(
                     div()
                         .pt_1()
-                        .text_size(px(14.))
+                        .text_size(crate::tokens::text::BODY)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.foreground)
                         .child(title),
@@ -1474,7 +1478,7 @@ fn render_notes_markdown(notes: &str, cx: &App) -> Div {
                         .gap_2()
                         .child(
                             div()
-                                .text_size(px(14.))
+                                .text_size(crate::tokens::text::BODY)
                                 .text_color(theme.primary)
                                 .child("•"),
                         )
@@ -1482,7 +1486,7 @@ fn render_notes_markdown(notes: &str, cx: &App) -> Div {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(14.))
+                                .text_size(crate::tokens::text::BODY)
                                 .line_height(px(21.))
                                 .text_color(theme.foreground.opacity(0.92))
                                 .child(text),
@@ -1496,7 +1500,7 @@ fn render_notes_markdown(notes: &str, cx: &App) -> Div {
             blocks = blocks.child(
                 div()
                     .w_full()
-                    .text_size(px(14.))
+                    .text_size(crate::tokens::text::BODY)
                     .line_height(px(21.))
                     .text_color(theme.muted_foreground)
                     .child(paragraph),
@@ -1537,7 +1541,7 @@ fn render_release_notes(locale: Locale, release: &ReleaseInfo, cx: &App) -> Div 
                 .px_2()
                 .py(px(1.5))
                 .rounded(px(5.))
-                .text_size(px(12.5))
+                .text_size(crate::tokens::text::CAPTION)
                 .font_weight(FontWeight::SEMIBOLD)
                 .bg(if is_latest {
                     theme
@@ -1555,7 +1559,7 @@ fn render_release_notes(locale: Locale, release: &ReleaseInfo, cx: &App) -> Div 
         if let Some(date) = published_at {
             header = header.child(
                 data_text(date.to_owned(), cx)
-                    .text_size(px(12.5))
+                    .text_size(crate::tokens::text::CAPTION)
                     .text_color(theme.muted_foreground),
             );
         }
@@ -1575,7 +1579,7 @@ fn render_release_notes(locale: Locale, release: &ReleaseInfo, cx: &App) -> Div 
         .gap_2()
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(crate::tokens::text::COMPACT)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.muted_foreground)
                 .child(t(locale, Text::ReleaseNotes)),
