@@ -2,6 +2,11 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [2.0.3] - 2026-12-29
+### Fixed
+- **macOS `system` DNS Resolution in TUN Mode**: When Concord TUN Mode sets macOS `resolver #1` to `198.18.0.2`, macOS mirrors `198.18.0.2` into `/etc/resolv.conf`, causing profiles with `dns.nameserver: [system]` to fall back to public UDP DNS instead of the interface's real DHCP/corporate DNS. Vela now resolves real non-TUN macOS interface DNS servers from `scutil --dns`, automatically expands `system` DNS placeholders when staging TUN configs, and hot-reloads on network changes.
+- **Vela Monitor (Dashboard) Empty in TUN Mode**: Fixed `dashboard-session.json` writing an empty controller secret while TUN Mode is active, which caused standalone **Vela Monitor** to receive `HTTP 401 Unauthorized` from Concord's authenticated loopback controller.
+
 ## [2.0.2] - 2026-12-28
 ### Fixed
 - **No More Password Prompts on Routine App Updates for TUN Mode**: Decoupled `dev.vela.helper` from the app's release version into an independent `HELPER_PROTOCOL_VERSION` (`"1"`, backward-compatible with already-installed `2.0.0` / `2.0.1` helpers), so upgrading Vela no longer prompts for macOS administrator privileges unless the helper protocol or bundled `concord` binary actually changes.

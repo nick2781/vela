@@ -5,8 +5,70 @@ use vela_domain::{OutboundMode, ProxySnapshot, VelaError};
 use vela_engine::{ControllerEndpoint, EngineClient};
 use vela_service::enhanced::{SESSION_FILE, Service, Session};
 
+fn expand_system_dns(config: &mut Value, system_dns: &[String]) {
+    if system_dns.is_empty() {
+        return;
+    }
+    let Some(dns) = config.get_mut("dns").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let expand_array = |arr: &mut Vec<Value>| {
+        let mut out = Vec::with_capacity(arr.len() + system_dns.len());
+        for item in arr.drain(..) {
+            if item
+                .as_str()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("system"))
+            {
+                for server in system_dns {
+                    if !out
+                        .iter()
+                        .any(|existing: &Value| existing.as_str() == Some(server.as_str()))
+                    {
+                        out.push(Value::String(server.clone()));
+                    }
+                }
+            } else {
+                out.push(item);
+            }
+        }
+        *arr = out;
+    };
+    for key in [
+        "nameserver",
+        "default-nameserver",
+        "direct-nameserver",
+        "proxy-server-nameserver",
+        "fallback",
+    ] {
+        if let Some(arr) = dns.get_mut(key).and_then(Value::as_array_mut) {
+            expand_array(arr);
+        }
+    }
+    if let Some(policy) = dns
+        .get_mut("nameserver-policy")
+        .and_then(Value::as_object_mut)
+    {
+        for value in policy.values_mut() {
+            if value
+                .as_str()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("system"))
+            {
+                if system_dns.len() == 1 {
+                    *value = Value::String(system_dns[0].clone());
+                } else {
+                    *value = Value::Array(system_dns.iter().cloned().map(Value::String).collect());
+                }
+            } else if let Some(arr) = value.as_array_mut() {
+                expand_array(arr);
+            }
+        }
+    }
+}
+
 pub(super) fn configuration(payload: &str, mode: OutboundMode) -> Result<Value, VelaError> {
     let mut config = vela_config::decode_yaml(payload)?;
+    let system_dns = vela_platform::system_dns_servers();
+    expand_system_dns(&mut config, &system_dns);
     let map = config.as_object_mut().ok_or_else(|| {
         VelaError::Configuration("Concord configuration must be a mapping".into())
     })?;
@@ -270,5 +332,42 @@ mod tests {
             })
         );
         Ok(())
+    }
+
+    #[test]
+    fn expands_system_dns_placeholders_to_interface_upstreams() {
+        let mut config = json!({
+            "dns": {
+                "enable": true,
+                "nameserver": ["system", "https://dns.google/dns-query"],
+                "direct-nameserver": ["system"],
+                "proxy-server-nameserver": ["system"],
+                "nameserver-policy": {
+                    "+.corp.internal": "system",
+                    "+.example.com": ["system", "1.1.1.1"]
+                }
+            }
+        });
+        expand_system_dns(&mut config, &["172.24.4.79".into(), "172.24.4.80".into()]);
+        assert_eq!(
+            config["dns"]["nameserver"],
+            json!(["172.24.4.79", "172.24.4.80", "https://dns.google/dns-query"])
+        );
+        assert_eq!(
+            config["dns"]["direct-nameserver"],
+            json!(["172.24.4.79", "172.24.4.80"])
+        );
+        assert_eq!(
+            config["dns"]["proxy-server-nameserver"],
+            json!(["172.24.4.79", "172.24.4.80"])
+        );
+        assert_eq!(
+            config["dns"]["nameserver-policy"]["+.corp.internal"],
+            json!(["172.24.4.79", "172.24.4.80"])
+        );
+        assert_eq!(
+            config["dns"]["nameserver-policy"]["+.example.com"],
+            json!(["172.24.4.79", "172.24.4.80", "1.1.1.1"])
+        );
     }
 }

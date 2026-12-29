@@ -102,13 +102,105 @@ fn is_service_uuid(id: &str) -> bool {
 
 /// Returns true when macOS reports an active primary IPv6 network service.
 ///
-/// Mirrors Surge's IPv6 availability probe so Mihomo avoids returning unreachable AAAA
+/// Mirrors Surge's IPv6 availability probe so Concord avoids returning unreachable AAAA
 /// records and failing DIRECT dials with `no route to host` on IPv4-only networks.
 pub fn has_ipv6_connectivity() -> bool {
     let Ok(ipv6) = dynamic_store("State:/Network/Global/IPv6") else {
         return false;
     };
     dictionary_string(&ipv6, "PrimaryService").is_some_and(is_service_uuid)
+}
+
+fn is_usable_upstream_dns(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            let is_tun_fake = a == 198 && (b == 18 || b == 19);
+            !v4.is_loopback() && !v4.is_unspecified() && !v4.is_link_local() && !is_tun_fake
+        }
+        std::net::IpAddr::V6(v6) => {
+            let is_link_local = (v6.segments()[0] & 0xffc0) == 0xfe80;
+            !v6.is_loopback() && !v6.is_unspecified() && !is_link_local
+        }
+    }
+}
+
+fn format_dns_upstream(ip: std::net::IpAddr) -> String {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+    }
+}
+
+fn parse_scutil_dns(output: &str) -> Vec<String> {
+    let mut servers = Vec::new();
+    let mut in_resolver = false;
+    let mut has_domain = false;
+    let mut block_ips: Vec<std::net::IpAddr> = Vec::new();
+    let flush = |has_domain: bool, block_ips: &mut Vec<std::net::IpAddr>, out: &mut Vec<String>| {
+        if !has_domain {
+            for ip in block_ips.drain(..) {
+                if is_usable_upstream_dns(ip) {
+                    let formatted = format_dns_upstream(ip);
+                    if !out.contains(&formatted) {
+                        out.push(formatted);
+                    }
+                }
+            }
+        } else {
+            block_ips.clear();
+        }
+    };
+    for raw in output.lines() {
+        let line = raw.trim();
+        if line.starts_with("resolver #") {
+            if in_resolver {
+                flush(has_domain, &mut block_ips, &mut servers);
+            }
+            in_resolver = true;
+            has_domain = false;
+            continue;
+        }
+        if !in_resolver {
+            continue;
+        }
+        if let Some((key, val)) = line.split_once(':') {
+            let key = key.trim();
+            let val = val.trim();
+            if key == "domain" && !val.is_empty() {
+                has_domain = true;
+            } else if key.starts_with("nameserver[")
+                && let Ok(ip) = val.parse::<std::net::IpAddr>()
+            {
+                block_ips.push(ip);
+            }
+        }
+    }
+    if in_resolver {
+        flush(has_domain, &mut block_ips, &mut servers);
+    }
+    servers
+}
+
+/// Returns real non-TUN upstream DNS servers configured on macOS network interfaces.
+///
+/// When TUN Mode sets `resolver #1` to `198.18.0.2`, macOS mirrors `198.18.0.2` into
+/// `/etc/resolv.conf`. Reading `scutil --dns` preserves the underlying interface DHCP/corporate
+/// DNS servers (such as `172.24.4.79` on `en0`) so profiles using `nameserver: [system]` do not
+/// fall back to poisoned public UDP DNS.
+pub fn system_dns_servers() -> Vec<String> {
+    let Ok(output) = Command::new("/usr/sbin/scutil")
+        .arg("--dns")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_scutil_dns(&String::from_utf8_lossy(&output.stdout))
 }
 
 fn active_services() -> Result<Vec<String>, VelaError> {
@@ -719,5 +811,36 @@ mod tests {
         assert_eq!(decoded_socks.previous.len(), 1);
         assert_eq!(decoded_socks.previous[0].kind, ProxyKind::SocksFirewall);
         Ok(())
+    }
+
+    #[test]
+    fn parses_scutil_dns_skipping_tun_fakeip_and_split_domains() {
+        let sample = r#"
+DNS configuration
+
+resolver #1
+  nameserver[0] : 198.18.0.2
+  flags    : Supplemental, Request A records
+  order    : 1
+
+resolver #2
+  nameserver[0] : 172.24.4.79
+  nameserver[1] : 127.0.0.1
+  if_index : 14 (en0)
+  order    : 200000
+
+resolver #3
+  domain   : local
+  nameserver[0] : 10.0.0.53
+  options  : mdns
+
+DNS configuration (for scoped queries)
+
+resolver #1
+  nameserver[0] : 172.24.4.79
+  nameserver[1] : 172.24.4.80
+  if_index : 14 (en0)
+"#;
+        assert_eq!(parse_scutil_dns(sample), vec!["172.24.4.79", "172.24.4.80"]);
     }
 }

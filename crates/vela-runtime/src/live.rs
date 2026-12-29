@@ -60,6 +60,8 @@ struct Live {
     proxies: ProxySnapshot,
     last_network_env: Option<NetworkEnvironment>,
     last_ipv6_available: Option<bool>,
+    #[cfg(target_os = "macos")]
+    last_system_dns: Vec<String>,
     capture: super::capture::CaptureManager,
     plugins: Arc<vela_plugin::PluginRegistry>,
     stability: super::observability::StabilityTracker,
@@ -1026,6 +1028,10 @@ async fn initialize(
         proxy,
         last_network_env: None,
         last_ipv6_available: initial_ipv6,
+        #[cfg(target_os = "macos")]
+        last_system_dns: disk(|| Ok(vela_platform::system_dns_servers()))
+            .await
+            .unwrap_or_default(),
         settings: SettingsSnapshot {
             dashboard,
             desktop,
@@ -1701,6 +1707,31 @@ impl Live {
             self.apply_network_automation_if_matched().await;
             self.realign_ipv6_if_changed().await;
         }
+        #[cfg(target_os = "macos")]
+        self.realign_tun_system_dns_if_changed().await;
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn realign_tun_system_dns_if_changed(&mut self) {
+        if self.enhanced.is_none() || !self.settings.connected {
+            return;
+        }
+        let Ok(dns) = disk(|| Ok(vela_platform::system_dns_servers())).await else {
+            return;
+        };
+        if dns.is_empty() || dns == self.last_system_dns {
+            return;
+        }
+        self.last_system_dns = dns;
+        let repo = self.repo.clone();
+        let Ok(Some(payload)) = disk(move || repo.runtime_payload()).await else {
+            return;
+        };
+        if payload.contains("system")
+            && let Err(error) = self.reload_payload(&payload).await
+        {
+            tracing::warn!(%error, "could not refresh TUN system DNS after network change");
+        }
     }
 
     async fn realign_ipv6_if_changed(&mut self) {
@@ -1804,17 +1835,17 @@ impl Live {
             }
         });
         #[cfg(target_os = "macos")]
-        let enhanced_active = self.enhanced.is_some();
+        let dashboard_secret = self
+            .enhanced
+            .as_ref()
+            .map(|session| session.secret().to_owned())
+            .unwrap_or_else(|| self.controller_secret.clone());
         #[cfg(not(target_os = "macos"))]
-        let enhanced_active = false;
+        let dashboard_secret = self.controller_secret.clone();
         let session = dashboard_session::DashboardSession {
             pid: std::process::id(),
             endpoint: self.client.endpoint.to_uri(),
-            secret: if enhanced_active {
-                String::new()
-            } else {
-                self.controller_secret.clone()
-            },
+            secret: dashboard_secret,
             connected: self.settings.connected,
             theme: self.settings.desktop.theme,
             language: self.settings.desktop.language,
