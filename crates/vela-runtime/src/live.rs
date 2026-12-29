@@ -65,6 +65,7 @@ struct Live {
     capture: super::capture::CaptureManager,
     plugins: Arc<vela_plugin::PluginRegistry>,
     stability: super::observability::StabilityTracker,
+    node_geo: crate::node_geo::NodeGeoTracker,
     tx: Publishers,
     events: mpsc::Sender<Event>,
     sensitive: String,
@@ -788,6 +789,7 @@ pub(super) async fn run(
                 live.settings.error = result.err().map(|e| e.to_string());
                 live.poll_network_environment().await;
                 live.publish_settings();
+                live.trigger_node_geo_probe();
             }
             _ = maintenance.tick() => {
                 if live.settings.login_item != LoginItemStatus::Unavailable
@@ -798,6 +800,7 @@ pub(super) async fn run(
                 if let Some(core) = &mut live.core && let Err(error) = core.supervise().await {
                     live.settings.error = Some(error.to_string());
                 }
+                live.trigger_node_geo_probe();
                 if live.refresh().await.is_err() {
                     live.settings.connected = false;
                     // Never leave our system proxy pointing at an unavailable core.
@@ -1004,6 +1007,8 @@ async fn initialize(
     let capture =
         super::capture::CaptureManager::new(repo.root(), tx.capture.clone(), plugins.clone());
     let stability = super::observability::StabilityTracker::new(tx.stability.clone());
+    let node_geo =
+        crate::node_geo::NodeGeoTracker::load(repo.root().to_path_buf(), tx.node_geo.clone());
     let initial_ipv6 = disk(|| Ok(vela_platform::has_ipv6_connectivity()))
         .await
         .ok();
@@ -1019,6 +1024,7 @@ async fn initialize(
         capture,
         plugins,
         stability,
+        node_geo,
         tx,
         events,
         sensitive: controller_secret.unwrap_or_default().to_string(),
@@ -1816,6 +1822,21 @@ impl Live {
             }
         }
     }
+    fn trigger_node_geo_probe(&self) {
+        if !self.settings.connected || !(self.settings.system_proxy || self.settings.tun) {
+            return;
+        }
+        let concord_path = self.core.as_ref().map(|c| c.executable().to_path_buf());
+        let connections = self.tx.connections.borrow().clone();
+        self.node_geo.ensure_active_probed(
+            concord_path,
+            self.settings.mode,
+            &self.proxies,
+            &connections,
+            self.settings.tun,
+        );
+    }
+
     fn capture_upstream_port(&self) -> u16 {
         if self.settings.connected && self.plugins.is_enabled(PLUGIN_ROUTING) {
             self.settings.mixed_port

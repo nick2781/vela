@@ -38,6 +38,7 @@ impl ActivityView {
             cx.observe(&stores.telemetry, |_, _, cx| cx.notify()),
             cx.observe(&stores.connections, |_, _, cx| cx.notify()),
             cx.observe(&stores.traffic_history, |_, _, cx| cx.notify()),
+            cx.observe(&stores.node_geo, |_, _, cx| cx.notify()),
             cx.observe(&stores.egress, |_, _, cx| cx.notify()),
             cx.observe(&stores.bridge, |_, _, cx| cx.notify()),
         ];
@@ -166,6 +167,7 @@ impl Render for ActivityView {
         let telemetry = self.stores.telemetry.read(cx).0.clone();
         let connections = self.stores.connections.read(cx).0.clone();
         let traffic_history = self.stores.traffic_history.read(cx).0.clone();
+        let node_geo = self.stores.node_geo.read(cx).0.clone();
         let egress_result = self.stores.egress.read(cx).result.clone();
         let focus_mode = self.stores.focus_mode(cx);
 
@@ -181,13 +183,18 @@ impl Render for ActivityView {
             .map(|since| format_duration_hms(since.elapsed()))
             .unwrap_or_else(|| "00:00:00".into());
 
-        let exit: ActiveExitInfo =
-            resolve_active_exit(settings.mode, &proxies, egress_result.as_deref(), locale);
+        let exit: ActiveExitInfo = resolve_active_exit(
+            settings.mode,
+            &proxies,
+            egress_result.as_deref(),
+            &node_geo,
+            locale,
+        );
         let topology = resolve_map_topology(
             settings.mode,
             &proxies,
             &connections,
-            egress_result.as_deref(),
+            &node_geo,
             &exit,
             locale,
         );
@@ -320,8 +327,8 @@ impl Render for ActivityView {
                     }),
             );
 
-        let show_route_legend = !topology.is_direct_only
-            && (topology.routes.len() >= 2 || topology.routes.iter().any(|r| r.hops.len() >= 2));
+        let show_route_legend =
+            protected && !topology.is_direct_only && !topology.routes.is_empty();
 
         let route_legend = show_route_legend.then(|| {
             let legend_rows: Vec<AnyElement> = topology
@@ -330,7 +337,7 @@ impl Render for ActivityView {
                 .take(3)
                 .enumerate()
                 .map(|(idx, route)| {
-                    let accent = route_accent(route.color_idx, settings.connected, cx);
+                    let accent = route_accent(route.color_idx, protected, cx);
                     let path_text = format_route_hops(&topology.origin_label, &route.hops);
                     div()
                         .id(("hero-route-legend", idx))
@@ -410,7 +417,7 @@ impl Render for ActivityView {
             .overflow_hidden()
             .child(render_world_map_canvas(
                 &topology,
-                settings.connected,
+                protected,
                 show_route_legend,
                 settings.mock,
                 locale,
@@ -440,15 +447,16 @@ impl Render for ActivityView {
                 )
             })
             .when_some(route_legend, |stage, legend| stage.child(legend))
-            // Center-bottom hero status pill
+            // Hero status pill: bottom-right when route legend is visible (zero overlap at any
+            // width), or centered at bottom when standby/direct.
             .child(
                 div()
                     .absolute()
-                    .left_0()
-                    .right_0()
                     .bottom_3()
-                    .flex()
-                    .justify_center()
+                    .when(show_route_legend, |d| d.right_3())
+                    .when(!show_route_legend, |d| {
+                        d.left_0().right_0().flex().justify_center()
+                    })
                     .child(status_pill_bar),
             );
 
@@ -655,6 +663,12 @@ impl Render for ActivityView {
                     } else {
                         addr.ip.to_string()
                     }
+                })
+                .or_else(|| {
+                    protected
+                        .then(|| topology.routes.first().and_then(|r| r.hops.last()))
+                        .flatten()
+                        .map(|hop| format!("{} · {}", hop.label, hop.ip))
                 })
                 .unwrap_or_else(|| {
                     if is_zh {

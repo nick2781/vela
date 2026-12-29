@@ -119,6 +119,7 @@ stores! {
     DnsStreamStore => DnsStreamSnapshot,
     StabilityStore => StabilitySnapshot,
     TrafficHistoryStore => TrafficHistorySnapshot,
+    NodeGeoStore => NodeGeoSnapshot,
 }
 
 pub struct SettingsStore {
@@ -166,6 +167,7 @@ pub struct AppStores {
     pub dns_stream: Entity<DnsStreamStore>,
     pub stability: Entity<StabilityStore>,
     pub traffic_history: Entity<TrafficHistoryStore>,
+    pub node_geo: Entity<NodeGeoStore>,
     pub settings: Entity<SettingsStore>,
     pub egress: Entity<EgressStore>,
     pub bridge: Entity<WorkspaceBridge>,
@@ -195,6 +197,7 @@ impl AppStores {
             stability: cx.new(|_| StabilityStore(runtime.stability.borrow().clone())),
             traffic_history: cx
                 .new(|_| TrafficHistoryStore(runtime.traffic_history.borrow().clone())),
+            node_geo: cx.new(|_| NodeGeoStore(runtime.node_geo.borrow().clone())),
             settings: cx.new(|_| SettingsStore {
                 locale: mock_locale_override(settings.mock)
                     .unwrap_or_else(|| preferred_locale(settings.desktop.language, locale)),
@@ -242,6 +245,7 @@ impl AppStores {
         bridge!(dns_stream);
         bridge!(stability);
         bridge!(traffic_history);
+        bridge!(node_geo);
         let mut update_rx = stores.runtime.update.clone();
         let update_entity = stores.update.downgrade();
         cx.spawn(async move |cx| {

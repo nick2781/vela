@@ -2,6 +2,12 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [2.0.4] - 2026-12-29
+### Changed
+- **Objective Exit-IP World Map Geolocation**: Removed node-name keyword guessing from the Overview world map. Active exits and multi-hop transit relays are now probed on demand via an isolated, short-lived Concord probe instance using per-node `listeners:` (`proxy: <node>`) to obtain real exit IPs, ISO country codes, cities, and `(latitude, longitude)` coordinates (cached by node config fingerprint for 6 hours).
+- **Standby Darkened Map When Unprotected**: When both **System Proxy** and **TUN** are disabled (or the core is disconnected), the Overview world map now enters a calm standby state with only the dot-matrix map and muted local origin anchor — turning off exit blooms, routing arcs, flow comets, and idle animation frames. Keeping **TUN** enabled while **System Proxy** is off continues lighting active routes normally.
+- **Collision-Free Route Legend & Status Pill**: Aligned the status pill to the bottom-right when the bottom-left active route legend (now displaying real exit IPs) is visible so they never collide at any window width.
+
 ## [2.0.3] - 2026-12-29
 ### Fixed
 - **macOS `system` DNS Resolution in TUN Mode**: When Concord TUN Mode sets macOS `resolver #1` to `198.18.0.2`, macOS mirrors `198.18.0.2` into `/etc/resolv.conf`, causing profiles with `dns.nameserver: [system]` to fall back to public UDP DNS instead of the interface's real DHCP/corporate DNS. Vela now resolves real non-TUN macOS interface DNS servers from `scutil --dns`, automatically expands `system` DNS placeholders when staging TUN configs, and hot-reloads on network changes.

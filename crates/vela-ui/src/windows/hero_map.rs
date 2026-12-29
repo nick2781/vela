@@ -8,7 +8,8 @@ use std::{
     time::Instant,
 };
 use vela_domain::{
-    ConnectionSnapshot, EgressReport, OutboundMode, ProxyGroup, ProxyNode, ProxySnapshot, VelaError,
+    ConnectionSnapshot, EgressReport, NodeExitGeo, NodeGeoSnapshot, OutboundMode, ProxyGroup,
+    ProxyNode, ProxySnapshot, VelaError,
 };
 
 /// Standard Natural Earth 110m land mask rasterized in Tom Patterson's Natural Earth projection
@@ -133,325 +134,27 @@ fn project_natural_earth(lon_deg: f32, lat_deg: f32) -> (f32, f32) {
     (u, v)
 }
 
-#[derive(Clone, Copy, Debug)]
-struct RegionDef {
-    code: &'static str,
-    flag: &'static str,
-    name_en: &'static str,
-    name_zh: &'static str,
-    lon: f32,
-    lat: f32,
-    tokens: &'static [&'static str],
-}
-
-const REGIONS: &[RegionDef] = &[
-    RegionDef {
-        code: "HK",
-        flag: "🇭🇰",
-        name_en: "Hong Kong",
-        name_zh: "香港",
-        lon: 114.2,
-        lat: 22.3,
-        tokens: &["🇭🇰", "香港", "hong kong", "hongkong", "hk"],
-    },
-    RegionDef {
-        code: "TW",
-        flag: "🇹🇼",
-        name_en: "Taiwan",
-        name_zh: "台湾",
-        lon: 121.5,
-        lat: 25.0,
-        tokens: &["🇹🇼", "台湾", "台北", "taiwan", "taipei", "tw"],
-    },
-    RegionDef {
-        code: "JP",
-        flag: "🇯🇵",
-        name_en: "Japan",
-        name_zh: "日本",
-        lon: 139.7,
-        lat: 35.7,
-        tokens: &[
-            "🇯🇵", "日本", "东京", "大阪", "japan", "tokyo", "osaka", "jp",
-        ],
-    },
-    RegionDef {
-        code: "SG",
-        flag: "🇸🇬",
-        name_en: "Singapore",
-        name_zh: "新加坡",
-        lon: 103.8,
-        lat: 1.35,
-        tokens: &["🇸🇬", "新加坡", "狮城", "singapore", "sg"],
-    },
-    RegionDef {
-        code: "KR",
-        flag: "🇰🇷",
-        name_en: "South Korea",
-        name_zh: "韩国",
-        lon: 127.0,
-        lat: 37.5,
-        tokens: &["🇰🇷", "韩国", "首尔", "korea", "seoul", "kr"],
-    },
-    RegionDef {
-        code: "US",
-        flag: "🇺🇸",
-        name_en: "United States",
-        name_zh: "美国",
-        lon: -118.2,
-        lat: 35.0,
-        tokens: &[
-            "🇺🇸",
-            "美国",
-            "洛杉矶",
-            "硅谷",
-            "圣何塞",
-            "西雅图",
-            "纽约",
-            "united states",
-            "usa",
-            "los angeles",
-            "san jose",
-            "silicon",
-            "seattle",
-            "new york",
-            "dallas",
-            "chicago",
-            "us",
-        ],
-    },
-    RegionDef {
-        code: "UK",
-        flag: "🇬🇧",
-        name_en: "United Kingdom",
-        name_zh: "英国",
-        lon: -0.1,
-        lat: 51.5,
-        tokens: &["🇬🇧", "英国", "伦敦", "united kingdom", "london", "uk", "gb"],
-    },
-    RegionDef {
-        code: "DE",
-        flag: "🇩🇪",
-        name_en: "Germany",
-        name_zh: "德国",
-        lon: 8.7,
-        lat: 50.1,
-        tokens: &["🇩🇪", "德国", "法兰克福", "germany", "frankfurt", "de"],
-    },
-    RegionDef {
-        code: "FR",
-        flag: "🇫🇷",
-        name_en: "France",
-        name_zh: "法国",
-        lon: 2.35,
-        lat: 48.8,
-        tokens: &["🇫🇷", "法国", "巴黎", "france", "paris", "fr"],
-    },
-    RegionDef {
-        code: "NL",
-        flag: "🇳🇱",
-        name_en: "Netherlands",
-        name_zh: "荷兰",
-        lon: 4.9,
-        lat: 52.4,
-        tokens: &["🇳🇱", "荷兰", "阿姆斯特丹", "netherlands", "amsterdam", "nl"],
-    },
-    RegionDef {
-        code: "CA",
-        flag: "🇨🇦",
-        name_en: "Canada",
-        name_zh: "加拿大",
-        lon: -79.4,
-        lat: 45.5,
-        tokens: &[
-            "🇨🇦",
-            "加拿大",
-            "多伦多",
-            "温哥华",
-            "canada",
-            "toronto",
-            "vancouver",
-            "ca",
-        ],
-    },
-    RegionDef {
-        code: "AU",
-        flag: "🇦🇺",
-        name_en: "Australia",
-        name_zh: "澳大利亚",
-        lon: 151.2,
-        lat: -33.9,
-        tokens: &[
-            "🇦🇺",
-            "澳大利亚",
-            "澳洲",
-            "悉尼",
-            "australia",
-            "sydney",
-            "au",
-        ],
-    },
-    RegionDef {
-        code: "IN",
-        flag: "🇮🇳",
-        name_en: "India",
-        name_zh: "印度",
-        lon: 72.9,
-        lat: 19.1,
-        tokens: &["🇮🇳", "印度", "孟买", "india", "mumbai", "in"],
-    },
-    RegionDef {
-        code: "RU",
-        flag: "🇷🇺",
-        name_en: "Russia",
-        name_zh: "俄罗斯",
-        lon: 37.6,
-        lat: 55.7,
-        tokens: &["🇷🇺", "俄罗斯", "莫斯科", "russia", "moscow", "ru"],
-    },
-    RegionDef {
-        code: "TR",
-        flag: "🇹🇷",
-        name_en: "Turkey",
-        name_zh: "土耳其",
-        lon: 29.0,
-        lat: 41.0,
-        tokens: &["🇹🇷", "土耳其", "伊斯坦布尔", "turkey", "istanbul", "tr"],
-    },
-    RegionDef {
-        code: "BR",
-        flag: "🇧🇷",
-        name_en: "Brazil",
-        name_zh: "巴西",
-        lon: -46.6,
-        lat: -23.5,
-        tokens: &["🇧🇷", "巴西", "圣保罗", "brazil", "sao paulo", "br"],
-    },
-    RegionDef {
-        code: "AE",
-        flag: "🇦🇪",
-        name_en: "UAE",
-        name_zh: "阿联酋",
-        lon: 55.3,
-        lat: 25.2,
-        tokens: &["🇦🇪", "阿联酋", "迪拜", "dubai", "uae", "ae"],
-    },
-    RegionDef {
-        code: "MY",
-        flag: "🇲🇾",
-        name_en: "Malaysia",
-        name_zh: "马来西亚",
-        lon: 101.7,
-        lat: 3.1,
-        tokens: &["🇲🇾", "马来西亚", "马来", "吉隆坡", "malaysia", "my"],
-    },
-    RegionDef {
-        code: "TH",
-        flag: "🇹🇭",
-        name_en: "Thailand",
-        name_zh: "泰国",
-        lon: 100.5,
-        lat: 13.7,
-        tokens: &["🇹🇭", "泰国", "曼谷", "thailand", "bangkok", "th"],
-    },
-    RegionDef {
-        code: "VN",
-        flag: "🇻🇳",
-        name_en: "Vietnam",
-        name_zh: "越南",
-        lon: 106.7,
-        lat: 10.8,
-        tokens: &["🇻🇳", "越南", "胡志明", "河内", "vietnam", "vn"],
-    },
-    RegionDef {
-        code: "PH",
-        flag: "🇵🇭",
-        name_en: "Philippines",
-        name_zh: "菲律宾",
-        lon: 121.0,
-        lat: 14.6,
-        tokens: &["🇵🇭", "菲律宾", "马尼拉", "philippines", "manila", "ph"],
-    },
-    RegionDef {
-        code: "CH",
-        flag: "🇨🇭",
-        name_en: "Switzerland",
-        name_zh: "瑞士",
-        lon: 8.5,
-        lat: 47.4,
-        tokens: &["🇨🇭", "瑞士", "苏黎世", "switzerland", "zurich", "ch"],
-    },
-    RegionDef {
-        code: "SE",
-        flag: "🇸🇪",
-        name_en: "Sweden",
-        name_zh: "瑞典",
-        lon: 18.1,
-        lat: 59.3,
-        tokens: &["🇸🇪", "瑞典", "斯德哥尔摩", "sweden", "stockholm", "se"],
-    },
-    RegionDef {
-        code: "IE",
-        flag: "🇮🇪",
-        name_en: "Ireland",
-        name_zh: "爱尔兰",
-        lon: -6.3,
-        lat: 53.3,
-        tokens: &["🇮🇪", "爱尔兰", "都柏林", "ireland", "dublin", "ie"],
-    },
-    RegionDef {
-        code: "IT",
-        flag: "🇮🇹",
-        name_en: "Italy",
-        name_zh: "意大利",
-        lon: 9.2,
-        lat: 45.5,
-        tokens: &["🇮🇹", "意大利", "米兰", "italy", "milan", "it"],
-    },
-    RegionDef {
-        code: "ES",
-        flag: "🇪🇸",
-        name_en: "Spain",
-        name_zh: "西班牙",
-        lon: -3.7,
-        lat: 40.4,
-        tokens: &["🇪🇸", "西班牙", "马德里", "spain", "madrid", "es"],
-    },
-    RegionDef {
-        code: "MO",
-        flag: "🇲🇴",
-        name_en: "Macau",
-        name_zh: "澳门",
-        lon: 113.5,
-        lat: 22.2,
-        tokens: &["🇲🇴", "澳门", "macau", "macao", "mo"],
-    },
-    RegionDef {
-        code: "CN",
-        flag: "🇨🇳",
-        name_en: "China",
-        name_zh: "中国",
-        lon: 116.4,
-        lat: 35.0,
-        tokens: &["🇨🇳", "中国", "北京", "上海", "广州", "深圳", "china", "cn"],
-    },
-];
-
 #[derive(Clone, Debug)]
 pub(super) struct ActiveExitInfo {
     pub primary_group: Option<String>,
     pub leaf_node: Option<String>,
     pub delay_ms: Option<u32>,
-    pub flag: &'static str,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub flag: String,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub location_label: String,
+    pub ip: Option<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub coord: Option<(f32, f32)>,
     pub is_direct: bool,
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct RouteHop {
-    pub code: &'static str,
-    pub flag: &'static str,
+    pub code: String,
+    pub flag: String,
     pub label: String,
+    pub ip: String,
     pub coord: (f32, f32),
     pub delay_ms: Option<u32>,
 }
@@ -468,51 +171,28 @@ pub(super) struct GeoRoute {
 #[derive(Clone, Debug)]
 pub(super) struct MapTopology {
     pub origin_label: String,
-    pub origin_coord: (f32, f32),
+    pub origin_coord: Option<(f32, f32)>,
     pub routes: Vec<GeoRoute>,
     pub is_direct_only: bool,
     pub direct_label: String,
+    pub probing: bool,
 }
 
-fn token_matches(haystack_lower: &str, token: &str) -> bool {
-    if token.len() == 2 && token.is_ascii() {
-        let bytes = haystack_lower.as_bytes();
-        let needle = token.as_bytes();
-        let mut idx = 0;
-        while idx + 2 <= bytes.len() {
-            if &bytes[idx..idx + 2] == needle {
-                let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphabetic();
-                let right_ok = idx + 2 == bytes.len() || !bytes[idx + 2].is_ascii_alphabetic();
-                if left_ok && right_ok {
-                    return true;
-                }
-            }
-            idx += 1;
-        }
-        false
-    } else {
-        haystack_lower.contains(token)
-    }
-}
-
-fn match_region(text: &str) -> Option<&'static RegionDef> {
-    let lower = text.to_lowercase();
-    REGIONS
-        .iter()
-        .find(|region| region.tokens.iter().any(|tok| token_matches(&lower, tok)))
-}
-
-fn region_to_hop(region: &'static RegionDef, delay_ms: Option<u32>, is_zh: bool) -> RouteHop {
+fn geo_to_hop(geo: &NodeExitGeo, delay_ms: Option<u32>) -> RouteHop {
+    let code = {
+        let cc = geo.country_code.trim().to_ascii_uppercase();
+        if cc.is_empty() { geo.ip.clone() } else { cc }
+    };
+    let flag = {
+        let f = geo.flag_emoji();
+        if f.is_empty() { "🌐".into() } else { f }
+    };
     RouteHop {
-        code: region.code,
-        flag: region.flag,
-        label: if is_zh {
-            region.name_zh
-        } else {
-            region.name_en
-        }
-        .to_owned(),
-        coord: (region.lon, region.lat),
+        code,
+        flag,
+        label: geo.place_label(),
+        ip: geo.ip.clone(),
+        coord: (geo.longitude, geo.latitude),
         delay_ms,
     }
 }
@@ -570,22 +250,26 @@ fn expand_proxy_target(
     out.push(trimmed.to_owned());
 }
 
-fn nodes_to_geo_hops(proxies: &ProxySnapshot, node_names: &[String], is_zh: bool) -> Vec<RouteHop> {
+fn nodes_to_geo_hops(
+    proxies: &ProxySnapshot,
+    node_names: &[String],
+    node_geo: &NodeGeoSnapshot,
+) -> Vec<RouteHop> {
     let mut hops: Vec<RouteHop> = Vec::new();
     for name in node_names {
-        let Some(region) = match_region(name) else {
+        let Some(geo) = node_geo.nodes.get(name) else {
             continue;
         };
         let delay = lookup_node_delay(proxies, name);
         if let Some(last) = hops.last_mut()
-            && last.code == region.code
+            && last.ip == geo.ip
         {
             if delay.is_some() {
                 last.delay_ms = delay;
             }
             continue;
         }
-        hops.push(region_to_hop(region, delay, is_zh));
+        hops.push(geo_to_hop(geo, delay));
     }
     hops
 }
@@ -645,41 +329,49 @@ pub(super) fn resolve_active_exit(
     mode: OutboundMode,
     proxies: &ProxySnapshot,
     egress: Option<&Result<EgressReport, VelaError>>,
+    node_geo: &NodeGeoSnapshot,
     locale: Locale,
 ) -> ActiveExitInfo {
     let is_zh = matches!(locale, Locale::ZhCn);
     if mode == OutboundMode::Direct {
-        let direct_loc = egress
+        let origin = node_geo.origin.as_ref();
+        let direct_addr = egress
             .and_then(|res| res.as_ref().ok())
-            .and_then(|rep| rep.direct_address.as_ref().ok())
-            .map(|addr| addr.location.clone())
-            .filter(|loc| !loc.trim().is_empty());
-        let matched = direct_loc.as_deref().and_then(match_region);
-        return ActiveExitInfo {
-            primary_group: None,
-            leaf_node: Some(t(locale, Text::Direct).to_owned()),
-            delay_ms: egress
-                .and_then(|res| res.as_ref().ok())
-                .and_then(|rep| rep.direct_address.as_ref().ok())
-                .map(|addr| addr.elapsed_ms as u32),
-            flag: matched.map_or("🌐", |r| r.flag),
-            location_label: direct_loc.unwrap_or_else(|| {
+            .and_then(|rep| rep.direct_address.as_ref().ok());
+        let flag = origin
+            .map(NodeExitGeo::flag_emoji)
+            .filter(|f| !f.is_empty())
+            .unwrap_or_else(|| "🌐".into());
+        let location_label = origin
+            .map(NodeExitGeo::place_label)
+            .or_else(|| {
+                direct_addr
+                    .map(|a| a.location.clone())
+                    .filter(|l| !l.trim().is_empty())
+            })
+            .unwrap_or_else(|| {
                 if is_zh {
                     "直连出口".into()
                 } else {
                     "Direct".into()
                 }
-            }),
-            coord: matched.map(|r| (r.lon, r.lat)).or(Some((116.4, 35.0))),
+            });
+        return ActiveExitInfo {
+            primary_group: None,
+            leaf_node: Some(t(locale, Text::Direct).to_owned()),
+            delay_ms: direct_addr.map(|addr| addr.elapsed_ms as u32),
+            flag,
+            location_label,
+            ip: origin
+                .map(|g| g.ip.clone())
+                .or_else(|| direct_addr.map(|a| a.ip.to_string())),
+            coord: origin.map(|g| (g.longitude, g.latitude)),
             is_direct: true,
         };
     }
 
     let primary = primary_selectable_group(proxies);
     let primary_group = primary.map(|g| g.name.clone());
-    let selected_entry = primary
-        .map(|g| g.selected.clone())
-        .filter(|s| !s.trim().is_empty());
     let (leaf_node, node_delay) = primary
         .map(|g| resolve_leaf(proxies, g))
         .unwrap_or((None, None));
@@ -688,6 +380,9 @@ pub(super) fn resolve_active_exit(
         .as_deref()
         .is_some_and(|name| name.eq_ignore_ascii_case("direct"));
 
+    let measured = leaf_node
+        .as_deref()
+        .and_then(|name| node_geo.nodes.get(name));
     let egress_addr = egress.and_then(|res| res.as_ref().ok()).and_then(|rep| {
         if is_direct {
             rep.direct_address.as_ref().ok()
@@ -695,23 +390,18 @@ pub(super) fn resolve_active_exit(
             rep.address.as_ref().ok()
         }
     });
-
-    let region = leaf_node
-        .as_deref()
-        .and_then(match_region)
-        .or_else(|| selected_entry.as_deref().and_then(match_region))
-        .or_else(|| egress_addr.and_then(|addr| match_region(&addr.location)));
-
     let delay_ms = node_delay.or_else(|| egress_addr.map(|addr| addr.elapsed_ms as u32));
 
-    if let Some(r) = region {
+    if let Some(geo) = measured {
+        let flag = geo.flag_emoji();
         ActiveExitInfo {
             primary_group,
             leaf_node,
             delay_ms,
-            flag: r.flag,
-            location_label: if is_zh { r.name_zh } else { r.name_en }.to_owned(),
-            coord: Some((r.lon, r.lat)),
+            flag: if flag.is_empty() { "🌐".into() } else { flag },
+            location_label: geo.place_label(),
+            ip: Some(geo.ip.clone()),
+            coord: Some((geo.longitude, geo.latitude)),
             is_direct,
         }
     } else if let Some(addr) = egress_addr
@@ -721,9 +411,10 @@ pub(super) fn resolve_active_exit(
             primary_group,
             leaf_node,
             delay_ms,
-            flag: "🌐",
+            flag: "🌐".into(),
             location_label: addr.location.clone(),
-            coord: Some((114.2, 22.3)),
+            ip: Some(addr.ip.to_string()),
+            coord: None,
             is_direct,
         }
     } else {
@@ -731,7 +422,7 @@ pub(super) fn resolve_active_exit(
             primary_group,
             leaf_node,
             delay_ms,
-            flag: "🌐",
+            flag: "🌐".into(),
             location_label: if is_direct {
                 t(locale, Text::Direct).to_owned()
             } else if is_zh {
@@ -739,46 +430,40 @@ pub(super) fn resolve_active_exit(
             } else {
                 "Auto Route".into()
             },
-            coord: Some((114.2, 22.3)),
+            ip: None,
+            coord: None,
             is_direct,
         }
     }
 }
 
-/// Resolves the live multi-exit & multi-hop geographic routing topology (`A → Exit`, `A → B → SG`,
-/// `A → B → HK`) from active connections, `Relay` groups, and `dialer-proxy` chains.
+/// Resolves the live multi-exit & multi-hop geographic routing topology strictly from objective
+/// measured exit IP geolocation (`NodeGeoSnapshot`), never guessing locations from node names.
 pub(super) fn resolve_map_topology(
     mode: OutboundMode,
     proxies: &ProxySnapshot,
     connections: &ConnectionSnapshot,
-    egress: Option<&Result<EgressReport, VelaError>>,
+    node_geo: &NodeGeoSnapshot,
     primary_exit: &ActiveExitInfo,
     locale: Locale,
 ) -> MapTopology {
     let is_zh = matches!(locale, Locale::ZhCn);
-    let direct_loc = egress
-        .and_then(|res| res.as_ref().ok())
-        .and_then(|rep| rep.direct_address.as_ref().ok())
-        .map(|addr| addr.location.clone())
-        .filter(|loc| !loc.trim().is_empty());
-    let origin_region = direct_loc.as_deref().and_then(match_region);
-    let origin_coord = origin_region
-        .map(|r| (r.lon, r.lat))
-        .unwrap_or((118.8, 32.0));
+    let origin = node_geo.origin.as_ref();
+    let origin_coord = origin.map(|g| (g.longitude, g.latitude));
     let origin_label = if is_zh { "本机" } else { "Local" }.to_owned();
-    let direct_label = if is_zh {
-        format!(
-            "{} {}",
-            origin_region.map_or("🌐", |r| r.flag),
-            direct_loc.as_deref().unwrap_or("直连出口")
-        )
+    let direct_label = if let Some(g) = origin {
+        let flag = g.flag_emoji();
+        if flag.is_empty() {
+            format!("{} · {}", g.place_label(), g.ip)
+        } else {
+            format!("{} {} · {}", flag, g.place_label(), g.ip)
+        }
+    } else if is_zh {
+        "🌐 直连出口".into()
     } else {
-        format!(
-            "{} {}",
-            origin_region.map_or("🌐", |r| r.flag),
-            direct_loc.as_deref().unwrap_or("Direct")
-        )
+        "🌐 Direct".into()
     };
+    let probing = !node_geo.probing.is_empty();
 
     if mode == OutboundMode::Direct || primary_exit.is_direct {
         return MapTopology {
@@ -787,6 +472,7 @@ pub(super) fn resolve_map_topology(
             routes: Vec::new(),
             is_direct_only: true,
             direct_label,
+            probing,
         };
     }
 
@@ -797,18 +483,7 @@ pub(super) fn resolve_map_topology(
             let mut visited = HashSet::new();
             expand_proxy_target(proxies, &group.name, &mut visited, &mut expanded);
         }
-        let mut hops = nodes_to_geo_hops(proxies, &expanded, is_zh);
-        if hops.is_empty()
-            && let Some(coord) = primary_exit.coord
-        {
-            hops.push(RouteHop {
-                code: "EXIT",
-                flag: primary_exit.flag,
-                label: primary_exit.location_label.clone(),
-                coord,
-                delay_ms: primary_exit.delay_ms,
-            });
-        }
+        let hops = nodes_to_geo_hops(proxies, &expanded, node_geo);
         let routes = if hops.is_empty() {
             Vec::new()
         } else {
@@ -829,6 +504,7 @@ pub(super) fn resolve_map_topology(
             routes,
             is_direct_only: false,
             direct_label,
+            probing,
         };
     }
 
@@ -839,7 +515,7 @@ pub(super) fn resolve_map_topology(
         connections: usize,
     }
 
-    let mut aggregated: HashMap<Vec<&'static str>, AggRoute> = HashMap::new();
+    let mut aggregated: HashMap<Vec<String>, AggRoute> = HashMap::new();
     for conn in &connections.active {
         if conn.chains.is_empty() {
             continue;
@@ -855,24 +531,21 @@ pub(super) fn resolve_map_topology(
             .cloned()
             .unwrap_or_else(|| "Proxy".to_owned());
 
-        // Extract hop chain from `conn.chains`: skip pure group names that resolve to regions via
-        // later elements, expand Relay groups and dialer-proxy chains cleanly.
         let mut leaf_names: Vec<String> = Vec::new();
         let mut visited = HashSet::new();
         for (idx, seg) in conn.chains.iter().enumerate() {
             let is_group = proxies.groups.iter().any(|g| g.name == *seg);
             if idx == 0 && is_group && conn.chains.len() > 1 {
-                // Policy group prefix; concrete hop nodes follow in `conn.chains`.
                 continue;
             }
             expand_proxy_target(proxies, seg, &mut visited, &mut leaf_names);
         }
-        let hops = nodes_to_geo_hops(proxies, &leaf_names, is_zh);
+        let hops = nodes_to_geo_hops(proxies, &leaf_names, node_geo);
         if hops.is_empty() {
             continue;
         }
 
-        let key: Vec<&'static str> = hops.iter().map(|h| h.code).collect();
+        let key: Vec<String> = hops.iter().map(|h| h.ip.clone()).collect();
         let entry = aggregated.entry(key).or_insert_with(|| AggRoute {
             policy_counts: HashMap::new(),
             hops: hops.clone(),
@@ -901,18 +574,18 @@ pub(super) fn resolve_map_topology(
         })
         .collect();
 
-    // Idle fallback: if no active proxy connections yet, preview distinct configured group exits.
+    // Idle fallback: if no active proxy connections yet, preview distinct measured group exits.
     if routes.is_empty() {
-        let mut seen_keys: HashSet<Vec<&'static str>> = HashSet::new();
+        let mut seen_keys: HashSet<Vec<String>> = HashSet::new();
         for group in &proxies.groups {
             let mut expanded = Vec::new();
             let mut visited = HashSet::new();
             expand_proxy_target(proxies, &group.name, &mut visited, &mut expanded);
-            let hops = nodes_to_geo_hops(proxies, &expanded, is_zh);
+            let hops = nodes_to_geo_hops(proxies, &expanded, node_geo);
             if hops.is_empty() {
                 continue;
             }
-            let key: Vec<&'static str> = hops.iter().map(|h| h.code).collect();
+            let key: Vec<String> = hops.iter().map(|h| h.ip.clone()).collect();
             if seen_keys.insert(key) {
                 routes.push(GeoRoute {
                     policy: group.name.clone(),
@@ -928,42 +601,16 @@ pub(super) fn resolve_map_topology(
         }
     }
 
-    // Fallback to primary_exit if still empty.
-    if routes.is_empty()
-        && let Some(coord) = primary_exit.coord
-    {
-        routes.push(GeoRoute {
-            policy: primary_exit
-                .primary_group
-                .clone()
-                .unwrap_or_else(|| "Proxy".into()),
-            hops: vec![RouteHop {
-                code: "EXIT",
-                flag: primary_exit.flag,
-                label: primary_exit.location_label.clone(),
-                coord,
-                delay_ms: primary_exit.delay_ms,
-            }],
-            connections: 0,
-            is_primary: true,
-            color_idx: 0,
-        });
-    }
-
-    // Sort: highest connection count first, then primary exit match, then shorter/deterministic.
-    let primary_region_code = primary_exit
-        .leaf_node
-        .as_deref()
-        .and_then(match_region)
-        .map(|r| r.code);
+    // Sort: highest connection count first, then primary exit IP match, then deterministic.
+    let primary_ip = primary_exit.ip.as_deref();
     routes.sort_by(|a, b| {
         b.connections
             .cmp(&a.connections)
             .then_with(|| {
                 let a_match =
-                    primary_region_code.is_some_and(|c| a.hops.last().is_some_and(|h| h.code == c));
+                    primary_ip.is_some_and(|ip| a.hops.last().is_some_and(|h| h.ip == ip));
                 let b_match =
-                    primary_region_code.is_some_and(|c| b.hops.last().is_some_and(|h| h.code == c));
+                    primary_ip.is_some_and(|ip| b.hops.last().is_some_and(|h| h.ip == ip));
                 b_match.cmp(&a_match)
             })
             .then_with(|| b.hops.len().cmp(&a.hops.len()))
@@ -981,6 +628,7 @@ pub(super) fn resolve_map_topology(
         routes,
         is_direct_only: false,
         direct_label,
+        probing,
     }
 }
 
@@ -1217,7 +865,7 @@ fn paint_circle_ring(window: &mut Window, cx: f32, cy: f32, r: f32, width: f32, 
 /// exit sonar beacons, and zero-collision floating labels.
 pub(super) fn render_world_map_canvas(
     topology: &MapTopology,
-    connected: bool,
+    active: bool,
     has_legend: bool,
     is_mock: bool,
     locale: Locale,
@@ -1229,7 +877,7 @@ pub(super) fn render_world_map_canvas(
     let is_zh = matches!(locale, Locale::ZhCn);
     let base_dot_color = theme.foreground;
     let base_alpha = if dark { 0.24_f32 } else { 0.23_f32 };
-    let origin_color = if connected {
+    let origin_color = if active {
         theme.success
     } else {
         theme.muted_foreground
@@ -1245,7 +893,7 @@ pub(super) fn render_world_map_canvas(
         theme.group_box.opacity(0.96)
     };
     let label_fg = theme.foreground;
-    let route_colors: Vec<Hsla> = (0..4).map(|i| route_accent(i, connected, cx)).collect();
+    let route_colors: Vec<Hsla> = (0..4).map(|i| route_accent(i, active, cx)).collect();
     let topology = topology.clone();
 
     canvas(
@@ -1282,11 +930,65 @@ pub(super) fn render_world_map_canvas(
             let cell_h = map_h / DOT_MAP_ROWS as f32;
             let base_dot_d = (cell_w * 0.45).clamp(1.9, 2.9);
 
-            let origin_pt = project(topology.origin_coord);
+            let origin_pt = topology.origin_coord.map(&project);
 
-            // Collect unique final exits (with strongest route color/priority) and transit-only hops.
+            // Standby state (System Proxy OFF and TUN OFF, or disconnected): render ONLY the calm
+            // dot-matrix world map and a soft muted local origin dot — zero lit arcs or beacons.
+            if !active {
+                for row in 0..DOT_MAP_ROWS {
+                    let py_pos = map_y0 + (row as f32 + 0.5) * cell_h;
+                    let v_fade = ((py_pos - oy) / 18.0)
+                        .min((oy + h - py_pos) / 22.0)
+                        .clamp(0.55, 1.0);
+                    for col in 0..DOT_MAP_COLS {
+                        if !dot_map_is_land(row, col) {
+                            continue;
+                        }
+                        let px_pos = map_x0 + (col as f32 + 0.5) * cell_w;
+                        let edge_dist = (px_pos - ox).min(ox + w - px_pos);
+                        let h_fade = (edge_dist / 36.0).clamp(0.55, 1.0);
+                        let r = base_dot_d * 0.5;
+                        window.paint_quad(
+                            fill(
+                                Bounds {
+                                    origin: point(px(px_pos - r), px(py_pos - r)),
+                                    size: size(px(base_dot_d), px(base_dot_d)),
+                                },
+                                base_dot_color.opacity(base_alpha * 0.85 * h_fade * v_fade),
+                            )
+                            .corner_radii(Corners::all(px(r))),
+                        );
+                    }
+                }
+                if let Some(opt) = origin_pt {
+                    let ring_r = 5.0_f32;
+                    window.paint_quad(
+                        fill(
+                            Bounds {
+                                origin: point(px(opt.0 - ring_r), px(opt.1 - ring_r)),
+                                size: size(px(ring_r * 2.0), px(ring_r * 2.0)),
+                            },
+                            origin_color.opacity(0.16),
+                        )
+                        .corner_radii(Corners::all(px(ring_r))),
+                    );
+                    let dot_r = 2.4_f32;
+                    window.paint_quad(
+                        fill(
+                            Bounds {
+                                origin: point(px(opt.0 - dot_r), px(opt.1 - dot_r)),
+                                size: size(px(dot_r * 2.0), px(dot_r * 2.0)),
+                            },
+                            origin_color.opacity(0.52),
+                        )
+                        .corner_radii(Corners::all(px(dot_r))),
+                    );
+                }
+                return;
+            }
+
+            // Collect unique measured final exits and transit-only relay hops (keyed by real IP).
             struct ExitMarker {
-                code: &'static str,
                 pt: (f32, f32),
                 color: Hsla,
                 is_primary: bool,
@@ -1299,18 +1001,17 @@ pub(super) fn render_world_map_canvas(
             }
 
             let mut exits: Vec<ExitMarker> = Vec::new();
-            let mut exit_codes: HashSet<&'static str> = HashSet::new();
+            let mut exit_ips: HashSet<String> = HashSet::new();
             for route in &topology.routes {
                 if let Some(last) = route.hops.last()
-                    && exit_codes.insert(last.code)
+                    && exit_ips.insert(last.ip.clone())
                 {
                     let color = route_colors[route.color_idx.min(route_colors.len() - 1)];
                     let pill_text = match last.delay_ms {
                         Some(ms) => format!("{} {} · {} ms", last.flag, last.label, ms),
-                        None => format!("{} {}", last.flag, last.label),
+                        None => format!("{} {} · {}", last.flag, last.label, last.ip),
                     };
                     exits.push(ExitMarker {
-                        code: last.code,
                         pt: project(last.coord),
                         color,
                         is_primary: route.is_primary,
@@ -1320,12 +1021,12 @@ pub(super) fn render_world_map_canvas(
             }
 
             let mut transits: Vec<TransitMarker> = Vec::new();
-            let mut transit_codes: HashSet<&'static str> = HashSet::new();
+            let mut transit_ips: HashSet<String> = HashSet::new();
             for route in &topology.routes {
                 if route.hops.len() >= 2 {
                     let color = route_colors[route.color_idx.min(route_colors.len() - 1)];
                     for hop in &route.hops[..route.hops.len() - 1] {
-                        if !exit_codes.contains(hop.code) && transit_codes.insert(hop.code) {
+                        if !exit_ips.contains(&hop.ip) && transit_ips.insert(hop.ip.clone()) {
                             let tag = if is_zh { "中转" } else { "Relay" };
                             transits.push(TransitMarker {
                                 pt: project(hop.coord),
@@ -1337,23 +1038,25 @@ pub(super) fn render_world_map_canvas(
                 }
             }
 
-            // 1) Soft atmospheric radial blooms behind active exits (or direct origin).
+            // 1) Soft atmospheric radial blooms behind active measured exits (or direct origin).
             if topology.is_direct_only || exits.is_empty() {
-                for (r, alpha) in [
-                    (46.0_f32, if dark { 0.055 } else { 0.045 }),
-                    (26.0_f32, if dark { 0.11 } else { 0.09 }),
-                    (13.0_f32, if dark { 0.18 } else { 0.14 }),
-                ] {
-                    window.paint_quad(
-                        fill(
-                            Bounds {
-                                origin: point(px(origin_pt.0 - r), px(origin_pt.1 - r)),
-                                size: size(px(r * 2.0), px(r * 2.0)),
-                            },
-                            origin_color.opacity(alpha),
-                        )
-                        .corner_radii(Corners::all(px(r))),
-                    );
+                if let Some(opt) = origin_pt {
+                    for (r, alpha) in [
+                        (46.0_f32, if dark { 0.055 } else { 0.045 }),
+                        (26.0_f32, if dark { 0.11 } else { 0.09 }),
+                        (13.0_f32, if dark { 0.18 } else { 0.14 }),
+                    ] {
+                        window.paint_quad(
+                            fill(
+                                Bounds {
+                                    origin: point(px(opt.0 - r), px(opt.1 - r)),
+                                    size: size(px(r * 2.0), px(r * 2.0)),
+                                },
+                                origin_color.opacity(alpha),
+                            )
+                            .corner_radii(Corners::all(px(r))),
+                        );
+                    }
                 }
             } else {
                 for exit in &exits {
@@ -1395,9 +1098,11 @@ pub(super) fn render_world_map_canvas(
 
                     let mut best_glow: Option<(f32, Hsla)> = None;
                     if topology.is_direct_only || exits.is_empty() {
-                        let d = (px_pos - origin_pt.0).hypot(py_pos - origin_pt.1);
-                        if d < glow_radius {
-                            best_glow = Some((1.0 - d / glow_radius, origin_color));
+                        if let Some(opt) = origin_pt {
+                            let d = (px_pos - opt.0).hypot(py_pos - opt.1);
+                            if d < glow_radius {
+                                best_glow = Some((1.0 - d / glow_radius, origin_color));
+                            }
                         }
                     } else {
                         for exit in &exits {
@@ -1443,62 +1148,62 @@ pub(super) fn render_world_map_canvas(
                 }
             }
 
-            // 3) Curved Bezier geo-route arcs with continuous directional flow animation:
-            // marching dashed transit legs (`A → B`), glowing solid landing legs (`B → SG` /
-            // `A → HK`), and luminous tapered flow comets gliding along the full multi-hop path.
+            // 3) Curved Bezier geo-route arcs with continuous directional flow animation.
             let elapsed_secs = anim_epoch.elapsed().as_secs_f32();
-            if connected && !topology.routes.is_empty() {
+            if !topology.routes.is_empty() {
                 window.request_animation_frame();
             }
             let dash_phase = elapsed_secs * 0.55;
-            let mut drawn_transit_legs: HashSet<(&'static str, &'static str)> = HashSet::new();
+            let mut drawn_transit_legs: HashSet<(String, String)> = HashSet::new();
             for (route_idx, route) in topology.routes.iter().enumerate() {
                 let color = route_colors[route.color_idx.min(route_colors.len() - 1)];
-                let mut prev_code: &'static str = "__ORIGIN__";
+                let mut prev_id: Option<String> = origin_pt.map(|_| "__ORIGIN__".to_owned());
                 let mut prev_pt = origin_pt;
                 let last_idx = route.hops.len().saturating_sub(1);
                 let mut full_path: Vec<(f32, f32)> = Vec::new();
 
                 for (idx, hop) in route.hops.iter().enumerate() {
                     let next_pt = project(hop.coord);
-                    let dist = (next_pt.0 - prev_pt.0).hypot(next_pt.1 - prev_pt.1);
-                    if dist >= 6.0 {
-                        let pts = quad_bezier_points(prev_pt, next_pt, 28);
-                        if idx < last_idx {
-                            if drawn_transit_legs.insert((prev_code, hop.code)) {
-                                paint_dashed_arc(
-                                    window,
-                                    &pts,
-                                    color,
-                                    1.45,
-                                    if dark { 0.72 } else { 0.65 },
-                                    dash_phase,
-                                );
-                            }
-                        } else {
-                            let core_w = if route.is_primary { 1.65 } else { 1.30 };
-                            let glow_a = if dark {
-                                if route.is_primary { 0.18 } else { 0.12 }
-                            } else if route.is_primary {
-                                0.14
+                    if let (Some(p_id), Some(p_pt)) = (&prev_id, prev_pt) {
+                        let dist = (next_pt.0 - p_pt.0).hypot(next_pt.1 - p_pt.1);
+                        if dist >= 6.0 {
+                            let pts = quad_bezier_points(p_pt, next_pt, 28);
+                            if idx < last_idx {
+                                if drawn_transit_legs.insert((p_id.clone(), hop.ip.clone())) {
+                                    paint_dashed_arc(
+                                        window,
+                                        &pts,
+                                        color,
+                                        1.45,
+                                        if dark { 0.72 } else { 0.65 },
+                                        dash_phase,
+                                    );
+                                }
                             } else {
-                                0.10
-                            };
-                            let core_a = if route.is_primary { 0.80 } else { 0.68 };
-                            paint_solid_arc(window, &pts, color, core_w, glow_a, core_a);
-                        }
-                        if full_path.is_empty() {
-                            full_path.extend_from_slice(&pts);
-                        } else {
-                            full_path.extend_from_slice(&pts[1..]);
+                                let core_w = if route.is_primary { 1.65 } else { 1.30 };
+                                let glow_a = if dark {
+                                    if route.is_primary { 0.18 } else { 0.12 }
+                                } else if route.is_primary {
+                                    0.14
+                                } else {
+                                    0.10
+                                };
+                                let core_a = if route.is_primary { 0.80 } else { 0.68 };
+                                paint_solid_arc(window, &pts, color, core_w, glow_a, core_a);
+                            }
+                            if full_path.is_empty() {
+                                full_path.extend_from_slice(&pts);
+                            } else {
+                                full_path.extend_from_slice(&pts[1..]);
+                            }
                         }
                     }
-                    prev_code = hop.code;
-                    prev_pt = next_pt;
+                    prev_id = Some(hop.ip.clone());
+                    prev_pt = Some(next_pt);
                 }
 
                 // Luminous directional flow comets gliding along the entire multi-hop path.
-                if connected && full_path.len() >= 2 {
+                if full_path.len() >= 2 {
                     let mut cum_lens = Vec::with_capacity(full_path.len());
                     cum_lens.push(0.0_f32);
                     let mut acc = 0.0_f32;
@@ -1526,70 +1231,71 @@ pub(super) fn render_world_map_canvas(
                 }
             }
 
-            // 4) Origin anchor `A` (local Mac / direct point).
-            if topology.is_direct_only || exits.is_empty() {
-                paint_circle_ring(
-                    window,
-                    origin_pt.0,
-                    origin_pt.1,
-                    19.0,
-                    1.0,
-                    origin_color.opacity(if dark { 0.30 } else { 0.25 }),
-                );
-                paint_circle_ring(
-                    window,
-                    origin_pt.0,
-                    origin_pt.1,
-                    10.0,
-                    1.15,
-                    origin_color.opacity(if dark { 0.64 } else { 0.54 }),
-                );
-                let halo_r = 4.6_f32;
-                window.paint_quad(
-                    fill(
-                        Bounds {
-                            origin: point(px(origin_pt.0 - halo_r), px(origin_pt.1 - halo_r)),
-                            size: size(px(halo_r * 2.0), px(halo_r * 2.0)),
-                        },
-                        origin_color,
-                    )
-                    .corner_radii(Corners::all(px(halo_r))),
-                );
-                let core_r = 2.0_f32;
-                window.paint_quad(
-                    fill(
-                        Bounds {
-                            origin: point(px(origin_pt.0 - core_r), px(origin_pt.1 - core_r)),
-                            size: size(px(core_r * 2.0), px(core_r * 2.0)),
-                        },
-                        hsla(0., 0., 1., 0.98),
-                    )
-                    .corner_radii(Corners::all(px(core_r))),
-                );
-            } else {
-                // Subtle origin anchor dot `A`.
-                let ring_r = 5.5_f32;
-                window.paint_quad(
-                    fill(
-                        Bounds {
-                            origin: point(px(origin_pt.0 - ring_r), px(origin_pt.1 - ring_r)),
-                            size: size(px(ring_r * 2.0), px(ring_r * 2.0)),
-                        },
-                        origin_color.opacity(if dark { 0.22 } else { 0.18 }),
-                    )
-                    .corner_radii(Corners::all(px(ring_r))),
-                );
-                let dot_r = 2.8_f32;
-                window.paint_quad(
-                    fill(
-                        Bounds {
-                            origin: point(px(origin_pt.0 - dot_r), px(origin_pt.1 - dot_r)),
-                            size: size(px(dot_r * 2.0), px(dot_r * 2.0)),
-                        },
-                        origin_color.opacity(0.92),
-                    )
-                    .corner_radii(Corners::all(px(dot_r))),
-                );
+            // 4) Origin anchor `A` (only when real origin IP coordinates are known).
+            if let Some(opt) = origin_pt {
+                if topology.is_direct_only || exits.is_empty() {
+                    paint_circle_ring(
+                        window,
+                        opt.0,
+                        opt.1,
+                        19.0,
+                        1.0,
+                        origin_color.opacity(if dark { 0.30 } else { 0.25 }),
+                    );
+                    paint_circle_ring(
+                        window,
+                        opt.0,
+                        opt.1,
+                        10.0,
+                        1.15,
+                        origin_color.opacity(if dark { 0.64 } else { 0.54 }),
+                    );
+                    let halo_r = 4.6_f32;
+                    window.paint_quad(
+                        fill(
+                            Bounds {
+                                origin: point(px(opt.0 - halo_r), px(opt.1 - halo_r)),
+                                size: size(px(halo_r * 2.0), px(halo_r * 2.0)),
+                            },
+                            origin_color,
+                        )
+                        .corner_radii(Corners::all(px(halo_r))),
+                    );
+                    let core_r = 2.0_f32;
+                    window.paint_quad(
+                        fill(
+                            Bounds {
+                                origin: point(px(opt.0 - core_r), px(opt.1 - core_r)),
+                                size: size(px(core_r * 2.0), px(core_r * 2.0)),
+                            },
+                            hsla(0., 0., 1., 0.98),
+                        )
+                        .corner_radii(Corners::all(px(core_r))),
+                    );
+                } else {
+                    let ring_r = 5.5_f32;
+                    window.paint_quad(
+                        fill(
+                            Bounds {
+                                origin: point(px(opt.0 - ring_r), px(opt.1 - ring_r)),
+                                size: size(px(ring_r * 2.0), px(ring_r * 2.0)),
+                            },
+                            origin_color.opacity(if dark { 0.22 } else { 0.18 }),
+                        )
+                        .corner_radii(Corners::all(px(ring_r))),
+                    );
+                    let dot_r = 2.8_f32;
+                    window.paint_quad(
+                        fill(
+                            Bounds {
+                                origin: point(px(opt.0 - dot_r), px(opt.1 - dot_r)),
+                                size: size(px(dot_r * 2.0), px(dot_r * 2.0)),
+                            },
+                            origin_color.opacity(0.92),
+                        )
+                        .corner_radii(Corners::all(px(dot_r))),
+                    );
+                }
             }
 
             // 5) Transit-only relay nodes `B`: crisp hollow ring to distinguish from final exits.
@@ -1626,23 +1332,20 @@ pub(super) fn render_world_map_canvas(
                 );
             }
 
-            // 6) Final exit sonar beacons (with gentle breathing ripple when connected).
+            // 6) Final exit sonar beacons (with gentle breathing ripple when active).
             for (exit_idx, exit) in exits.iter().enumerate() {
-                if connected {
-                    let pulse_t = (elapsed_secs * 0.42 + exit_idx as f32 * 0.31).rem_euclid(1.0);
-                    let max_r = if exit.is_primary { 28.0_f32 } else { 19.0_f32 };
-                    let pulse_r = 7.0 + pulse_t * (max_r - 7.0);
-                    let pulse_a =
-                        (1.0 - pulse_t) * (1.0 - pulse_t) * if dark { 0.52 } else { 0.44 };
-                    paint_circle_ring(
-                        window,
-                        exit.pt.0,
-                        exit.pt.1,
-                        pulse_r,
-                        1.1,
-                        exit.color.opacity(pulse_a),
-                    );
-                }
+                let pulse_t = (elapsed_secs * 0.42 + exit_idx as f32 * 0.31).rem_euclid(1.0);
+                let max_r = if exit.is_primary { 28.0_f32 } else { 19.0_f32 };
+                let pulse_r = 7.0 + pulse_t * (max_r - 7.0);
+                let pulse_a = (1.0 - pulse_t) * (1.0 - pulse_t) * if dark { 0.52 } else { 0.44 };
+                paint_circle_ring(
+                    window,
+                    exit.pt.0,
+                    exit.pt.1,
+                    pulse_r,
+                    1.1,
+                    exit.color.opacity(pulse_a),
+                );
                 if exit.is_primary {
                     paint_circle_ring(
                         window,
@@ -1696,19 +1399,25 @@ pub(super) fn render_world_map_canvas(
 
             // 7) Zero-collision floating pills for exits (and transit-only relay hops).
             let mut occupied: Vec<RectF> = Vec::new();
-            // Reserve bottom-center status pill zone.
-            occupied.push(RectF {
-                x0: ox + w * 0.5 - 145.0,
-                y0: oy + h - 56.0,
-                x1: ox + w * 0.5 + 145.0,
-                y1: oy + h,
-            });
-            // Reserve bottom-left active route legend zone when visible.
+            // Reserve status pill zone (bottom-right when legend is visible, bottom-center otherwise).
             if has_legend {
+                occupied.push(RectF {
+                    x0: ox + w - 280.0,
+                    y0: oy + h - 56.0,
+                    x1: ox + w,
+                    y1: oy + h,
+                });
                 occupied.push(RectF {
                     x0: ox,
                     y0: oy + h - 108.0,
-                    x1: ox + 275.0,
+                    x1: ox + 370.0,
+                    y1: oy + h,
+                });
+            } else {
+                occupied.push(RectF {
+                    x0: ox + w * 0.5 - 145.0,
+                    y0: oy + h - 56.0,
+                    x1: ox + w * 0.5 + 145.0,
                     y1: oy + h,
                 });
             }
@@ -1852,11 +1561,29 @@ pub(super) fn render_world_map_canvas(
                 );
             };
 
-            if topology.is_direct_only || exits.is_empty() {
-                paint_pill(origin_pt, &topology.direct_label, origin_color, true, false);
+            if topology.is_direct_only {
+                if let Some(opt) = origin_pt {
+                    paint_pill(opt, &topology.direct_label, origin_color, true, false);
+                }
+            } else if exits.is_empty() {
+                if topology.probing {
+                    let probing_label = if is_zh {
+                        "正在探测真实出口 IP…"
+                    } else {
+                        "Probing exit IP…"
+                    };
+                    paint_pill(
+                        (ox + w * 0.5, oy + h * 0.46),
+                        probing_label,
+                        route_colors[0],
+                        false,
+                        false,
+                    );
+                } else if let Some(opt) = origin_pt {
+                    paint_pill(opt, &topology.direct_label, origin_color, true, false);
+                }
             } else {
                 for exit in &exits {
-                    let _ = exit.code;
                     paint_pill(exit.pt, &exit.pill_text, exit.color, exit.is_primary, false);
                 }
                 for transit in &transits {
@@ -1869,17 +1596,23 @@ pub(super) fn render_world_map_canvas(
     .into_any_element()
 }
 
-/// Formats a compact human-readable route path string such as
-/// `本机 → 🇭🇰 香港` or `本机 → 🇯🇵 JP → 🇸🇬 SG`.
+/// Formats a compact human-readable route path string with objective exit IP, e.g.
+/// `本机 → 🇭🇰 Hong Kong (203.0.113.11)` or `本机 → 🇯🇵 JP → 🇸🇬 SG (198.51.100.33)`.
 pub(super) fn format_route_hops(origin_label: &str, hops: &[RouteHop]) -> String {
     let mut parts = Vec::with_capacity(hops.len() + 1);
     parts.push(origin_label.to_owned());
     let multi = hops.len() >= 2;
-    for hop in hops {
-        if multi {
-            parts.push(format!("{} {}", hop.flag, hop.code));
+    let last_idx = hops.len().saturating_sub(1);
+    for (idx, hop) in hops.iter().enumerate() {
+        let base = if multi {
+            format!("{} {}", hop.flag, hop.code)
         } else {
-            parts.push(format!("{} {}", hop.flag, hop.label));
+            format!("{} {}", hop.flag, hop.label)
+        };
+        if idx == last_idx && !hop.ip.is_empty() {
+            parts.push(format!("{base} ({})", hop.ip));
+        } else {
+            parts.push(base);
         }
     }
     parts.join(" → ")
@@ -1994,60 +1727,114 @@ pub(super) fn render_mirror_waveform(samples: Vec<(u64, u64)>, cx: &App) -> AnyE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use vela_domain::{Connection, ProxyNode};
 
-    #[::core::prelude::v1::test]
-    fn resolves_nested_proxy_group_and_region_keywords() {
-        let proxies = ProxySnapshot {
-            groups: vec![
-                ProxyGroup {
-                    name: "Proxy".into(),
-                    kind: "Selector".into(),
-                    selected: "Auto".into(),
-                    nodes: vec![ProxyNode {
-                        name: "Auto".into(),
-                        protocol: "URLTest".into(),
-                        delay_ms: None,
-                        dialer_proxy: None,
-                    }],
-                },
-                ProxyGroup {
-                    name: "Auto".into(),
-                    kind: "URLTest".into(),
-                    selected: "🇭🇰 香港-1x-高速".into(),
-                    nodes: vec![ProxyNode {
-                        name: "🇭🇰 香港-1x-高速".into(),
-                        protocol: "Shadowsocks".into(),
-                        delay_ms: Some(18),
-                        dialer_proxy: None,
-                    }],
-                },
-            ],
-        };
-
-        let info = resolve_active_exit(OutboundMode::Rule, &proxies, None, Locale::ZhCn);
-        assert_eq!(info.primary_group.as_deref(), Some("Proxy"));
-        assert_eq!(info.leaf_node.as_deref(), Some("🇭🇰 香港-1x-高速"));
-        assert_eq!(info.delay_ms, Some(18));
-        assert_eq!(info.location_label, "香港");
-        assert!(!info.is_direct);
+    fn sample_geo(
+        node: &str,
+        ip: &str,
+        cc: &str,
+        country: &str,
+        city: &str,
+        lat: f32,
+        lon: f32,
+    ) -> NodeExitGeo {
+        NodeExitGeo {
+            node: node.into(),
+            ip: ip.into(),
+            country_code: cc.into(),
+            country: country.into(),
+            city: city.into(),
+            latitude: lat,
+            longitude: lon,
+            isp: "Test ISP".into(),
+            probed_at: 1_700_000_000,
+            fingerprint: "fp".into(),
+        }
     }
 
     #[::core::prelude::v1::test]
-    fn two_letter_iso_codes_do_not_false_match_substrings() {
-        assert_eq!(
-            match_region("Cloudflare Custom").map(|r| r.name_en),
-            None,
-            "`us` inside `Custom` must not trigger United States"
+    fn uses_objective_exit_ip_location_ignoring_misleading_node_names() {
+        let proxies = ProxySnapshot {
+            groups: vec![ProxyGroup {
+                name: "Proxy".into(),
+                kind: "Selector".into(),
+                selected: "🇭🇰 香港-但实际在新加坡".into(),
+                nodes: vec![ProxyNode {
+                    name: "🇭🇰 香港-但实际在新加坡".into(),
+                    protocol: "Shadowsocks".into(),
+                    delay_ms: Some(18),
+                    dialer_proxy: None,
+                }],
+            }],
+        };
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "🇭🇰 香港-但实际在新加坡".into(),
+            sample_geo(
+                "🇭🇰 香港-但实际在新加坡",
+                "198.51.100.33",
+                "SG",
+                "Singapore",
+                "Singapore",
+                1.29,
+                103.85,
+            ),
         );
-        assert_eq!(
-            match_region("US-West-01").map(|r| r.name_en),
-            Some("United States")
+        let geo = NodeGeoSnapshot {
+            origin: Some(sample_geo(
+                "__origin__",
+                "192.0.2.10",
+                "CN",
+                "China",
+                "Shanghai",
+                31.23,
+                121.47,
+            )),
+            nodes,
+            ..Default::default()
+        };
+
+        let info = resolve_active_exit(OutboundMode::Rule, &proxies, None, &geo, Locale::ZhCn);
+        assert_eq!(info.primary_group.as_deref(), Some("Proxy"));
+        assert_eq!(info.delay_ms, Some(18));
+        assert_eq!(info.flag, "🇸🇬");
+        assert_eq!(info.location_label, "Singapore");
+        assert_eq!(info.ip.as_deref(), Some("198.51.100.33"));
+        assert_eq!(info.coord, Some((103.85, 1.29)));
+    }
+
+    #[::core::prelude::v1::test]
+    fn unprobed_nodes_never_fabricate_coordinates_from_name() {
+        let proxies = ProxySnapshot {
+            groups: vec![ProxyGroup {
+                name: "Proxy".into(),
+                kind: "Selector".into(),
+                selected: "🇺🇸 US-West-01".into(),
+                nodes: vec![ProxyNode {
+                    name: "🇺🇸 US-West-01".into(),
+                    protocol: "Shadowsocks".into(),
+                    delay_ms: Some(120),
+                    dialer_proxy: None,
+                }],
+            }],
+        };
+        let geo = NodeGeoSnapshot {
+            probing: vec!["🇺🇸 US-West-01".into()],
+            ..Default::default()
+        };
+        let exit = resolve_active_exit(OutboundMode::Rule, &proxies, None, &geo, Locale::En);
+        assert_eq!(exit.coord, None);
+        let topo = resolve_map_topology(
+            OutboundMode::Rule,
+            &proxies,
+            &ConnectionSnapshot::default(),
+            &geo,
+            &exit,
+            Locale::En,
         );
-        assert_eq!(
-            match_region("JP_Tokyo_02").map(|r| r.name_en),
-            Some("Japan")
-        );
+        assert!(topo.routes.is_empty());
+        assert!(topo.probing);
     }
 
     #[::core::prelude::v1::test]
@@ -2056,6 +1843,7 @@ mod tests {
             OutboundMode::Direct,
             &ProxySnapshot::default(),
             None,
+            &NodeGeoSnapshot::default(),
             Locale::En,
         );
         assert!(info.is_direct);
@@ -2063,50 +1851,50 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn resolves_multi_exit_and_multi_hop_relay_topology() {
+    fn resolves_multi_exit_and_multi_hop_relay_topology_from_measured_ips() {
         let proxies = ProxySnapshot {
             groups: vec![
                 ProxyGroup {
                     name: "Proxy".into(),
                     kind: "Selector".into(),
-                    selected: "HK-01".into(),
+                    selected: "Node-A".into(),
                     nodes: vec![
                         ProxyNode {
-                            name: "HK-01".into(),
+                            name: "Node-A".into(),
                             protocol: "Shadowsocks".into(),
                             delay_ms: Some(42),
                             dialer_proxy: None,
                         },
                         ProxyNode {
-                            name: "JP-01".into(),
+                            name: "Node-B".into(),
                             protocol: "VLESS".into(),
                             delay_ms: Some(86),
                             dialer_proxy: None,
                         },
                         ProxyNode {
-                            name: "SG-01".into(),
+                            name: "Node-C".into(),
                             protocol: "Trojan".into(),
                             delay_ms: Some(165),
-                            dialer_proxy: Some("JP-01".into()),
+                            dialer_proxy: Some("Node-B".into()),
                         },
                     ],
                 },
                 ProxyGroup {
                     name: "AI".into(),
                     kind: "Relay".into(),
-                    selected: "SG-01".into(),
+                    selected: "Node-C".into(),
                     nodes: vec![
                         ProxyNode {
-                            name: "JP-01".into(),
+                            name: "Node-B".into(),
                             protocol: "VLESS".into(),
                             delay_ms: Some(86),
                             dialer_proxy: None,
                         },
                         ProxyNode {
-                            name: "SG-01".into(),
+                            name: "Node-C".into(),
                             protocol: "Trojan".into(),
                             delay_ms: Some(165),
-                            dialer_proxy: Some("JP-01".into()),
+                            dialer_proxy: Some("Node-B".into()),
                         },
                     ],
                 },
@@ -2116,43 +1904,96 @@ mod tests {
             active: vec![
                 Connection {
                     id: "1".into(),
-                    chains: vec!["Development".into(), "HK-01".into()],
+                    chains: vec!["Development".into(), "Node-A".into()],
                     ..Default::default()
                 },
                 Connection {
                     id: "2".into(),
-                    chains: vec!["Development".into(), "HK-01".into()],
+                    chains: vec!["Development".into(), "Node-A".into()],
                     ..Default::default()
                 },
                 Connection {
                     id: "3".into(),
-                    chains: vec!["AI".into(), "SG-01".into()],
+                    chains: vec!["AI".into(), "Node-C".into()],
                     ..Default::default()
                 },
             ],
             ..Default::default()
         };
-        let exit = resolve_active_exit(OutboundMode::Rule, &proxies, None, Locale::ZhCn);
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "Node-A".into(),
+            sample_geo(
+                "Node-A",
+                "203.0.113.11",
+                "HK",
+                "Hong Kong",
+                "Hong Kong",
+                22.32,
+                114.17,
+            ),
+        );
+        nodes.insert(
+            "Node-B".into(),
+            sample_geo(
+                "Node-B",
+                "203.0.113.22",
+                "JP",
+                "Japan",
+                "Tokyo",
+                35.68,
+                139.65,
+            ),
+        );
+        nodes.insert(
+            "Node-C".into(),
+            sample_geo(
+                "Node-C",
+                "198.51.100.33",
+                "SG",
+                "Singapore",
+                "Singapore",
+                1.29,
+                103.85,
+            ),
+        );
+        let geo = NodeGeoSnapshot {
+            origin: Some(sample_geo(
+                "__origin__",
+                "192.0.2.10",
+                "CN",
+                "China",
+                "Shanghai",
+                31.23,
+                121.47,
+            )),
+            nodes,
+            ..Default::default()
+        };
+        let exit = resolve_active_exit(OutboundMode::Rule, &proxies, None, &geo, Locale::ZhCn);
         let topo = resolve_map_topology(
             OutboundMode::Rule,
             &proxies,
             &connections,
-            None,
+            &geo,
             &exit,
             Locale::ZhCn,
         );
         assert_eq!(topo.routes.len(), 2);
-        // Primary route: Development -> HK (2 connections)
         assert_eq!(topo.routes[0].policy, "Development");
         assert_eq!(topo.routes[0].hops.len(), 1);
         assert_eq!(topo.routes[0].hops[0].code, "HK");
-        // Multi-hop route via dialer-proxy: AI -> JP -> SG
+        assert_eq!(topo.routes[0].hops[0].ip, "203.0.113.11");
         assert_eq!(topo.routes[1].policy, "AI");
-        let codes: Vec<&str> = topo.routes[1].hops.iter().map(|h| h.code).collect();
+        let codes: Vec<&str> = topo.routes[1]
+            .hops
+            .iter()
+            .map(|h| h.code.as_str())
+            .collect();
         assert_eq!(codes, vec!["JP", "SG"]);
         assert_eq!(
             format_route_hops(&topo.origin_label, &topo.routes[1].hops),
-            "本机 → 🇯🇵 JP → 🇸🇬 SG"
+            "本机 → 🇯🇵 JP → 🇸🇬 SG (198.51.100.33)"
         );
     }
 

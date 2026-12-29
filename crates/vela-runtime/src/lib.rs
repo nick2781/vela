@@ -5,6 +5,7 @@ mod egress;
 pub mod ipc;
 mod lan;
 mod live;
+mod node_geo;
 mod observability;
 mod releases;
 mod rule_tools;
@@ -428,6 +429,7 @@ pub struct RuntimeHandle {
     pub dns_stream: watch::Receiver<Arc<DnsStreamSnapshot>>,
     pub stability: watch::Receiver<Arc<StabilitySnapshot>>,
     pub traffic_history: watch::Receiver<Arc<TrafficHistorySnapshot>>,
+    pub node_geo: watch::Receiver<Arc<NodeGeoSnapshot>>,
     pub reopen_dashboard: watch::Receiver<bool>,
     stop: watch::Sender<bool>,
     stopped: watch::Receiver<bool>,
@@ -1113,6 +1115,7 @@ struct Publishers {
     dns_stream: watch::Sender<Arc<DnsStreamSnapshot>>,
     stability: watch::Sender<Arc<StabilitySnapshot>>,
     traffic_history: watch::Sender<Arc<TrafficHistorySnapshot>>,
+    node_geo: watch::Sender<Arc<NodeGeoSnapshot>>,
     reopen_dashboard: watch::Sender<bool>,
 }
 
@@ -1140,6 +1143,7 @@ fn channels() -> (
     let (dns_stream_tx, dns_stream) = watch::channel(Arc::default());
     let (stability_tx, stability) = watch::channel(Arc::default());
     let (traffic_history_tx, traffic_history) = watch::channel(Arc::default());
+    let (node_geo_tx, node_geo) = watch::channel(Arc::default());
     let (reopen_dashboard_tx, reopen_dashboard) = watch::channel(false);
     let (stop, requested) = watch::channel(false);
     let (complete, stopped) = watch::channel(false);
@@ -1157,6 +1161,7 @@ fn channels() -> (
             dns_stream: dns_stream_tx,
             stability: stability_tx,
             traffic_history: traffic_history_tx,
+            node_geo: node_geo_tx,
             reopen_dashboard: reopen_dashboard_tx,
         },
         RuntimeHandle {
@@ -1173,6 +1178,7 @@ fn channels() -> (
             dns_stream,
             stability,
             traffic_history,
+            node_geo,
             reopen_dashboard,
             stop,
             stopped,
@@ -1442,6 +1448,7 @@ async fn run_mock(
     let mut settings = SettingsSnapshot {
         mock: true,
         connected: true,
+        system_proxy: std::env::var("VELA_MOCK_PROTECTED").as_deref() == Ok("1"),
         managed_core: true,
         managed_tun_available: cfg!(target_os = "macos"),
         enhanced_service: if cfg!(target_os = "macos") {
@@ -1629,6 +1636,8 @@ rules:
     tx.stability.send_replace(Arc::new(demo_stability));
     tx.traffic_history
         .send_replace(Arc::new(observability::demo_traffic_history()));
+    tx.node_geo
+        .send_replace(Arc::new(node_geo::demo_node_geo()));
     let mut demo_documents = ProfileDocuments {
         base: vela_config::DIRECT_PROFILE.into(),
         ..Default::default()

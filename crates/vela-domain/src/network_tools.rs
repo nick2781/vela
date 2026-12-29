@@ -1,5 +1,5 @@
 use crate::LogEntry;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DnsRecordType {
@@ -130,6 +130,64 @@ pub struct ExitAddress {
     pub network: String,
     pub asn: Option<u64>,
     pub elapsed_ms: u64,
+}
+
+/// Real measured exit IP and geographic coordinates obtained by probing through a specific proxy
+/// node (or directly for the local origin). Never inferred from node display names.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NodeExitGeo {
+    pub node: String,
+    pub ip: String,
+    pub country_code: String,
+    pub country: String,
+    pub city: String,
+    pub latitude: f32,
+    pub longitude: f32,
+    pub isp: String,
+    pub probed_at: u64,
+    #[serde(default)]
+    pub fingerprint: String,
+}
+
+impl NodeExitGeo {
+    /// Converts a 2-letter ISO-3166 country code (e.g. `"SG"`) into its regional-indicator flag.
+    pub fn flag_emoji(&self) -> String {
+        let bytes = self.country_code.trim().as_bytes();
+        if bytes.len() == 2 && bytes.iter().all(u8::is_ascii_alphabetic) {
+            let a = u32::from(bytes[0].to_ascii_uppercase() - b'A') + 0x1F1E6;
+            let b = u32::from(bytes[1].to_ascii_uppercase() - b'A') + 0x1F1E6;
+            if let (Some(ca), Some(cb)) = (char::from_u32(a), char::from_u32(b)) {
+                return format!("{ca}{cb}");
+            }
+        }
+        String::new()
+    }
+
+    /// Returns a concise objective location label derived purely from IP geolocation.
+    pub fn place_label(&self) -> String {
+        let city = self.city.trim();
+        let country = self.country.trim();
+        if !city.is_empty() {
+            city.to_owned()
+        } else if !country.is_empty() {
+            country.to_owned()
+        } else if !self.country_code.trim().is_empty() {
+            self.country_code.trim().to_ascii_uppercase()
+        } else {
+            self.ip.clone()
+        }
+    }
+}
+
+/// Snapshot of objective exit IP measurements for the local origin and active proxy hops.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NodeGeoSnapshot {
+    pub origin: Option<NodeExitGeo>,
+    pub nodes: std::collections::BTreeMap<String, NodeExitGeo>,
+    #[serde(default)]
+    pub probing: Vec<String>,
+    #[serde(default)]
+    pub failed: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
