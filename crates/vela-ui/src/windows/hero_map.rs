@@ -170,6 +170,7 @@ pub(super) struct GeoRoute {
 
 #[derive(Clone, Debug)]
 pub(super) struct MapTopology {
+    pub mode: OutboundMode,
     pub origin_label: String,
     pub origin_coord: Option<(f32, f32)>,
     pub routes: Vec<GeoRoute>,
@@ -449,8 +450,14 @@ pub(super) fn resolve_map_topology(
 ) -> MapTopology {
     let is_zh = matches!(locale, Locale::ZhCn);
     let origin = node_geo.origin.as_ref();
-    let origin_coord = origin.map(|g| (g.longitude, g.latitude));
-    let origin_label = if is_zh { "本机" } else { "Local" }.to_owned();
+    // Global mode forces all traffic through the single global proxy and cannot objectively verify
+    // Direct vs Rules, so do not fabricate a Direct origin anchor in Global mode.
+    let origin_coord = if mode == OutboundMode::Global {
+        None
+    } else {
+        origin.map(|g| (g.longitude, g.latitude))
+    };
+    let origin_label = "Direct".to_owned();
     let direct_label = if let Some(g) = origin {
         let flag = g.flag_emoji();
         if flag.is_empty() {
@@ -467,6 +474,7 @@ pub(super) fn resolve_map_topology(
 
     if mode == OutboundMode::Direct || primary_exit.is_direct {
         return MapTopology {
+            mode,
             origin_label,
             origin_coord,
             routes: Vec::new(),
@@ -499,6 +507,7 @@ pub(super) fn resolve_map_topology(
             }]
         };
         return MapTopology {
+            mode,
             origin_label,
             origin_coord,
             routes,
@@ -623,6 +632,7 @@ pub(super) fn resolve_map_topology(
     }
 
     MapTopology {
+        mode,
         origin_label,
         origin_coord,
         routes,
@@ -637,11 +647,13 @@ pub(super) fn route_accent(color_idx: usize, connected: bool, cx: &App) -> Hsla 
     if !connected {
         return theme.muted_foreground;
     }
+    // Reserve green (`theme.success`) exclusively for DIRECT; use distinct non-green accents for
+    // RULE / RELAY / GLOBAL routes so roles stay instantly distinguishable by color alone.
     match color_idx {
         0 => theme.chart_1,
-        1 => theme.chart_3,
+        1 => theme.chart_4,
         2 => theme.chart_2,
-        _ => theme.chart_4,
+        _ => theme.chart_5,
     }
 }
 
@@ -987,12 +999,16 @@ pub(super) fn render_world_map_canvas(
                 return;
             }
 
-            // Collect unique measured final exits and transit-only relay hops (keyed by real IP).
+            // Collect final exits with same-city clustering (`< 18px` merged into one clean beacon)
+            // and transit-only relay hops.
             struct ExitMarker {
                 pt: (f32, f32),
                 color: Hsla,
                 is_primary: bool,
+                role: &'static str,
                 pill_text: String,
+                ip_count: usize,
+                ips: Vec<String>,
             }
             struct TransitMarker {
                 pt: (f32, f32),
@@ -1000,23 +1016,67 @@ pub(super) fn render_world_map_canvas(
                 pill_text: String,
             }
 
+            let exit_role = if topology.mode == OutboundMode::Global {
+                "GLOBAL"
+            } else {
+                "RULE"
+            };
             let mut exits: Vec<ExitMarker> = Vec::new();
-            let mut exit_ips: HashSet<String> = HashSet::new();
+            let mut seen_exit_ips: HashSet<String> = HashSet::new();
             for route in &topology.routes {
                 if let Some(last) = route.hops.last()
-                    && exit_ips.insert(last.ip.clone())
+                    && seen_exit_ips.insert(last.ip.clone())
                 {
+                    let pt = project(last.coord);
                     let color = route_colors[route.color_idx.min(route_colors.len() - 1)];
-                    let pill_text = match last.delay_ms {
-                        Some(ms) => format!("{} {} · {} ms", last.flag, last.label, ms),
-                        None => format!("{} {} · {}", last.flag, last.label, last.ip),
-                    };
-                    exits.push(ExitMarker {
-                        pt: project(last.coord),
-                        color,
-                        is_primary: route.is_primary,
-                        pill_text,
-                    });
+                    if let Some(cluster) = exits
+                        .iter_mut()
+                        .find(|m| (m.pt.0 - pt.0).hypot(m.pt.1 - pt.1) < 18.0)
+                    {
+                        cluster.ip_count += 1;
+                        cluster.ips.push(last.ip.clone());
+                        cluster.is_primary |= route.is_primary;
+                        let count_label = if is_zh {
+                            format!("{} 个出口", cluster.ip_count)
+                        } else {
+                            format!("{} IPs", cluster.ip_count)
+                        };
+                        cluster.pill_text =
+                            format!("{} {} · {}", last.flag, last.label, count_label);
+                    } else {
+                        let pill_text = match last.delay_ms {
+                            Some(ms) => format!("{} {} · {} ms", last.flag, last.label, ms),
+                            None => format!("{} {} · {}", last.flag, last.label, last.ip),
+                        };
+                        exits.push(ExitMarker {
+                            pt,
+                            color,
+                            is_primary: route.is_primary,
+                            role: exit_role,
+                            pill_text,
+                            ip_count: 1,
+                            ips: vec![last.ip.clone()],
+                        });
+                    }
+                }
+            }
+
+            // If a RULE exit lands in the exact same city as the DIRECT origin (`< 18px`),
+            // micro-offset them apart so both roles and the transition arc stay clearly legible.
+            let mut origin_pt = origin_pt;
+            let mut exit_pt_by_ip: HashMap<String, (f32, f32)> = HashMap::new();
+            if let Some(opt) = origin_pt
+                && !topology.is_direct_only
+                && let Some(colliding) = exits
+                    .iter_mut()
+                    .find(|m| (m.pt.0 - opt.0).hypot(m.pt.1 - opt.1) < 18.0)
+            {
+                origin_pt = Some((opt.0 - 11.0, opt.1 - 8.0));
+                colliding.pt = (colliding.pt.0 + 11.0, colliding.pt.1 + 8.0);
+            }
+            for exit in &exits {
+                for ip in &exit.ips {
+                    exit_pt_by_ip.insert(ip.clone(), exit.pt);
                 }
             }
 
@@ -1026,12 +1086,11 @@ pub(super) fn render_world_map_canvas(
                 if route.hops.len() >= 2 {
                     let color = route_colors[route.color_idx.min(route_colors.len() - 1)];
                     for hop in &route.hops[..route.hops.len() - 1] {
-                        if !exit_ips.contains(&hop.ip) && transit_ips.insert(hop.ip.clone()) {
-                            let tag = if is_zh { "中转" } else { "Relay" };
+                        if !seen_exit_ips.contains(&hop.ip) && transit_ips.insert(hop.ip.clone()) {
                             transits.push(TransitMarker {
                                 pt: project(hop.coord),
                                 color,
-                                pill_text: format!("{} {} {}", hop.flag, hop.code, tag),
+                                pill_text: format!("{} {}", hop.flag, hop.label),
                             });
                         }
                     }
@@ -1163,7 +1222,14 @@ pub(super) fn render_world_map_canvas(
                 let mut full_path: Vec<(f32, f32)> = Vec::new();
 
                 for (idx, hop) in route.hops.iter().enumerate() {
-                    let next_pt = project(hop.coord);
+                    let next_pt = if idx == last_idx {
+                        exit_pt_by_ip
+                            .get(&hop.ip)
+                            .copied()
+                            .unwrap_or_else(|| project(hop.coord))
+                    } else {
+                        project(hop.coord)
+                    };
                     if let (Some(p_id), Some(p_pt)) = (&prev_id, prev_pt) {
                         let dist = (next_pt.0 - p_pt.0).hypot(next_pt.1 - p_pt.1);
                         if dist >= 6.0 {
@@ -1346,7 +1412,7 @@ pub(super) fn render_world_map_canvas(
                     1.1,
                     exit.color.opacity(pulse_a),
                 );
-                if exit.is_primary {
+                if exit.is_primary || exit.ip_count > 1 {
                     paint_circle_ring(
                         window,
                         exit.pt.0,
@@ -1421,6 +1487,13 @@ pub(super) fn render_world_map_canvas(
                     y1: oy + h,
                 });
             }
+            // Reserve top-left color role key zone when active.
+            occupied.push(RectF {
+                x0: ox,
+                y0: oy,
+                x1: ox + 265.0,
+                y1: oy + 42.0,
+            });
             // Reserve top-right demo notice pill zone.
             if is_mock {
                 occupied.push(RectF {
@@ -1428,6 +1501,14 @@ pub(super) fn render_world_map_canvas(
                     y0: oy,
                     x1: ox + w,
                     y1: oy + 42.0,
+                });
+            }
+            if let Some(opt) = origin_pt {
+                occupied.push(RectF {
+                    x0: opt.0 - 9.0,
+                    y0: opt.1 - 9.0,
+                    x1: opt.0 + 9.0,
+                    y1: opt.1 + 9.0,
                 });
             }
             if !topology.is_direct_only && !exits.is_empty() {
@@ -1450,8 +1531,9 @@ pub(super) fn render_world_map_canvas(
             }
 
             let mut paint_pill = |anchor: (f32, f32),
+                                  role_badge: Option<&str>,
                                   label: &str,
-                                  border_color: Hsla,
+                                  accent: Hsla,
                                   is_primary: bool,
                                   is_transit: bool| {
                 let mut font = window.text_style().font();
@@ -1466,12 +1548,12 @@ pub(super) fn render_world_map_canvas(
                     text::CAPTION
                 };
                 let line_h = if is_transit { px(13.0) } else { px(15.0) };
-                let shaped = window.text_system().shape_line(
+                let shaped_label = window.text_system().shape_line(
                     SharedString::from(label.to_owned()),
                     font_size,
                     &[TextRun {
                         len: label.len(),
-                        font,
+                        font: font.clone(),
                         color: label_fg,
                         background_color: None,
                         underline: None,
@@ -1479,10 +1561,32 @@ pub(super) fn render_world_map_canvas(
                     }],
                     None,
                 );
-                let text_w = shaped.width.as_f32();
-                let pill_px = if is_transit { 7.0_f32 } else { 8.5_f32 };
+                let shaped_badge = role_badge.map(|badge| {
+                    let mut bfont = window.text_style().font();
+                    bfont.weight = FontWeight::BOLD;
+                    window.text_system().shape_line(
+                        SharedString::from(badge.to_owned()),
+                        px(9.5),
+                        &[TextRun {
+                            len: badge.len(),
+                            font: bfont,
+                            color: accent,
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        }],
+                        None,
+                    )
+                });
+                let badge_pad_x = 4.5_f32;
+                let badge_gap = 5.5_f32;
+                let badge_w = shaped_badge
+                    .as_ref()
+                    .map_or(0.0, |b| b.width.as_f32() + badge_pad_x * 2.0 + badge_gap);
+                let text_w = shaped_label.width.as_f32();
+                let pill_px = if is_transit { 6.5_f32 } else { 7.5_f32 };
                 let pill_py = if is_transit { 2.5_f32 } else { 3.2_f32 };
-                let pill_w = text_w + pill_px * 2.0;
+                let pill_w = badge_w + text_w + pill_px * 2.0;
                 let pill_h = line_h.as_f32() + pill_py * 2.0;
 
                 let gap = if is_primary { 21.0 } else { 15.0 };
@@ -1543,16 +1647,40 @@ pub(super) fn render_world_map_canvas(
                     fill(pill_bounds, label_bg)
                         .corner_radii(Corners::all(px(if is_transit { 5.5 } else { 7.0 })))
                         .border_widths(Edges::all(px(1.0)))
-                        .border_color(border_color.opacity(if dark {
-                            if is_primary { 0.50 } else { 0.38 }
+                        .border_color(accent.opacity(if dark {
+                            if is_primary { 0.52 } else { 0.40 }
                         } else if is_primary {
-                            0.42
+                            0.45
                         } else {
-                            0.32
+                            0.35
                         })),
                 );
-                let _ = shaped.paint(
-                    point(px(rect.x0 + pill_px), px(rect.y0 + pill_py)),
+                if let Some(badge) = shaped_badge {
+                    let bx = rect.x0 + pill_px;
+                    let bh = 13.5_f32;
+                    let by = rect.y0 + (pill_h - bh) * 0.5;
+                    let bw = badge.width.as_f32() + badge_pad_x * 2.0;
+                    window.paint_quad(
+                        fill(
+                            Bounds {
+                                origin: point(px(bx), px(by)),
+                                size: size(px(bw), px(bh)),
+                            },
+                            accent.opacity(if dark { 0.22 } else { 0.14 }),
+                        )
+                        .corner_radii(Corners::all(px(3.5))),
+                    );
+                    let _ = badge.paint(
+                        point(px(bx + badge_pad_x), px(by + 1.0)),
+                        px(11.5),
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+                let _ = shaped_label.paint(
+                    point(px(rect.x0 + pill_px + badge_w), px(rect.y0 + pill_py)),
                     line_h,
                     TextAlign::Left,
                     None,
@@ -1563,7 +1691,14 @@ pub(super) fn render_world_map_canvas(
 
             if topology.is_direct_only {
                 if let Some(opt) = origin_pt {
-                    paint_pill(opt, &topology.direct_label, origin_color, true, false);
+                    paint_pill(
+                        opt,
+                        Some("DIRECT"),
+                        &topology.direct_label,
+                        origin_color,
+                        true,
+                        false,
+                    );
                 }
             } else if exits.is_empty() {
                 if topology.probing {
@@ -1574,20 +1709,53 @@ pub(super) fn render_world_map_canvas(
                     };
                     paint_pill(
                         (ox + w * 0.5, oy + h * 0.46),
+                        None,
                         probing_label,
                         route_colors[0],
                         false,
                         false,
                     );
                 } else if let Some(opt) = origin_pt {
-                    paint_pill(opt, &topology.direct_label, origin_color, true, false);
+                    paint_pill(
+                        opt,
+                        Some("DIRECT"),
+                        &topology.direct_label,
+                        origin_color,
+                        true,
+                        false,
+                    );
                 }
             } else {
+                // Always label the DIRECT origin explicitly in Rule mode alongside RULE exits.
+                if let Some(opt) = origin_pt {
+                    paint_pill(
+                        opt,
+                        Some("DIRECT"),
+                        &topology.direct_label,
+                        origin_color,
+                        false,
+                        false,
+                    );
+                }
                 for exit in &exits {
-                    paint_pill(exit.pt, &exit.pill_text, exit.color, exit.is_primary, false);
+                    paint_pill(
+                        exit.pt,
+                        Some(exit.role),
+                        &exit.pill_text,
+                        exit.color,
+                        exit.is_primary,
+                        false,
+                    );
                 }
                 for transit in &transits {
-                    paint_pill(transit.pt, &transit.pill_text, transit.color, false, true);
+                    paint_pill(
+                        transit.pt,
+                        Some("RELAY"),
+                        &transit.pill_text,
+                        transit.color,
+                        false,
+                        true,
+                    );
                 }
             }
         },
@@ -1597,10 +1765,17 @@ pub(super) fn render_world_map_canvas(
 }
 
 /// Formats a compact human-readable route path string with objective exit IP, e.g.
-/// `本机 → 🇭🇰 Hong Kong (203.0.113.11)` or `本机 → 🇯🇵 JP → 🇸🇬 SG (198.51.100.33)`.
-pub(super) fn format_route_hops(origin_label: &str, hops: &[RouteHop]) -> String {
+/// `Direct → 🇭🇰 Hong Kong (203.0.113.11)`, `Direct → 🇯🇵 JP → 🇸🇬 SG (198.51.100.33)`,
+/// or `Global · 🇸🇬 Singapore (198.51.100.33)`.
+pub(super) fn format_route_hops(
+    mode: OutboundMode,
+    origin_label: &str,
+    hops: &[RouteHop],
+) -> String {
     let mut parts = Vec::with_capacity(hops.len() + 1);
-    parts.push(origin_label.to_owned());
+    if mode != OutboundMode::Global {
+        parts.push(origin_label.to_owned());
+    }
     let multi = hops.len() >= 2;
     let last_idx = hops.len().saturating_sub(1);
     for (idx, hop) in hops.iter().enumerate() {
@@ -1615,7 +1790,11 @@ pub(super) fn format_route_hops(origin_label: &str, hops: &[RouteHop]) -> String
             parts.push(base);
         }
     }
-    parts.join(" → ")
+    if mode == OutboundMode::Global {
+        format!("GLOBAL · {}", parts.join(" → "))
+    } else {
+        parts.join(" → ")
+    }
 }
 
 /// Renders the symmetric dual-direction vertical bar equalizer waveform
@@ -1992,8 +2171,26 @@ mod tests {
             .collect();
         assert_eq!(codes, vec!["JP", "SG"]);
         assert_eq!(
-            format_route_hops(&topo.origin_label, &topo.routes[1].hops),
-            "本机 → 🇯🇵 JP → 🇸🇬 SG (198.51.100.33)"
+            format_route_hops(topo.mode, &topo.origin_label, &topo.routes[1].hops),
+            "Direct → 🇯🇵 JP → 🇸🇬 SG (198.51.100.33)"
+        );
+        // Global mode must omit Direct origin verification and format as GLOBAL single-exit.
+        let global_topo = resolve_map_topology(
+            OutboundMode::Global,
+            &proxies,
+            &connections,
+            &geo,
+            &exit,
+            Locale::ZhCn,
+        );
+        assert_eq!(global_topo.origin_coord, None);
+        assert_eq!(
+            format_route_hops(
+                global_topo.mode,
+                &global_topo.origin_label,
+                &global_topo.routes[0].hops
+            ),
+            "GLOBAL · 🇭🇰 Hong Kong (203.0.113.11)"
         );
     }
 

@@ -23,7 +23,9 @@ use vela_domain::{ConnectionSnapshot, NodeExitGeo, NodeGeoSnapshot, OutboundMode
 
 const GEO_PRIMARY: &str = "https://ipwho.is/?fields=success,ip,country,country_code,region,city,latitude,longitude,connection";
 const GEO_FALLBACK: &str = "https://ipapi.co/json/";
+const DIRECT_DOMESTIC_GEO: &str = "https://api.live.bilibili.com/xlive/web-room/v1/index/getIpInfo";
 const CACHE_FILE: &str = "node-geo-cache.json";
+const CACHE_SCHEMA_VERSION: u32 = 2;
 const SUCCESS_TTL_SECS: u64 = 6 * 60 * 60;
 const FAILURE_BACKOFF_SECS: u64 = 5 * 60;
 const MAX_BATCH_NODES: usize = 4;
@@ -37,6 +39,8 @@ fn now_secs() -> u64 {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct PersistedCache {
+    #[serde(default)]
+    schema: u32,
     origin: Option<NodeExitGeo>,
     nodes: BTreeMap<String, NodeExitGeo>,
 }
@@ -71,6 +75,7 @@ impl TrackerState {
 
     fn persisted(&self) -> PersistedCache {
         PersistedCache {
+            schema: CACHE_SCHEMA_VERSION,
             origin: self.origin.clone(),
             nodes: self.nodes.clone(),
         }
@@ -91,8 +96,9 @@ impl NodeGeoTracker {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         let now = now_secs();
-        let origin = persisted
-            .origin
+        let origin = (persisted.schema >= CACHE_SCHEMA_VERSION)
+            .then_some(persisted.origin)
+            .flatten()
             .filter(|g| now.saturating_sub(g.probed_at) < SUCCESS_TTL_SECS);
         let nodes = persisted
             .nodes
@@ -147,9 +153,12 @@ impl NodeGeoTracker {
         connections: &ConnectionSnapshot,
         tun_active: bool,
     ) {
-        // 1. Ensure local origin exit IP is probed once (prefer direct when not in TUN mode,
-        // or if not yet cached at all).
-        let need_origin = {
+        // 1. Ensure local DIRECT origin exit IP is probed in Rule/Direct modes (skipped in Global
+        // mode because Global forces all traffic through the single global proxy and cannot
+        // objectively verify Direct vs Rules).
+        let need_origin = if mode == OutboundMode::Global {
+            false
+        } else {
             let Ok(mut guard) = self.state.lock() else {
                 return;
             };
@@ -620,11 +629,67 @@ async fn probe_nodes_via_concord(
 async fn probe_direct_origin() -> Result<NodeExitGeo, ()> {
     let client = Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(7))
+        .timeout(Duration::from_secs(6))
         .user_agent(vela_domain::USER_AGENT)
         .build()
         .map_err(|_| ())?;
+    // Prefer a domestic DIRECT endpoint first so users behind corporate overseas gateways
+    // measure their true physical DIRECT egress (e.g. Shanghai ISP) rather than an overseas
+    // transit gateway. Overseas users automatically fall through to ipwho.is / ipapi.co.
+    if let Ok(resp) = client.get(DIRECT_DOMESTIC_GEO).send().await
+        && resp.status().is_success()
+        && let Ok(val) = resp.json::<Value>().await
+        && let Some(geo) = parse_domestic_direct_geo(&val)
+    {
+        return Ok(geo);
+    }
     lookup_geo_with_client(&client, "__origin__").await
+}
+
+fn parse_domestic_direct_geo(value: &Value) -> Option<NodeExitGeo> {
+    if value["code"].as_i64() != Some(0) {
+        return None;
+    }
+    let data = value.get("data")?;
+    let ip = data["addr"].as_str()?.trim().to_owned();
+    let country = data["country"].as_str().unwrap_or_default().trim();
+    let country_code = match country {
+        "中国" => "CN",
+        "中国香港" | "香港" => "HK",
+        "中国台湾" | "台湾" => "TW",
+        "中国澳门" | "澳门" => "MO",
+        _ => return None,
+    };
+    let lat: f32 = data["latitude"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| data["latitude"].as_f64().map(|v| v as f32))?;
+    let lon: f32 = data["longitude"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| data["longitude"].as_f64().map(|v| v as f32))?;
+    if ip.is_empty() || !lat.is_finite() || !lon.is_finite() || (lat == 0.0 && lon == 0.0) {
+        return None;
+    }
+    let city = data["city"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| data["province"].as_str().filter(|s| !s.trim().is_empty()))
+        .unwrap_or(country)
+        .trim()
+        .to_owned();
+    Some(NodeExitGeo {
+        node: "__origin__".into(),
+        ip,
+        country_code: country_code.into(),
+        country: country.into(),
+        city,
+        latitude: lat,
+        longitude: lon,
+        isp: data["isp"].as_str().unwrap_or_default().trim().to_owned(),
+        probed_at: now_secs(),
+        fingerprint: String::new(),
+    })
 }
 
 async fn lookup_geo_via_proxy(port: u16) -> Result<NodeExitGeo, ()> {
@@ -845,6 +910,24 @@ mod tests {
         assert_eq!(g2.country_code, "JP");
         assert_eq!(g2.flag_emoji(), "🇯🇵");
         assert_eq!(g2.place_label(), "Tokyo");
+
+        let domestic = json!({
+            "code": 0,
+            "data": {
+                "addr": "180.169.125.52",
+                "country": "中国",
+                "province": "上海",
+                "city": "上海",
+                "isp": "电信",
+                "latitude": "31.224349",
+                "longitude": "121.476753"
+            }
+        });
+        let g3 = parse_domestic_direct_geo(&domestic).ok_or("expected domestic direct geo")?;
+        assert_eq!(g3.country_code, "CN");
+        assert_eq!(g3.flag_emoji(), "🇨🇳");
+        assert_eq!(g3.place_label(), "上海");
+        assert!((g3.latitude - 31.224).abs() < 0.01);
         Ok(())
     }
 

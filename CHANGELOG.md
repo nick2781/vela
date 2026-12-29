@@ -2,6 +2,12 @@
 
 All notable changes to **Vela** are documented in this file.
 
+## [2.0.5] - 2026-12-29
+### Changed
+- **True `DIRECT` Origin Probing**: In `Rule` and `Direct` modes, Vela now probes the domestic `DIRECT` origin first (falling back to `ipwho.is` / `ipapi.co` overseas) so users behind corporate overseas gateways see their real physical `DIRECT` origin instead of collapsing onto an overseas gateway coordinate. `Global` mode honestly renders only the single `GLOBAL` exit without fabricating a `Direct → Rules` split comparison.
+- **Role-Based Map Badges, Dedicated Color Palette & Color Key**: Reserved emerald green exclusively for `DIRECT` origins (`DIRECT`), paired with distinct blue/gold/orange accents for `RULE` exits (`RULE`), hollow rings + dashed legs for multi-hop transit hops (`RELAY`), and `GLOBAL` badges in Global mode — plus a compact top-left color key explaining each role at a glance.
+- **Same-City Exit Aggregation (`同城聚合`)**: Distinct exit IPs landing in the same city (`< 18px`) now cluster cleanly into a single multi-ring beacon (`RULE · 🇸🇬 Singapore · 2 IPs`) while keeping each route and IP itemized in the bottom-left legend; when `DIRECT` and `RULE` share the exact same city, both roles gently offset apart with a visible transition arc.
+
 ## [2.0.4] - 2026-12-29
 ### Changed
 - **Objective Exit-IP World Map Geolocation**: Removed node-name keyword guessing from the Overview world map. Active exits and multi-hop transit relays are now probed on demand via an isolated, short-lived Concord probe instance using per-node `listeners:` (`proxy: <node>`) to obtain real exit IPs, ISO country codes, cities, and `(latitude, longitude)` coordinates (cached by node config fingerprint for 6 hours).

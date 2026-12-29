@@ -338,7 +338,8 @@ impl Render for ActivityView {
                 .enumerate()
                 .map(|(idx, route)| {
                     let accent = route_accent(route.color_idx, protected, cx);
-                    let path_text = format_route_hops(&topology.origin_label, &route.hops);
+                    let path_text =
+                        format_route_hops(topology.mode, &topology.origin_label, &route.hops);
                     div()
                         .id(("hero-route-legend", idx))
                         .cursor_pointer()
@@ -359,7 +360,8 @@ impl Render for ActivityView {
                                         .text_size(text::BADGE)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.foreground)
-                                        .w(px(78.))
+                                        .min_w(px(72.))
+                                        .max_w(px(136.))
                                         .flex_none()
                                         .truncate()
                                         .child(route.policy.clone()),
@@ -405,6 +407,108 @@ impl Render for ActivityView {
                 .child(column().gap(px(2.)).children(legend_rows))
         });
 
+        let role_color_key = protected.then(|| {
+            let direct_dot = div()
+                .size(px(6.5))
+                .flex_none()
+                .rounded_full()
+                .bg(theme.success);
+            let rule_dot = div()
+                .size(px(6.5))
+                .flex_none()
+                .rounded_full()
+                .bg(theme.chart_1);
+            let relay_ring = div()
+                .size(px(7.5))
+                .flex_none()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.chart_4);
+            let mut key_row = row().items_center().gap_3();
+            match settings.mode {
+                vela_domain::OutboundMode::Direct => {
+                    key_row = key_row.child(
+                        row().items_center().gap_1p5().child(direct_dot).child(
+                            div()
+                                .text_size(text::BADGE)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .whitespace_nowrap()
+                                .child(if is_zh {
+                                    "直连 · 全部流量直连"
+                                } else {
+                                    "Direct · All traffic direct"
+                                }),
+                        ),
+                    );
+                }
+                vela_domain::OutboundMode::Global => {
+                    key_row = key_row.child(
+                        row().items_center().gap_1p5().child(rule_dot).child(
+                            div()
+                                .text_size(text::BADGE)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .whitespace_nowrap()
+                                .child(if is_zh {
+                                    "全局出口 · 不区分直连与规则"
+                                } else {
+                                    "Global · Single exit (no Direct/Rule split)"
+                                }),
+                        ),
+                    );
+                }
+                vela_domain::OutboundMode::Rule => {
+                    key_row = key_row
+                        .child(
+                            row().items_center().gap_1p5().child(direct_dot).child(
+                                div()
+                                    .text_size(text::BADGE)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.muted_foreground)
+                                    .whitespace_nowrap()
+                                    .child(if is_zh { "直连起点" } else { "Direct" }),
+                            ),
+                        )
+                        .child(
+                            row().items_center().gap_1p5().child(rule_dot).child(
+                                div()
+                                    .text_size(text::BADGE)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.muted_foreground)
+                                    .whitespace_nowrap()
+                                    .child(if is_zh { "规则出口" } else { "Rule Exit" }),
+                            ),
+                        )
+                        .child(
+                            row().items_center().gap_1p5().child(relay_ring).child(
+                                div()
+                                    .text_size(text::BADGE)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.muted_foreground)
+                                    .whitespace_nowrap()
+                                    .child(if is_zh { "链式中转" } else { "Relay" }),
+                            ),
+                        );
+                }
+            }
+            div()
+                .absolute()
+                .left_3()
+                .top_3()
+                .px_2p5()
+                .py(px(3.))
+                .rounded_full()
+                .bg(if dark {
+                    theme.background.opacity(0.78)
+                } else {
+                    theme.group_box.opacity(0.92)
+                })
+                .border_1()
+                .border_color(theme.border.opacity(if dark { 0.70 } else { 0.85 }))
+                .child(key_row)
+        });
+
         let hero_stage = div()
             .relative()
             .w_full()
@@ -424,6 +528,7 @@ impl Render for ActivityView {
                 self.anim_epoch,
                 cx,
             ))
+            .when_some(role_color_key, |stage, key| stage.child(key))
             .when(settings.mock, |stage| {
                 stage.child(
                     div()
